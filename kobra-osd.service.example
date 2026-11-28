@@ -1,0 +1,15 @@
+[Unit]
+Description=Anycubic Kobra S1 OSD
+After=graphical-session.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/kobra-s1-osd
+Environment=KOBRA_IP=192.168.1.50
+Environment=DISPLAY=:0
+ExecStart=%h/kobra-s1-osd/.venv/bin/python %h/kobra-s1-osd/kobra_osd.py
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target
