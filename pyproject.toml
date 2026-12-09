@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=75"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,6 +7,8 @@ name = "kobra-s1-osd"
 version = "0.1.0"
 description = "GTK3 monitor for Anycubic FDM printers with LAN and Cloud telemetry, ACE status, print history, and camera preview"
 requires-python = ">=3.13"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "aiohttp>=3.9,<4",
     "anycubic-cloud-api>=0.4.38,<0.5",

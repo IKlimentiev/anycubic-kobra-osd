@@ -9,6 +9,8 @@
 температуры, ACE и локальную историю заданий. Приложение не отправляет
 принтеру управляющие команды. Основная модель проекта — Kobra S1; поддержка
 других моделей зависит от совместимости их протокола и полей телеметрии.
+Проект распространяется по лицензии [MIT](LICENSE): использование,
+изменение и распространение разрешены при сохранении уведомления о лицензии.
 
 [English](#english)
 
@@ -405,7 +407,9 @@ systemctl --user enable --now kobra-osd.service
 printer telemetry over LAN or Anycubic Cloud and shows print progress,
 temperatures, ACE status, and a local print history. The app sends no printer
 control commands. Kobra S1 is the project's primary model; support for other
-models depends on protocol and telemetry compatibility.
+models depends on protocol and telemetry compatibility. The project is released
+under the [MIT License](LICENSE), which permits use, modification, and
+redistribution while retaining the copyright and license notice.
 
 [Русский](#русский)
 
@@ -595,6 +599,7 @@ protected settings file. Camera streaming is local to the printer LAN.
 - [Telemetry coverage](TELEMETRY_COVERAGE.md)
 - [Visual style](VISUAL_STYLE.md)
 - [Contributing](CONTRIBUTING.md)
+- [MIT License](LICENSE)
 - [Technical backlog](TECHNICAL_BACKLOG.md)
 - [Release checklist](RELEASE_CHECKLIST.md)
 
