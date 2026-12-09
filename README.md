@@ -260,7 +260,8 @@ IP разрешается указать несколько раз; для ка�
 
 Тот же каталог доступен в GTK: откройте историю печати и нажмите «Катушки».
 В окне можно добавить запись, сканировать ID в поле, выбрать слот ACE,
-назначить внешнюю подачу и сохранить этикетку для печати.
+назначить внешнюю подачу, скорректировать взвешенный остаток и сохранить
+этикетку для печати.
 
 Можно также передать код прямо в команде. Снятие катушки со слота:
 
@@ -282,6 +283,16 @@ IP разрешается указать несколько раз; для ка�
 
 Для внешнего держателя остаток пока остаётся ручным: история не содержит
 достоверной связи его расхода с конкретной физической катушкой.
+После взвешивания можно скорректировать остаток и записать причину в локальный
+журнал:
+
+```bash
+.venv/bin/kobra-osd --spool-set-weight S-12AB34CD 640 --spool-reason "взвешено"
+.venv/bin/kobra-osd --spool-ledger S-12AB34CD
+```
+
+Если катушка назначена LAN-принтеру, укажите тот же IP через `--ip`. В GTK
+используется принтер, выбранный текущим окном.
 
 Поддерживаются переменные окружения `KOBRA_MODE`, `KOBRA_IP`,
 `KOBRA_GEOMETRY`, `KOBRA_OPACITY`, `KOBRA_POLL`, `KOBRA_FULLSCREEN`,
@@ -684,7 +695,8 @@ interactive scan, run:
 
 The GTK catalogue is also available from the print-history window with the
 “Spools” button. It can add records, receive a scanned ID, assign an ACE slot
-or the external holder, and save a label for printing.
+or the external holder, correct a weighed remainder, and save a label for
+printing.
 
 You can also pass the code directly. Remove a spool from an ACE slot with:
 
@@ -708,6 +720,16 @@ remove that assignment:
 
 The external-holder remainder stays a manual value for now because print
 history does not reliably tie its usage to a physical spool.
+After weighing a spool, record its corrected remainder and the reason in the
+local ledger:
+
+```bash
+.venv/bin/kobra-osd --spool-set-weight S-12AB34CD 640 --spool-reason "weighed"
+.venv/bin/kobra-osd --spool-ledger S-12AB34CD
+```
+
+If the spool is assigned to a LAN printer, pass the same printer IP with
+`--ip`. The GTK window uses the printer selected in that OSD instance.
 
 Cloud tokens are kept in Secret Service when available, otherwise in the
 protected settings file. Camera streaming is local to the printer LAN.
