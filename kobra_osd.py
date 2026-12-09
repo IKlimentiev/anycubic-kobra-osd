@@ -61,6 +61,7 @@ from print_history import (
     write_history_csv,
 )
 from printer_files import extract_3mf_preview, format_file_catalog, list_printer_files
+from spool_catalog import add_spool, assign_spool, list_spools, unassign_spool, write_labels_html
 from spool_inventory import set_spool_baseline, spool_summary
 from telemetry import CloudMonitor, Monitor, ReconnectBackoff, configure_runtime  # noqa: F401 - compatibility re-export
 from ui_tokens import OSD
@@ -1953,6 +1954,31 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         metavar=("ACE", "SLOT", "GRAMS"),
         help="задать текущий остаток катушки, например --spool-set 1 2 640",
     )
+    history_actions.add_argument("--spool-list", action="store_true", help="показать локальный каталог катушек")
+    history_actions.add_argument(
+        "--spool-add", nargs=2, metavar=("MATERIAL", "COLOR"), help="добавить катушку в локальный каталог"
+    )
+    history_actions.add_argument(
+        "--spool-assign", nargs=3, metavar=("ID", "ACE", "SLOT"), help="назначить катушку на слот ACE"
+    )
+    history_actions.add_argument(
+        "--spool-assign-prompt",
+        nargs=2,
+        metavar=("ACE", "SLOT"),
+        help="назначить катушку по ID, введённому вручную или USB-сканером",
+    )
+    history_actions.add_argument(
+        "--spool-unassign", nargs=2, metavar=("ACE", "SLOT"), help="снять катушку с указанного слота ACE"
+    )
+    history_actions.add_argument(
+        "--spool-labels", nargs="+", metavar="OUTPUT_OR_ID", help="создать HTML-лист этикеток: FILE.html ID [ID …]"
+    )
+    parser.add_argument("--spool-remaining", type=float, default=1000.0, metavar="GRAMS", help="остаток новой катушки")
+    parser.add_argument("--spool-full", type=float, metavar="GRAMS", help="масса нового филамента на полной катушке")
+    parser.add_argument("--spool-empty", type=float, metavar="GRAMS", help="масса пустой катушки")
+    parser.add_argument("--spool-material-brand", default="", metavar="BRAND", help="производитель филамента")
+    parser.add_argument("--spool-sku", default="", metavar="SKU", help="артикул или обозначение катушки")
+    parser.add_argument("--spool-notes", default="", metavar="TEXT", help="заметка к новой катушке")
     parser.add_argument(
         "--spool-density",
         type=float,
@@ -2036,6 +2062,8 @@ def main() -> None:
         argument in {"--export-history", "--history-summary"}
         or argument.startswith(("--export-history=", "--extract-preview="))
         or argument in {"--extract-preview"}
+        or argument in {"--spool-list", "--spool-add", "--spool-assign", "--spool-assign-prompt", "--spool-unassign", "--spool-labels"}
+        or argument.startswith(("--spool-list=", "--spool-add=", "--spool-assign=", "--spool-assign-prompt=", "--spool-unassign=", "--spool-labels="))
         for argument in sys.argv[1:]
     )
     parser = build_parser(stored={} if local_history_requested else None)
@@ -2053,6 +2081,75 @@ def main() -> None:
     if args.history_summary:
         summary = summarize_history(read_history_records())
         print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return
+    if args.spool_list:
+        records = read_history_records(printer_history_path(args.ip)) if args.ip else read_history_records()
+        output = list_spools(records=records, printer_key=args.ip)
+        print(json.dumps(output, ensure_ascii=False, indent=2))
+        return
+    if args.spool_add:
+        try:
+            spool = add_spool(
+                args.spool_add[0],
+                args.spool_add[1],
+                remaining_grams=args.spool_remaining,
+                diameter_mm=args.filament_diameter,
+                density_g_cm3=args.spool_density,
+                manufacturer=args.spool_material_brand,
+                sku=args.spool_sku,
+                notes=args.spool_notes,
+                full_filament_grams=args.spool_full,
+                empty_spool_grams=args.spool_empty,
+            )
+        except (ValueError, OSError) as exc:
+            parser.error(f"не удалось добавить катушку: {exc}")
+        print(json.dumps(spool, ensure_ascii=False, indent=2))
+        return
+    if args.spool_assign:
+        try:
+            spool_id, unit_text, slot_text = args.spool_assign
+            spool = assign_spool(
+                spool_id,
+                int(unit_text),
+                int(slot_text),
+                read_history_records(printer_history_path(args.ip)) if args.ip else read_history_records(),
+                printer_key=args.ip,
+            )
+        except (ValueError, OSError) as exc:
+            parser.error(f"не удалось назначить катушку: {exc}")
+        print(json.dumps(spool, ensure_ascii=False, indent=2))
+        return
+    if args.spool_assign_prompt:
+        try:
+            unit, slot = map(int, args.spool_assign_prompt)
+            print("Сканируйте или введите ID катушки: ", end="", file=sys.stderr, flush=True)
+            spool_id = input().strip()
+            if not spool_id:
+                raise ValueError("spool ID is empty")
+            records = read_history_records(printer_history_path(args.ip)) if args.ip else read_history_records()
+            spool = assign_spool(spool_id, unit, slot, records, printer_key=args.ip)
+        except (ValueError, OSError, EOFError) as exc:
+            parser.error(f"не удалось назначить катушку: {exc}")
+        print(json.dumps(spool, ensure_ascii=False, indent=2))
+        return
+    if args.spool_unassign:
+        try:
+            unit, slot = map(int, args.spool_unassign)
+            records = read_history_records(printer_history_path(args.ip)) if args.ip else read_history_records()
+            spool = unassign_spool(unit, slot, records, printer_key=args.ip)
+        except (ValueError, OSError) as exc:
+            parser.error(f"не удалось снять катушку со слота: {exc}")
+        print(json.dumps(spool, ensure_ascii=False, indent=2))
+        return
+    if args.spool_labels:
+        if len(args.spool_labels) < 2:
+            parser.error("--spool-labels требует имя HTML-файла и хотя бы один ID катушки")
+        destination, *identifiers = args.spool_labels
+        try:
+            write_labels_html(tuple(identifiers), Path(destination))
+        except (ValueError, OSError, ImportError) as exc:
+            parser.error(f"не удалось создать этикетки: {exc}")
+        print(str(Path(destination).expanduser()))
         return
     if args.extract_preview:
         source = Path(args.extract_preview).expanduser()
@@ -2089,9 +2186,17 @@ def main() -> None:
         )
         return
     if args.spool_density is not None and not args.spool_set:
-        parser.error("--spool-density используется вместе с --spool-set")
+        if not args.spool_add:
+            parser.error("--spool-density используется вместе с --spool-set или --spool-add")
+    if args.spool_remaining != 1000.0 and not args.spool_add:
+        parser.error("--spool-remaining используется вместе с --spool-add")
+    if (args.spool_full is not None or args.spool_empty is not None) and not args.spool_add:
+        parser.error("--spool-full и --spool-empty используются вместе с --spool-add")
+    if (args.spool_material_brand or args.spool_sku or args.spool_notes) and not args.spool_add:
+        parser.error("параметры --spool-material-brand, --spool-sku и --spool-notes используются вместе с --spool-add")
     if args.spool_summary:
-        print(json.dumps(spool_summary(read_history_records(), printer_key=args.ip), ensure_ascii=False, indent=2))
+        records = read_history_records(printer_history_path(args.ip)) if args.ip else read_history_records()
+        print(json.dumps(spool_summary(records, printer_key=args.ip), ensure_ascii=False, indent=2))
         return
     if args.camera_snapshot:
         if not args.camera_url:

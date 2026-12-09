@@ -1,0 +1,474 @@
+"""Private local catalogue of physical filament spools and printable labels."""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import uuid
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from print_history import PrintRecord
+from spool_inventory import (
+    inventory_path,
+    read_inventory,
+    remove_spool_baseline,
+    set_spool_baseline,
+    spool_summary,
+)
+
+
+CATALOG_VERSION = 1
+SPOOL_NAMESPACE = uuid.UUID("dd3a83c9-4c12-4e16-b8e8-2959524a5a8e")
+QR_PREFIX = "KOBRA-SPOOL:1:"
+
+
+def catalog_path() -> Path:
+    """Return the per-user spool catalogue path."""
+    return inventory_path().with_name("spool-catalog.json")
+
+
+def _scope(printer_key: str) -> str:
+    if not printer_key.strip():
+        return "default"
+    return hashlib.sha256(printer_key.strip().encode("utf-8")).hexdigest()[:12]
+
+
+def _timestamp() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _read_payload(path: Path | None = None) -> dict[str, Any]:
+    source = path or catalog_path()
+    try:
+        payload = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"version": CATALOG_VERSION, "spools": {}, "assignments": {}, "events": []}
+    if not isinstance(payload, dict) or payload.get("version") != CATALOG_VERSION:
+        return {"version": CATALOG_VERSION, "spools": {}, "assignments": {}, "events": []}
+    spools = payload.get("spools")
+    assignments = payload.get("assignments")
+    events = payload.get("events")
+    return {
+        "version": CATALOG_VERSION,
+        "spools": spools if isinstance(spools, dict) else {},
+        "assignments": assignments if isinstance(assignments, dict) else {},
+        "events": events if isinstance(events, list) else [],
+    }
+
+
+def _write_payload(payload: dict[str, Any], path: Path | None = None) -> None:
+    destination = path or catalog_path()
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        destination.parent.chmod(0o700)
+    except OSError:
+        pass
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=destination.parent, prefix=".spool-catalog-", suffix=".tmp", delete=False
+        ) as stream:
+            temp_path = Path(stream.name)
+            try:
+                os.fchmod(stream.fileno(), 0o600)
+            except (AttributeError, OSError):
+                try:
+                    temp_path.chmod(0o600)
+                except OSError:
+                    pass
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, destination)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def _valid_spool_id(value: str) -> str:
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, AttributeError) as exc:
+        raise ValueError("spool ID must be a UUID") from exc
+
+
+def _label_code(spool_id: str) -> str:
+    return f"S-{spool_id.replace('-', '')[:8].upper()}"
+
+
+def _legacy_spools(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Expose prior slot baselines as unknown physical spools without losing them."""
+    slots = read_inventory()
+    result: dict[str, dict[str, Any]] = {}
+    for key, entry in slots.items():
+        try:
+            spool_id = str(uuid.uuid5(SPOOL_NAMESPACE, f"legacy:{key}"))
+            if spool_id in payload["spools"]:
+                continue
+            scope = str(entry.get("printer_scope") or "default")
+            result[spool_id] = {
+                "id": spool_id,
+                "label_code": _label_code(spool_id),
+                "material": "",
+                "color": "",
+                "manufacturer": "",
+                "sku": "",
+                "diameter_mm": float(entry.get("diameter_mm", 1.75)),
+                "density_g_cm3": entry.get("density_g_cm3"),
+                "remaining_grams": float(entry["remaining_grams"]),
+                "created_at": str(entry["baseline_at"]),
+                "notes": "",
+                "legacy_location": {
+                    "printer_scope": scope,
+                    "unit": int(entry["unit"]),
+                    "slot": int(entry["slot"]),
+                },
+                "legacy": True,
+            }
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+    return result
+
+
+def list_spools(
+    *,
+    path: Path | None = None,
+    records: tuple[PrintRecord, ...] = (),
+    printer_key: str = "",
+) -> tuple[dict[str, Any], ...]:
+    """List catalogue entries and safely expose legacy slot estimates."""
+    payload = _read_payload(path)
+    spools = dict(payload["spools"])
+    spools.update(_legacy_spools(payload))
+    assignments = payload["assignments"]
+    result = []
+    summaries = spool_summary(records, printer_key=printer_key)
+    for spool_id, value in spools.items():
+        if not isinstance(value, dict):
+            continue
+        item = dict(value)
+        item["id"] = str(item.get("id") or spool_id)
+        item["label_code"] = str(item.get("label_code") or _label_code(item["id"]))
+        assigned = next(
+            (
+                dict(location)
+                for location in assignments.values()
+                if isinstance(location, dict) and location.get("spool_id") == spool_id
+            ),
+            None,
+        )
+        legacy_location = item.get("legacy_location")
+        if assigned is None and legacy_location:
+            legacy_scope = str(legacy_location.get("printer_scope") or "default")
+            legacy_unit, legacy_slot = int(legacy_location["unit"]), int(legacy_location["slot"])
+            old_key = f"{legacy_scope}:{legacy_unit}:{legacy_slot}"
+            old_entry = read_inventory().get(old_key)
+            if old_entry is None or old_entry.get("spool_id") not in {None, spool_id}:
+                legacy_location = None
+        item["location"] = assigned or legacy_location
+        item["remaining_source"] = "last_saved" if item["location"] else "manual"
+        if item["location"] and item["location"].get("printer_scope") == _scope(printer_key):
+            estimate = next(
+                (summary for summary in summaries if summary["ace_unit"] == item["location"].get("unit")
+                    and summary["slot"] == item["location"].get("slot")),
+                None,
+            )
+            if estimate and estimate.get("spool_id") in {None, item["id"]}:
+                item["remaining_grams"] = estimate["estimated_remaining_grams"]
+                item["remaining_source"] = "estimate"
+                item["known_usage_records"] = estimate["known_usage_records"]
+                item["unknown_usage_records"] = estimate["unknown_usage_records"]
+        result.append(item)
+    result.sort(key=lambda item: (str(item.get("material", "")).casefold(), item["label_code"]))
+    return tuple(result)
+
+
+def add_spool(
+    material: str,
+    color: str,
+    *,
+    remaining_grams: float,
+    diameter_mm: float = 1.75,
+    density_g_cm3: float | None = None,
+    manufacturer: str = "",
+    sku: str = "",
+    notes: str = "",
+    full_filament_grams: float | None = None,
+    empty_spool_grams: float | None = None,
+    path: Path | None = None,
+) -> dict[str, Any]:
+    """Create a uniquely identified spool record."""
+    material, color = material.strip(), color.strip()
+    if not material or not color:
+        raise ValueError("material and color are required")
+    if not 0 <= remaining_grams <= 10_000:
+        raise ValueError("remaining weight must be between 0 and 10000 grams")
+    if not 1.5 <= diameter_mm <= 2.0:
+        raise ValueError("filament diameter must be between 1.5 and 2.0 mm")
+    if density_g_cm3 is not None and not 0.8 <= density_g_cm3 <= 2.0:
+        raise ValueError("filament density must be between 0.8 and 2.0 g/cm3")
+    for label, amount in (("full filament weight", full_filament_grams), ("empty spool weight", empty_spool_grams)):
+        if amount is not None and not 0 <= amount <= 10_000:
+            raise ValueError(f"{label} must be between 0 and 10000 grams")
+    if full_filament_grams is not None and remaining_grams > full_filament_grams:
+        raise ValueError("remaining weight cannot exceed full filament weight")
+    payload = _read_payload(path)
+    payload["spools"].update(_legacy_spools(payload))
+    label_codes = {str(item.get("label_code")) for item in payload["spools"].values() if isinstance(item, dict)}
+    spool_id = str(uuid.uuid4())
+    while _label_code(spool_id) in label_codes:
+        spool_id = str(uuid.uuid4())
+    spool = {
+        "id": spool_id,
+        "label_code": _label_code(spool_id),
+        "material": material[:80],
+        "color": color[:80],
+        "manufacturer": manufacturer.strip()[:100],
+        "sku": sku.strip()[:100],
+        "diameter_mm": float(diameter_mm),
+        "density_g_cm3": float(density_g_cm3) if density_g_cm3 is not None else None,
+        "full_filament_grams": float(full_filament_grams) if full_filament_grams is not None else None,
+        "empty_spool_grams": float(empty_spool_grams) if empty_spool_grams is not None else None,
+        "remaining_grams": round(float(remaining_grams), 1),
+        "created_at": _timestamp(),
+        "notes": notes.strip()[:500],
+    }
+    payload["spools"][spool_id] = spool
+    _write_payload(payload, path)
+    return spool
+
+
+def find_spool(identifier: str, *, path: Path | None = None) -> dict[str, Any]:
+    """Resolve a UUID, short label code, or scanned QR payload."""
+    value = identifier.strip()
+    if value.startswith(QR_PREFIX):
+        value = value[len(QR_PREFIX) :]
+    for spool in list_spools(path=path):
+        if value.casefold() in {str(spool["id"]).casefold(), str(spool["label_code"]).casefold()}:
+            return spool
+    raise ValueError("spool ID not found")
+
+
+def _assignment_key(printer_key: str, unit: int, slot: int) -> str:
+    return f"{_scope(printer_key)}:{unit}:{slot}"
+
+
+def assign_spool(
+    spool_id: str,
+    unit: int,
+    slot: int,
+    records: tuple[PrintRecord, ...],
+    *,
+    printer_key: str = "",
+    path: Path | None = None,
+) -> dict[str, Any]:
+    """Assign a physical spool to a feeder and start a fresh remaining-weight baseline."""
+    spool = find_spool(spool_id, path=path)
+    if not 1 <= unit <= 8 or not 1 <= slot <= 4:
+        raise ValueError("ACE unit must be 1..8 and slot must be 1..4")
+    payload = _read_payload(path)
+    payload["spools"].update(_legacy_spools(payload))
+    scope, key = _scope(printer_key), _assignment_key(printer_key, unit, slot)
+    target_spool_id = spool["id"]
+    if any(
+        location.get("spool_id") == target_spool_id and location.get("printer_scope") != scope
+        for location in payload["assignments"].values()
+        if isinstance(location, dict)
+    ):
+        raise ValueError("unassign this spool from its current printer before moving it to another printer")
+    slot_current = next(
+        (
+            item
+            for item in spool_summary(records, printer_key=printer_key)
+            if item["ace_unit"] == unit and item["slot"] == slot
+        ),
+        None,
+    )
+    if slot_current:
+        legacy_id = str(uuid.uuid5(SPOOL_NAMESPACE, f"legacy:{scope}:{unit}:{slot}"))
+        current_id = str(slot_current.get("spool_id") or legacy_id)
+        if current_id in payload["spools"]:
+            payload["spools"][current_id]["remaining_grams"] = slot_current["estimated_remaining_grams"]
+    # Freeze the old spool's estimate before detaching its baseline.
+    old = payload["assignments"].get(key)
+    if isinstance(old, dict):
+        old_id = old.get("spool_id")
+        current = next((item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == old_id), None)
+        if current and old_id in payload["spools"]:
+            payload["spools"][old_id]["remaining_grams"] = current["estimated_remaining_grams"]
+        remove_spool_baseline(unit, slot, printer_key=printer_key)
+        payload["assignments"].pop(key, None)
+    # A spool can occupy only one feeder. Detaching elsewhere also freezes its estimate.
+    for assigned_key, location in list(payload["assignments"].items()):
+        if location.get("spool_id") != target_spool_id:
+            continue
+        prior_unit, prior_slot = int(location["unit"]), int(location["slot"])
+        current = next(
+            (item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == target_spool_id), None
+        )
+        if current:
+            payload["spools"][target_spool_id]["remaining_grams"] = current["estimated_remaining_grams"]
+        remove_spool_baseline(prior_unit, prior_slot, printer_key=printer_key)
+        payload["assignments"].pop(assigned_key, None)
+    spool = payload["spools"][target_spool_id]
+    set_spool_baseline(
+        unit,
+        slot,
+        float(spool.get("remaining_grams", 0)),
+        printer_key=printer_key,
+        density_g_cm3=spool.get("density_g_cm3"),
+        diameter_mm=float(spool.get("diameter_mm", 1.75)),
+        spool_id=target_spool_id,
+    )
+    payload["assignments"][key] = {
+        "spool_id": target_spool_id,
+        "printer_scope": scope,
+        "unit": unit,
+        "slot": slot,
+        "assigned_at": _timestamp(),
+    }
+    payload["events"].append(
+        {
+            "at": _timestamp(),
+            "spool_id": target_spool_id,
+            "action": "assigned",
+            "printer_scope": scope,
+            "unit": unit,
+            "slot": slot,
+        }
+    )
+    payload["events"] = payload["events"][-1000:]
+    _write_payload(payload, path)
+    return {**spool, "location": dict(payload["assignments"][key])}
+
+
+def unassign_spool(
+    unit: int,
+    slot: int,
+    records: tuple[PrintRecord, ...],
+    *,
+    printer_key: str = "",
+    path: Path | None = None,
+) -> dict[str, Any] | None:
+    """Detach a spool from an ACE slot while retaining its current estimate."""
+    if not 1 <= unit <= 8 or not 1 <= slot <= 4:
+        raise ValueError("ACE unit must be 1..8 and slot must be 1..4")
+    payload = _read_payload(path)
+    key = _assignment_key(printer_key, unit, slot)
+    assignment = payload["assignments"].pop(key, None)
+    if not isinstance(assignment, dict):
+        return None
+    spool_id = assignment.get("spool_id")
+    current = next((item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == spool_id), None)
+    if current and spool_id in payload["spools"]:
+        payload["spools"][spool_id]["remaining_grams"] = current["estimated_remaining_grams"]
+    remove_spool_baseline(unit, slot, printer_key=printer_key)
+    payload["events"].append(
+        {
+            "at": _timestamp(),
+            "spool_id": spool_id,
+            "action": "unassigned",
+            "printer_scope": _scope(printer_key),
+            "unit": unit,
+            "slot": slot,
+        }
+    )
+    payload["events"] = payload["events"][-1000:]
+    _write_payload(payload, path)
+    return payload["spools"].get(spool_id)
+
+
+def label_payload(spool: dict[str, Any]) -> str:
+    """Return the non-secret QR payload for a spool."""
+    return QR_PREFIX + _valid_spool_id(str(spool["id"]))
+
+
+def _label_svg(spool: dict[str, Any]) -> str:
+    payload = label_payload(spool)
+    try:
+        import segno
+    except ImportError:
+        encoder = shutil.which("qrencode")
+        if not encoder:
+            raise ImportError("install the project dependencies or install qrencode to generate QR labels")
+        try:
+            result = subprocess.run(
+                [encoder, "-t", "SVG", "-o", "-", "-s", "3", "-m", "2"],
+                input=payload.encode("utf-8"),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                check=True,
+            )
+        except subprocess.CalledProcessError as exc:
+            raise ValueError("QR encoder failed to create the label") from exc
+        qr_svg = result.stdout.decode("utf-8")
+    else:
+        from io import StringIO
+
+        qr = segno.make(payload, error="m")
+        stream = StringIO()
+        qr.save(stream, kind="svg", scale=3, border=2, xmldecl=False, nl=False)
+        qr_svg = stream.getvalue()
+    qr_svg = qr_svg.replace("width=\"", "width=\"20mm\" data-qr-width=\"", 1)
+    qr_svg = qr_svg.replace("height=\"", "height=\"20mm\" data-qr-height=\"", 1)
+    code = html.escape(str(spool.get("label_code", _label_code(str(spool["id"])))), quote=True)
+    material = html.escape(str(spool.get("material") or "Unknown material"), quote=True)
+    color = html.escape(str(spool.get("color") or "Unknown color"), quote=True)
+    return (
+        '<article class="label"><div class="qr">' + qr_svg + '</div><div class="text">'
+        f'<strong>{code}</strong><span>{material}</span><span>{color}</span></div></article>'
+    )
+
+
+def write_labels_html(identifiers: tuple[str, ...], destination: Path, *, path: Path | None = None) -> None:
+    """Create a printable A4 HTML sheet with 50 × 30 mm labels and inline QR codes."""
+    if not identifiers:
+        raise ValueError("provide at least one spool ID")
+    spools = [find_spool(identifier, path=path) for identifier in identifiers]
+    labels = "\n".join(_label_svg(spool) for spool in spools)
+    document = f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Spool labels</title>
+<style>
+@page {{ size: A4; margin: 10mm; }}
+* {{ box-sizing: border-box; }}
+body {{ margin: 0; font: 9pt sans-serif; color: #111; }}
+.sheet {{ display: grid; grid-template-columns: repeat(3, 50mm); grid-auto-rows: 30mm; gap: 2mm; }}
+.label {{ width: 50mm; height: 30mm; display: flex; align-items: center; gap: 1.5mm; padding: 2mm; overflow: hidden; break-inside: avoid; }}
+.qr, .qr svg {{ width: 20mm; height: 20mm; flex: 0 0 20mm; }}
+.text {{ min-width: 0; display: flex; flex-direction: column; gap: 1mm; overflow-wrap: anywhere; }}
+.text strong {{ font-size: 11pt; }} .text span {{ font-size: 8pt; }}
+@media screen {{ body {{ background: #e7e9ed; padding: 10mm; }} .sheet {{ background: white; width: max-content; padding: 5mm; }} .label {{ outline: 0.2mm dashed #aaa; }} }}
+</style></head><body><main class="sheet">{labels}</main></body></html>"""
+    destination = destination.expanduser()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=destination.parent, prefix=f".{destination.name}.", suffix=".tmp", delete=False
+        ) as stream:
+            temp_path = Path(stream.name)
+            try:
+                os.fchmod(stream.fileno(), 0o600)
+            except (AttributeError, OSError):
+                pass
+            stream.write(document)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, destination)
+        temp_path = None
+        try:
+            destination.chmod(0o600)
+        except OSError:
+            pass
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)

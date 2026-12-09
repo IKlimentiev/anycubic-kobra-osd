@@ -33,6 +33,8 @@
 - прогресс, ETA, имя файла, слои, температура сопла и стола, скорость и материал;
 - состояние ACE и слотов филамента, если эти данные передаёт принтер;
 - локальное окно истории с результатом, длительностью и расходом материала;
+- каталог физических катушек с уникальными ID, привязкой к слотам ACE и
+  печатными QR-этикетками;
 - локальное превью камеры по LAN через `ffmpeg`;
 - русский и английский интерфейс, прозрачное окно; положение и stacking
   зависят от display protocol и композитора;
@@ -224,6 +226,43 @@ IP разрешается указать несколько раз; для ка�
 После замены катушки задайте её новый остаток той же командой. Для печатей,
 где слот или расход не был передан, оценка не уменьшается. Формула использует
 диаметр, по умолчанию 1.75 мм; его можно задать флагом `--filament-diameter`.
+
+Чтобы различать катушки одного цвета, заведите каждую отдельно. Каталог хранит
+уникальный ID, материал, цвет, производителя, артикул, остаток, диаметр и
+плотность:
+
+```bash
+.venv/bin/kobra-osd --spool-add PLA черный --spool-remaining 820 --spool-full 1000 --spool-density 1.24
+.venv/bin/kobra-osd --spool-list
+```
+
+Команда выведет короткий код и полный UUID. Сформируйте HTML-лист этикеток
+формата 50 × 30 мм; в QR находится только локальный ID, а рядом напечатаны код,
+материал и цвет:
+
+```bash
+.venv/bin/kobra-osd --spool-labels labels.html S-12AB34CD S-56EF78AB
+```
+
+Откройте HTML в браузере и печатайте в масштабе 100% на совместимой бумаге
+этикеток. ID можно ввести вручную или передать с USB-сканера QR, работающего в
+режиме клавиатуры. Для интерактивного сканирования запустите:
+
+```bash
+.venv/bin/kobra-osd --spool-assign-prompt 1 2 --ip 192.168.1.50
+```
+
+Можно также передать код прямо в команде. Снятие катушки со слота:
+
+```bash
+.venv/bin/kobra-osd --spool-assign S-12AB34CD 1 2 --ip 192.168.1.50
+.venv/bin/kobra-osd --spool-unassign 1 2 --ip 192.168.1.50
+```
+
+Можно передать и полный UUID или считанный QR-текст вместо короткого кода.
+Перенос между принтерами сначала требует снять катушку с прежнего принтера,
+чтобы её оценка остатка была сохранена для правильной истории. Старые ручные
+оценки по ACE/слотам остаются доступны как катушки с неизвестным материалом.
 
 Поддерживаются переменные окружения `KOBRA_MODE`, `KOBRA_IP`,
 `KOBRA_GEOMETRY`, `KOBRA_OPACITY`, `KOBRA_POLL`, `KOBRA_FULLSCREEN`,
@@ -432,6 +471,8 @@ history entries are demonstration data.
 - print progress, ETA, job name, layers, nozzle and bed temperatures, speed, and material;
 - ACE status and filament slots when reported by the printer;
 - local print history with result, duration, and material usage;
+- a physical spool catalogue with unique IDs, ACE-slot assignments, and
+  printable QR labels;
 - LAN camera preview through `ffmpeg`;
 - Russian and English UI with a transparent window; placement and stacking
   depend on the display protocol and compositor;
@@ -589,6 +630,43 @@ not need density:
 Reset the baseline after replacing a spool. Prints without a reported feed slot
 or recognized usage unit do not change the estimate. Conversion uses 1.75 mm
 filament by default; override it with `--filament-diameter` if needed.
+
+Create a separate catalogue entry for each spool, including spools with the
+same color. The local record can include material, color, manufacturer, SKU,
+remaining/full filament weight, density, and diameter:
+
+```bash
+.venv/bin/kobra-osd --spool-add PLA black --spool-remaining 820 --spool-full 1000 --spool-density 1.24
+.venv/bin/kobra-osd --spool-list
+```
+
+The command prints a short code and full UUID. Generate a printable HTML sheet
+of 50 × 30 mm labels; each QR contains only the local spool ID, with its code,
+material, and color printed beside it:
+
+```bash
+.venv/bin/kobra-osd --spool-labels labels.html S-12AB34CD S-56EF78AB
+```
+
+Open the HTML file in a browser and print at 100% on compatible label stock.
+Enter an ID manually or scan it with a USB QR reader in keyboard mode. For an
+interactive scan, run:
+
+```bash
+.venv/bin/kobra-osd --spool-assign-prompt 1 2 --ip 192.168.1.50
+```
+
+You can also pass the code directly. Remove a spool from an ACE slot with:
+
+```bash
+.venv/bin/kobra-osd --spool-assign S-12AB34CD 1 2 --ip 192.168.1.50
+.venv/bin/kobra-osd --spool-unassign 1 2 --ip 192.168.1.50
+```
+
+The assignment command also accepts the full UUID or scanned QR text. Before
+moving a spool between printers, unassign it from the previous printer so its
+remaining-weight estimate can be saved against the correct history. Existing
+ACE/slot baselines remain available as spools with unknown material.
 
 Cloud tokens are kept in Secret Service when available, otherwise in the
 protected settings file. Camera streaming is local to the printer LAN.

@@ -62,6 +62,7 @@ def set_spool_baseline(
     printer_key: str = "",
     density_g_cm3: float | None = None,
     diameter_mm: float = 1.75,
+    spool_id: str | None = None,
     path: Path | None = None,
 ) -> None:
     if not 1 <= unit <= 8 or not 1 <= slot <= 4:
@@ -75,7 +76,9 @@ def set_spool_baseline(
     destination = path or inventory_path()
     entries = read_inventory(destination)
     scope = _printer_scope(printer_key)
-    entries[f"{scope}:{unit}:{slot}"] = {
+    key = f"{scope}:{unit}:{slot}"
+    existing_spool_id = entries.get(key, {}).get("spool_id")
+    entries[key] = {
         "printer_scope": scope,
         "unit": unit,
         "slot": slot,
@@ -84,6 +87,29 @@ def set_spool_baseline(
         "diameter_mm": diameter_mm,
         "baseline_at": datetime.now(UTC).isoformat(timespec="seconds"),
     }
+    spool_id = spool_id or existing_spool_id
+    if spool_id:
+        entries[key]["spool_id"] = spool_id
+    _write_inventory(destination, entries)
+
+
+def remove_spool_baseline(
+    unit: int, slot: int, *, printer_key: str = "", path: Path | None = None
+) -> None:
+    """Remove a slot baseline when its physical spool is no longer assigned."""
+    if not 1 <= unit <= 8 or not 1 <= slot <= 4:
+        raise ValueError("ACE unit must be 1..8 and slot must be 1..4")
+    destination = path or inventory_path()
+    entries = read_inventory(destination)
+    key = f"{_printer_scope(printer_key)}:{unit}:{slot}"
+    if key not in entries:
+        return
+    entries.pop(key)
+    _write_inventory(destination, entries)
+
+
+def _write_inventory(destination: Path, entries: dict[str, dict[str, Any]]) -> None:
+    """Atomically persist slot baselines with owner-only permissions."""
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         destination.parent.chmod(0o700)
@@ -176,6 +202,7 @@ def spool_summary(
                 "known_usage_records": known_records,
                 "unknown_usage_records": unknown_records,
                 "low": estimated <= LOW_SPOOL_GRAMS,
+                "spool_id": item.get("spool_id"),
             }
         )
     return tuple(summary)
