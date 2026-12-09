@@ -272,6 +272,30 @@ class FormattingTests(unittest.TestCase):
         ]
         self.assertEqual(filament_color(boxes, channel_no=2, channel_loaded_slots=(0, 1)), (0, 0, 255))
 
+    def test_cloud_snapshot_normalizes_an_alternate_anycubic_model(self):
+        printer = SimpleNamespace(
+            name="Workshop Printer",
+            model="Kobra X",
+            latest_project=SimpleNamespace(
+                print_status="printing",
+                name="sample.gcode",
+                progress_percentage=25,
+                print_time_remaining_minutes=30,
+            ),
+            multi_color_box=[],
+            curr_nozzle_temp=205,
+            curr_hotbed_temp=60,
+            printer_online=True,
+            is_busy=True,
+        )
+
+        snapshot = cloud_snapshot(printer)
+
+        self.assertEqual(snapshot.model, "Kobra X")
+        self.assertEqual(snapshot.printer_name, "Workshop Printer")
+        self.assertEqual(snapshot.job, "sample.gcode")
+        self.assertEqual(snapshot.progress, 25)
+
     def test_cloud_snapshot_maps_project_and_ace_data(self):
         project = SimpleNamespace(
             print_status="printing",
@@ -396,6 +420,24 @@ class FormattingTests(unittest.TestCase):
             ),
             "Занят",
         )
+
+    def test_lan_snapshot_normalizes_an_alternate_anycubic_model(self):
+        snapshot = lan_snapshot(
+            SimpleNamespace(
+                printer_state="busy",
+                printer_name="Workshop Printer",
+                model="Kobra X",
+                job=SimpleNamespace(state="printing", filename="sample.gcode", progress=0.25),
+                temperatures=SimpleNamespace(nozzle=205, bed=60),
+                ace_boxes=[],
+            )
+        )
+
+        self.assertEqual(snapshot.model, "Kobra X")
+        self.assertEqual(snapshot.printer_name, "Workshop Printer")
+        self.assertEqual(snapshot.job, "sample.gcode")
+        self.assertEqual(snapshot.progress, 25)
+        self.assertEqual(snapshot.nozzle, "205°C")
 
     def test_lan_snapshot_keeps_extended_state_and_errors(self):
         snapshot = lan_snapshot(

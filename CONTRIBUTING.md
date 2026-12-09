@@ -52,6 +52,8 @@ Write commit subjects in English, with a clear action and object, for example:
 - `Document Linux desktop setup`
 
 Avoid vague subjects such as `sync`, `update`, or `fixes`.
+Dependabot may open dependency update pull requests weekly; review their
+compatibility and CI results before merging.
 
 ---
 
@@ -108,3 +110,5 @@ OSD работает только на чтение. Изменения не д�
 из одной строки. Например: `Add printer compatibility matrix` или
 `Fix Cloud printer selection`. Не используйте расплывчатые сообщения вроде
 `sync`, `update` или `fixes`.
+Dependabot может каждую неделю открыть pull request с обновлением зависимостей;
+перед объединением проверьте совместимость и результаты CI.
