@@ -128,6 +128,7 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
             "material_usage_source",
             "feed_unit",
             "feed_slot",
+            "feed_locations",
             "printer",
             "progress",
         )
@@ -145,6 +146,7 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
                 record.material_usage_source,
                 record.feed_unit if record.feed_unit is not None else "",
                 record.feed_slot if record.feed_slot is not None else "",
+                ";".join(record.feed_locations),
                 record.printer,
                 "" if record.progress is None else f"{record.progress:g}",
             )
@@ -158,8 +160,11 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
     timestamps: list[datetime] = []
     materials: dict[str, dict[str, Any]] = {}
     feeders: dict[str, dict[str, Any]] = {}
+    multi_feeder_records = 0
     for record in records:
         outcomes[record.outcome] += 1
+        if len(record.feed_locations) > 1:
+            multi_feeder_records += 1
         material = record.material.strip()
         if material and material not in {"—", "-"}:
             aggregate = materials.setdefault(material, {"records": 0, "usage_records": 0, "usage_grams": 0.0})
@@ -168,7 +173,7 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
             if grams is not None:
                 aggregate["usage_records"] += 1
                 aggregate["usage_grams"] += grams
-                if record.feed_unit is not None and record.feed_slot is not None:
+                if len(record.feed_locations) <= 1 and record.feed_unit is not None and record.feed_slot is not None:
                     feeder = f"ACE {record.feed_unit} · slot {record.feed_slot}"
                     slot_total = feeders.setdefault(feeder, {"records": 0, "usage_grams": 0.0})
                     slot_total["records"] += 1
@@ -198,6 +203,7 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
         },
         "materials": {key: materials[key] for key in sorted(materials, key=str.casefold)},
         "feeders": {key: feeders[key] for key in sorted(feeders)},
+        "multi_feeder_records": multi_feeder_records,
     }
 
 
@@ -265,6 +271,7 @@ class PrintRecord:
     feed_slot: int | None = None
     material_usage_unit: str = ""
     material_usage_source: str = ""
+    feed_locations: tuple[str, ...] = ()
 
     @classmethod
     def from_mapping(cls, value: Any) -> "PrintRecord | None":
@@ -289,6 +296,7 @@ class PrintRecord:
                 progress=progress,
                 feed_unit=_bounded_optional_int(value.get("feed_unit")),
                 feed_slot=_bounded_optional_int(value.get("feed_slot")),
+                feed_locations=_feed_locations(value.get("feed_locations")),
             )
             datetime.fromisoformat(record.completed_at)
             if not record.record_id or record.outcome not in {"completed", "cancelled", "failed"}:
@@ -395,6 +403,8 @@ class PrintHistoryTracker:
     def __init__(self):
         self._active_key: tuple[str, str, str] | None = None
         self._active_snapshot: Any = None
+        self._active_feed_locations: set[str] = set()
+        self._seen_events: set[tuple[Any, ...]] = set()
 
     @staticmethod
     def _value(value: Any) -> str:
@@ -448,19 +458,66 @@ class PrintHistoryTracker:
             "Error": "failed",
         }.get(status, "")
 
+    @staticmethod
+    def _event_fingerprint(event: Any) -> tuple[Any, ...]:
+        return tuple(
+            getattr(event, field, None)
+            for field in ("timestamp", "message_id", "kind", "action", "state", "feed_source", "feed_unit", "feed_box", "feed_slot")
+        )
+
+    @classmethod
+    def _new_events(cls, snapshot: Any, seen: set[tuple[Any, ...]]) -> tuple[Any, ...]:
+        events = list(getattr(snapshot, "event_history", ()) or ())
+        last_event = getattr(snapshot, "last_event", None)
+        if last_event is not None:
+            events.append(last_event)
+        added = []
+        for event in events:
+            fingerprint = cls._event_fingerprint(event)
+            if fingerprint in seen:
+                continue
+            seen.add(fingerprint)
+            added.append(event)
+        if len(seen) > 1024:
+            seen.clear()
+            seen.update(cls._event_fingerprint(event) for event in events[-512:])
+        return tuple(added)
+
+    @staticmethod
+    def _feed_location(event: Any) -> str | None:
+        source = str(getattr(event, "feed_source", "") or "").lower()
+        if "ext" in source or "external" in source:
+            return "external"
+        slot = getattr(event, "feed_slot", None)
+        unit = getattr(event, "feed_unit", None)
+        if unit is None:
+            unit = getattr(event, "feed_box", None)
+        if source and slot is not None and unit is not None:
+            return f"ace:{unit}:{slot}"
+        return None
+
     def observe(
         self, snapshot: Any, *, now: datetime | None = None, usage_source: str = ""
     ) -> PrintRecord | None:
+        new_events = self._new_events(snapshot, self._seen_events)
         if self._is_active(snapshot):
             identity = self._identity(snapshot)
             if self._active_key != identity:
                 self._active_key = identity
+                self._active_feed_locations.clear()
+            self._active_feed_locations.update(
+                location for event in new_events if (location := self._feed_location(event)) is not None
+            )
             self._active_snapshot = snapshot
             return None
 
         outcome = self._outcome(snapshot)
         if not outcome or self._active_snapshot is None:
             return None
+
+        self._active_feed_locations.update(
+            location for event in new_events if (location := self._feed_location(event)) is not None
+        )
 
         source = snapshot if self._value(getattr(snapshot, "job", "")) else self._active_snapshot
         stamp = now or datetime.now(UTC)
@@ -472,6 +529,21 @@ class PrintHistoryTracker:
         except (TypeError, ValueError, OverflowError):
             progress = None
         feed = self._last_feed(source) or self._last_feed(self._active_snapshot)
+        feed_locations = set(self._active_feed_locations)
+        if not feed_locations and feed is not None:
+            location = self._feed_location(feed)
+            if location:
+                feed_locations.add(location)
+        sorted_feed_locations = tuple(sorted(feed_locations))
+        single_ace_feed = sorted_feed_locations[0] if len(sorted_feed_locations) == 1 else ""
+        if single_ace_feed.startswith("ace:"):
+            _, feed_unit_text, feed_slot_text = single_ace_feed.split(":", maxsplit=2)
+            feed_unit, feed_slot = int(feed_unit_text), int(feed_slot_text)
+        elif not sorted_feed_locations and feed is not None:
+            feed_unit = getattr(feed, "feed_unit", None) or getattr(feed, "feed_box", None)
+            feed_slot = getattr(feed, "feed_slot", None)
+        else:
+            feed_unit = feed_slot = None
         record = PrintRecord(
             record_id=uuid.uuid4().hex,
             job=self._value(getattr(source, "job", "")) or "—",
@@ -484,11 +556,13 @@ class PrintHistoryTracker:
             material_usage_source=usage_source,
             printer=self._value(getattr(source, "model", "")) or "—",
             progress=progress,
-            feed_unit=(getattr(feed, "feed_unit", None) or getattr(feed, "feed_box", None)) if feed else None,
-            feed_slot=getattr(feed, "feed_slot", None) if feed else None,
+            feed_unit=feed_unit,
+            feed_slot=feed_slot,
+            feed_locations=sorted_feed_locations,
         )
         self._active_key = None
         self._active_snapshot = None
+        self._active_feed_locations.clear()
         return record
 
     @staticmethod
@@ -509,3 +583,14 @@ def _bounded_optional_int(value: Any) -> int | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return result if 0 <= result <= 100_000 else None
+
+
+def _feed_locations(value: Any) -> tuple[str, ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    result = set()
+    for item in value:
+        location = _clean(item, 40).lower()
+        if location == "external" or re.fullmatch(r"ace:[0-8]:[0-4]", location):
+            result.add(location)
+    return tuple(sorted(result))

@@ -993,11 +993,21 @@ class GtkPrintHistory:
         usage = record.material_usage
         if record.material_usage_unit and not usage.lower().endswith(record.material_usage_unit.lower()):
             usage = f"{usage} {record.material_usage_unit}".strip()
-        feeder = (
-            f"ACE {record.feed_unit} · {self.owner.labels['history_feed_slot'].lower()} {record.feed_slot}"
-            if record.feed_unit is not None and record.feed_slot is not None
-            else "—"
-        )
+        if len(record.feed_locations) > 1:
+            feeder_parts = []
+            for location in record.feed_locations:
+                if location == "external":
+                    feeder_parts.append(self.owner.labels["details_external"])
+                elif location.startswith("ace:"):
+                    _, unit, slot = location.split(":", maxsplit=2)
+                    feeder_parts.append(f"ACE {unit} · {self.owner.labels['history_feed_slot'].lower()} {slot}")
+            feeder = ", ".join(feeder_parts) or "—"
+        else:
+            feeder = (
+                f"ACE {record.feed_unit} · {self.owner.labels['history_feed_slot'].lower()} {record.feed_slot}"
+                if record.feed_unit is not None and record.feed_slot is not None
+                else "—"
+            )
         if record.material_usage_source:
             usage = f"{usage} · {labels['history_usage_source']}: {record.material_usage_source.upper()}"
         progress = f"{record.progress:.0f}%" if record.progress is not None else "—"

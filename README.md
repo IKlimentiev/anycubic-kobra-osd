@@ -185,6 +185,9 @@ JSON-сводку:
 показывает, из какого слота подавался материал. Это учёт использования по
 слоту, а не физическое взвешивание катушки. LAN-протокол сообщает длину
 выдавленного филамента в миллиметрах, поэтому этот расход не выдаётся за граммы.
+Если в задании наблюдалась подача из нескольких мест, история сохраняет все
+слоты, но общий расход не делит между ними: остаток каждой катушки остаётся
+неизвестным для этого задания вместо списания всей длины с последнего слота.
 
 Для просмотра файлов локального хранилища принтера остановите OSD и выполните
 read-only запрос (LAN Mode):
@@ -606,6 +609,10 @@ when density and diameter are available. The LAN protocol reports extruded
 filament length in millimetres, not grams. If a
 filament-feed event names an ACE and slot, history records that slot. This
 tracks reported usage by slot, not the physical weight of a spool.
+When a print uses multiple observed feeder locations, history keeps all of them
+but does not divide the job-wide usage between slots. Spool estimates treat that
+job's usage as unknown for each affected spool instead of charging the entire
+length to the last observed slot.
 
 Stop the OSD before listing files in the printer's local storage:
 

@@ -173,6 +173,11 @@ def spool_summary(
         converted_length_records = 0
         usage_sources: set[str] = set()
         for record in records:
+            if len(record.feed_locations) > 1:
+                location = f"ace:{unit}:{slot}"
+                if location in record.feed_locations:
+                    unknown_records += 1
+                continue
             if record.feed_unit != unit or record.feed_slot != slot:
                 continue
             if record.material_usage_source:
