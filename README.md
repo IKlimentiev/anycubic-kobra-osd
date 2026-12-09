@@ -33,7 +33,7 @@
 - прогресс, ETA, имя файла, слои, температура сопла и стола, скорость и материал;
 - состояние ACE и слотов филамента, если эти данные передаёт принтер;
 - локальное окно истории с результатом, длительностью и расходом материала;
-- каталог физических катушек с уникальными ID, привязкой к слотам ACE и
+- каталог физических катушек с уникальными ID, привязкой к ACE/внешней подаче и
   печатными QR-этикетками;
 - локальное превью камеры по LAN через `ffmpeg`;
 - русский и английский интерфейс, прозрачное окно; положение и stacking
@@ -263,6 +263,15 @@ IP разрешается указать несколько раз; для ка�
 Перенос между принтерами сначала требует снять катушку с прежнего принтера,
 чтобы её оценка остатка была сохранена для правильной истории. Старые ручные
 оценки по ACE/слотам остаются доступны как катушки с неизвестным материалом.
+Для внешнего держателя:
+
+```bash
+.venv/bin/kobra-osd --spool-assign-external-prompt --ip 192.168.1.50
+.venv/bin/kobra-osd --spool-unassign-external --ip 192.168.1.50
+```
+
+Для внешнего держателя остаток пока остаётся ручным: история не содержит
+достоверной связи его расхода с конкретной физической катушкой.
 
 Поддерживаются переменные окружения `KOBRA_MODE`, `KOBRA_IP`,
 `KOBRA_GEOMETRY`, `KOBRA_OPACITY`, `KOBRA_POLL`, `KOBRA_FULLSCREEN`,
@@ -471,8 +480,8 @@ history entries are demonstration data.
 - print progress, ETA, job name, layers, nozzle and bed temperatures, speed, and material;
 - ACE status and filament slots when reported by the printer;
 - local print history with result, duration, and material usage;
-- a physical spool catalogue with unique IDs, ACE-slot assignments, and
-  printable QR labels;
+- a physical spool catalogue with unique IDs, ACE/external-feed assignments,
+  and printable QR labels;
 - LAN camera preview through `ffmpeg`;
 - Russian and English UI with a transparent window; placement and stacking
   depend on the display protocol and compositor;
@@ -667,6 +676,17 @@ The assignment command also accepts the full UUID or scanned QR text. Before
 moving a spool between printers, unassign it from the previous printer so its
 remaining-weight estimate can be saved against the correct history. Existing
 ACE/slot baselines remain available as spools with unknown material.
+
+Assign a spool to the external holder using the interactive scanner prompt, or
+remove that assignment:
+
+```bash
+.venv/bin/kobra-osd --spool-assign-external-prompt --ip 192.168.1.50
+.venv/bin/kobra-osd --spool-unassign-external --ip 192.168.1.50
+```
+
+The external-holder remainder stays a manual value for now because print
+history does not reliably tie its usage to a physical spool.
 
 Cloud tokens are kept in Secret Service when available, otherwise in the
 protected settings file. Camera streaming is local to the printer LAN.

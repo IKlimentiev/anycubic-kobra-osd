@@ -175,8 +175,18 @@ def list_spools(
             if old_entry is None or old_entry.get("spool_id") not in {None, spool_id}:
                 legacy_location = None
         item["location"] = assigned or legacy_location
-        item["remaining_source"] = "last_saved" if item["location"] else "manual"
-        if item["location"] and item["location"].get("printer_scope") == _scope(printer_key):
+        item["remaining_source"] = (
+            "external_untracked"
+            if item["location"] and item["location"].get("feeder") == "external"
+            else "last_saved"
+            if item["location"]
+            else "manual"
+        )
+        if (
+            item["location"]
+            and item["location"].get("feeder") != "external"
+            and item["location"].get("printer_scope") == _scope(printer_key)
+        ):
             estimate = next(
                 (summary for summary in summaries if summary["ace_unit"] == item["location"].get("unit")
                     and summary["slot"] == item["location"].get("slot")),
@@ -262,6 +272,10 @@ def _assignment_key(printer_key: str, unit: int, slot: int) -> str:
     return f"{_scope(printer_key)}:{unit}:{slot}"
 
 
+def _external_key(printer_key: str) -> str:
+    return f"{_scope(printer_key)}:external"
+
+
 def assign_spool(
     spool_id: str,
     unit: int,
@@ -311,13 +325,15 @@ def assign_spool(
     for assigned_key, location in list(payload["assignments"].items()):
         if location.get("spool_id") != target_spool_id:
             continue
-        prior_unit, prior_slot = int(location["unit"]), int(location["slot"])
-        current = next(
-            (item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == target_spool_id), None
-        )
-        if current:
-            payload["spools"][target_spool_id]["remaining_grams"] = current["estimated_remaining_grams"]
-        remove_spool_baseline(prior_unit, prior_slot, printer_key=printer_key)
+        if location.get("feeder") != "external":
+            prior_unit, prior_slot = int(location["unit"]), int(location["slot"])
+            current = next(
+                (item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == target_spool_id),
+                None,
+            )
+            if current:
+                payload["spools"][target_spool_id]["remaining_grams"] = current["estimated_remaining_grams"]
+            remove_spool_baseline(prior_unit, prior_slot, printer_key=printer_key)
         payload["assignments"].pop(assigned_key, None)
     spool = payload["spools"][target_spool_id]
     set_spool_baseline(
@@ -349,6 +365,87 @@ def assign_spool(
     payload["events"] = payload["events"][-1000:]
     _write_payload(payload, path)
     return {**spool, "location": dict(payload["assignments"][key])}
+
+
+def assign_external_spool(
+    spool_id: str,
+    records: tuple[PrintRecord, ...],
+    *,
+    printer_key: str = "",
+    path: Path | None = None,
+) -> dict[str, Any]:
+    """Assign a spool to the external holder; usage stays manual until reported by a source."""
+    spool = find_spool(spool_id, path=path)
+    payload = _read_payload(path)
+    payload["spools"].update(_legacy_spools(payload))
+    target_spool_id = spool["id"]
+    scope, key = _scope(printer_key), _external_key(printer_key)
+    if any(
+        location.get("spool_id") == target_spool_id and location.get("printer_scope") != scope
+        for location in payload["assignments"].values()
+        if isinstance(location, dict)
+    ):
+        raise ValueError("unassign this spool from its current printer before moving it to another printer")
+    old = payload["assignments"].get(key)
+    if isinstance(old, dict):
+        old_id = old.get("spool_id")
+        if old.get("feeder") != "external":
+            current = next((item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == old_id), None)
+            if current and old_id in payload["spools"]:
+                payload["spools"][old_id]["remaining_grams"] = current["estimated_remaining_grams"]
+            remove_spool_baseline(int(old["unit"]), int(old["slot"]), printer_key=printer_key)
+        payload["assignments"].pop(key, None)
+        if old_id != target_spool_id:
+            payload["events"].append(
+                {"at": _timestamp(), "spool_id": old_id, "action": "unassigned", "printer_scope": scope, "feeder": "external"}
+            )
+    for assigned_key, location in list(payload["assignments"].items()):
+        if location.get("spool_id") != target_spool_id:
+            continue
+        if location.get("feeder") != "external":
+            prior_unit, prior_slot = int(location["unit"]), int(location["slot"])
+            current = next((item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == target_spool_id), None)
+            if current:
+                payload["spools"][target_spool_id]["remaining_grams"] = current["estimated_remaining_grams"]
+            remove_spool_baseline(prior_unit, prior_slot, printer_key=printer_key)
+        payload["assignments"].pop(assigned_key, None)
+    assignment = {
+        "spool_id": target_spool_id,
+        "printer_scope": scope,
+        "feeder": "external",
+        "assigned_at": _timestamp(),
+    }
+    payload["assignments"][key] = assignment
+    payload["events"].append(
+        {"at": _timestamp(), "spool_id": target_spool_id, "action": "assigned", "printer_scope": scope, "feeder": "external"}
+    )
+    payload["events"] = payload["events"][-1000:]
+    _write_payload(payload, path)
+    return {**payload["spools"][target_spool_id], "location": assignment}
+
+
+def unassign_external_spool(
+    *, printer_key: str = "", path: Path | None = None
+) -> dict[str, Any] | None:
+    """Remove the external-holder assignment without claiming an automatic usage estimate."""
+    payload = _read_payload(path)
+    key = _external_key(printer_key)
+    assignment = payload["assignments"].pop(key, None)
+    if not isinstance(assignment, dict):
+        return None
+    spool_id = assignment.get("spool_id")
+    payload["events"].append(
+        {
+            "at": _timestamp(),
+            "spool_id": spool_id,
+            "action": "unassigned",
+            "printer_scope": _scope(printer_key),
+            "feeder": "external",
+        }
+    )
+    payload["events"] = payload["events"][-1000:]
+    _write_payload(payload, path)
+    return payload["spools"].get(spool_id)
 
 
 def unassign_spool(

@@ -61,7 +61,15 @@ from print_history import (
     write_history_csv,
 )
 from printer_files import extract_3mf_preview, format_file_catalog, list_printer_files
-from spool_catalog import add_spool, assign_spool, list_spools, unassign_spool, write_labels_html
+from spool_catalog import (
+    add_spool,
+    assign_external_spool,
+    assign_spool,
+    list_spools,
+    unassign_external_spool,
+    unassign_spool,
+    write_labels_html,
+)
 from spool_inventory import set_spool_baseline, spool_summary
 from telemetry import CloudMonitor, Monitor, ReconnectBackoff, configure_runtime  # noqa: F401 - compatibility re-export
 from ui_tokens import OSD
@@ -1967,6 +1975,13 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         metavar=("ACE", "SLOT"),
         help="назначить катушку по ID, введённому вручную или USB-сканером",
     )
+    history_actions.add_argument("--spool-assign-external", metavar="ID", help="назначить катушку внешнему держателю")
+    history_actions.add_argument(
+        "--spool-assign-external-prompt",
+        action="store_true",
+        help="назначить внешнему держателю катушку, ID которой введён или отсканирован",
+    )
+    history_actions.add_argument("--spool-unassign-external", action="store_true", help="снять катушку с внешнего держателя")
     history_actions.add_argument(
         "--spool-unassign", nargs=2, metavar=("ACE", "SLOT"), help="снять катушку с указанного слота ACE"
     )
@@ -2062,8 +2077,28 @@ def main() -> None:
         argument in {"--export-history", "--history-summary"}
         or argument.startswith(("--export-history=", "--extract-preview="))
         or argument in {"--extract-preview"}
-        or argument in {"--spool-list", "--spool-add", "--spool-assign", "--spool-assign-prompt", "--spool-unassign", "--spool-labels"}
-        or argument.startswith(("--spool-list=", "--spool-add=", "--spool-assign=", "--spool-assign-prompt=", "--spool-unassign=", "--spool-labels="))
+        or argument in {
+            "--spool-list",
+            "--spool-add",
+            "--spool-assign",
+            "--spool-assign-prompt",
+            "--spool-assign-external",
+            "--spool-assign-external-prompt",
+            "--spool-unassign-external",
+            "--spool-unassign",
+            "--spool-labels",
+        }
+        or argument.startswith(
+            (
+                "--spool-list=",
+                "--spool-add=",
+                "--spool-assign=",
+                "--spool-assign-prompt=",
+                "--spool-assign-external=",
+                "--spool-unassign=",
+                "--spool-labels=",
+            )
+        )
         for argument in sys.argv[1:]
     )
     parser = build_parser(stored={} if local_history_requested else None)
@@ -2119,6 +2154,20 @@ def main() -> None:
             parser.error(f"не удалось назначить катушку: {exc}")
         print(json.dumps(spool, ensure_ascii=False, indent=2))
         return
+    if args.spool_assign_external or args.spool_assign_external_prompt:
+        try:
+            spool_id = args.spool_assign_external
+            if args.spool_assign_external_prompt:
+                print("Сканируйте или введите ID катушки для внешнего держателя: ", end="", file=sys.stderr, flush=True)
+                spool_id = input().strip()
+            if not spool_id:
+                raise ValueError("spool ID is empty")
+            records = read_history_records(printer_history_path(args.ip)) if args.ip else read_history_records()
+            spool = assign_external_spool(spool_id, records, printer_key=args.ip)
+        except (ValueError, OSError, EOFError) as exc:
+            parser.error(f"не удалось назначить катушку внешнему держателю: {exc}")
+        print(json.dumps(spool, ensure_ascii=False, indent=2))
+        return
     if args.spool_assign_prompt:
         try:
             unit, slot = map(int, args.spool_assign_prompt)
@@ -2139,6 +2188,13 @@ def main() -> None:
             spool = unassign_spool(unit, slot, records, printer_key=args.ip)
         except (ValueError, OSError) as exc:
             parser.error(f"не удалось снять катушку со слота: {exc}")
+        print(json.dumps(spool, ensure_ascii=False, indent=2))
+        return
+    if args.spool_unassign_external:
+        try:
+            spool = unassign_external_spool(printer_key=args.ip)
+        except (ValueError, OSError) as exc:
+            parser.error(f"не удалось снять катушку с внешнего держателя: {exc}")
         print(json.dumps(spool, ensure_ascii=False, indent=2))
         return
     if args.spool_labels:
