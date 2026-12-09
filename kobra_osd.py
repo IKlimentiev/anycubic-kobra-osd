@@ -66,6 +66,7 @@ from spool_catalog import (
     assign_external_spool,
     assign_spool,
     adjust_spool_weight,
+    change_spool_stock,
     find_spool,
     list_spools,
     spool_events,
@@ -1164,6 +1165,8 @@ class GtkSpoolCatalog:
         catalogue_actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
         self._button(catalogue_actions, "spool_add", self._add_dialog)
         self._button(catalogue_actions, "spool_adjust", self._adjust_dialog)
+        self._button(catalogue_actions, "spool_stock_in", lambda *_args: self._stock_dialog(receive=True))
+        self._button(catalogue_actions, "spool_stock_out", lambda *_args: self._stock_dialog(receive=False))
         self._button(catalogue_actions, "spool_label", self._print_label)
         root.pack_start(catalogue_actions, False, False, 0)
 
@@ -1349,6 +1352,52 @@ class GtkSpoolCatalog:
             write_labels_html((identifier,), destination)
             webbrowser.open(destination.as_uri())
             self._notify(self.owner.labels["spool_saved_label"])
+
+        self._run_action(action)
+
+    def _stock_dialog(self, *, receive: bool) -> None:
+        identifier = self.id_entry.get_text().strip()
+        if not identifier:
+            self._notify(self.owner.labels["spool_scan"], error=True)
+            return
+        labels = self.owner.labels
+        action_key = "spool_stock_in" if receive else "spool_stock_out"
+        dialog = self.Gtk.Dialog(title=labels[action_key], transient_for=self.window, modal=True)
+        dialog.add_button(labels["history_close"], self.Gtk.ResponseType.CANCEL)
+        dialog.add_button(labels[action_key], self.Gtk.ResponseType.ACCEPT)
+        content = dialog.get_content_area()
+        grid = self.Gtk.Grid()
+        grid.set_column_spacing(12)
+        grid.set_row_spacing(8)
+        grid.set_margin_top(16)
+        grid.set_margin_bottom(16)
+        grid.set_margin_start(16)
+        grid.set_margin_end(16)
+        content.pack_start(grid, True, True, 0)
+        amount_label = self.Gtk.Label(label=labels["spool_amount"], xalign=0)
+        amount_entry = self.Gtk.Entry()
+        reason_label = self.Gtk.Label(label=labels["spool_reason"], xalign=0)
+        reason_entry = self.Gtk.Entry()
+        grid.attach(amount_label, 0, 0, 1, 1)
+        grid.attach(amount_entry, 1, 0, 1, 1)
+        grid.attach(reason_label, 0, 1, 1, 1)
+        grid.attach(reason_entry, 1, 1, 1, 1)
+        dialog.show_all()
+        response = dialog.run()
+        amount = amount_entry.get_text().strip()
+        reason = reason_entry.get_text().strip()
+        dialog.destroy()
+        if response != self.Gtk.ResponseType.ACCEPT:
+            return
+
+        def action() -> None:
+            change_spool_stock(
+                identifier,
+                float(amount.replace(",", ".")),
+                receive=receive,
+                reason=reason,
+                printer_key=self.owner.args.ip,
+            )
 
         self._run_action(action)
 
@@ -2363,6 +2412,12 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     history_actions.add_argument(
         "--spool-set-weight", nargs=2, metavar=("ID", "GRAMS"), help="записать взвешенный остаток катушки"
     )
+    history_actions.add_argument(
+        "--spool-stock-in", nargs=2, metavar=("ID", "GRAMS"), help="записать поступление филамента в граммах"
+    )
+    history_actions.add_argument(
+        "--spool-stock-out", nargs=2, metavar=("ID", "GRAMS"), help="записать ручное списание филамента в граммах"
+    )
     parser.add_argument("--spool-reason", default="", metavar="TEXT", help="причина ручной корректировки остатка")
     history_actions.add_argument(
         "--spool-assign", nargs=3, metavar=("ID", "ACE", "SLOT"), help="назначить катушку на слот ACE"
@@ -2480,6 +2535,8 @@ def main() -> None:
             "--spool-ledger",
             "--spool-add",
             "--spool-set-weight",
+            "--spool-stock-in",
+            "--spool-stock-out",
             "--spool-assign",
             "--spool-assign-prompt",
             "--spool-assign-external",
@@ -2494,6 +2551,8 @@ def main() -> None:
                 "--spool-ledger=",
                 "--spool-add=",
                 "--spool-set-weight=",
+                "--spool-stock-in=",
+                "--spool-stock-out=",
                 "--spool-assign=",
                 "--spool-assign-prompt=",
                 "--spool-assign-external=",
@@ -2505,8 +2564,8 @@ def main() -> None:
     )
     parser = build_parser(stored={} if local_history_requested else None)
     args = parser.parse_args()
-    if args.spool_reason and not args.spool_set_weight:
-        parser.error("--spool-reason используется вместе с --spool-set-weight")
+    if args.spool_reason and not (args.spool_set_weight or args.spool_stock_in or args.spool_stock_out):
+        parser.error("--spool-reason используется вместе с командой корректировки/поступления/списания")
     if args.export_history is not None:
         records = read_history_records()
         if args.export_history == "-":
@@ -2562,6 +2621,21 @@ def main() -> None:
             )
         except (ValueError, OSError) as exc:
             parser.error(f"не удалось скорректировать остаток катушки: {exc}")
+        print(json.dumps(spool, ensure_ascii=False, indent=2))
+        return
+    if args.spool_stock_in or args.spool_stock_out:
+        operation = args.spool_stock_in or args.spool_stock_out
+        try:
+            amount = float(operation[1].replace(",", "."))
+            spool = change_spool_stock(
+                operation[0],
+                amount,
+                receive=bool(args.spool_stock_in),
+                reason=args.spool_reason,
+                printer_key=args.ip,
+            )
+        except (ValueError, OSError) as exc:
+            parser.error(f"не удалось записать операцию с филаментом: {exc}")
         print(json.dumps(spool, ensure_ascii=False, indent=2))
         return
     if args.spool_assign:

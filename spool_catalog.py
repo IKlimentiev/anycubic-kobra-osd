@@ -536,6 +536,65 @@ def adjust_spool_weight(
     return spool
 
 
+def change_spool_stock(
+    identifier: str,
+    grams: float,
+    *,
+    receive: bool,
+    reason: str = "",
+    printer_key: str = "",
+    path: Path | None = None,
+) -> dict[str, Any]:
+    """Record a manual filament receipt or use operation in grams."""
+    if not 0 < grams <= 10_000:
+        raise ValueError("stock change must be between 0 and 10000 grams")
+    payload = _read_payload(path)
+    payload["spools"].update(_legacy_spools(payload))
+    spool_id = find_spool(identifier, path=path)["id"]
+    spool = payload["spools"][spool_id]
+    location = next(
+        (item for item in payload["assignments"].values() if item.get("spool_id") == spool_id),
+        spool.get("legacy_location"),
+    )
+    if location and location.get("printer_scope") != _scope(printer_key):
+        raise ValueError("select the printer where this spool is currently assigned")
+    previous = float(spool.get("remaining_grams", 0))
+    remaining = previous + grams if receive else previous - grams
+    if remaining < 0:
+        raise ValueError("stock use cannot exceed the recorded remaining weight")
+    full_weight = spool.get("full_filament_grams")
+    if full_weight is not None and remaining > float(full_weight):
+        raise ValueError("stock receipt cannot exceed full filament weight")
+    spool["remaining_grams"] = round(remaining, 1)
+    spool["remaining_updated_at"] = _timestamp()
+    spool["remaining_source"] = "manual"
+    if location and location.get("feeder") != "external" and location.get("unit") and location.get("slot"):
+        set_spool_baseline(
+            int(location["unit"]),
+            int(location["slot"]),
+            remaining,
+            printer_key=printer_key,
+            density_g_cm3=spool.get("density_g_cm3"),
+            diameter_mm=float(spool.get("diameter_mm", 1.75)),
+            spool_id=spool_id,
+        )
+    payload["events"].append(
+        {
+            "at": _timestamp(),
+            "spool_id": spool_id,
+            "action": "stock_received" if receive else "stock_used",
+            "amount_grams": round(float(grams), 1),
+            "previous_grams": round(previous, 1),
+            "remaining_grams": round(remaining, 1),
+            "reason": reason.strip()[:240],
+            "printer_scope": _scope(printer_key) if location else None,
+        }
+    )
+    payload["events"] = payload["events"][-1000:]
+    _write_payload(payload, path)
+    return spool
+
+
 def spool_events(identifier: str, *, path: Path | None = None) -> tuple[dict[str, Any], ...]:
     """Return the bounded local movement and weight-adjustment log for a spool."""
     spool_id = find_spool(identifier, path=path)["id"]

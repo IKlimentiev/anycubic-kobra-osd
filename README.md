@@ -261,7 +261,7 @@ IP разрешается указать несколько раз; для ка�
 Тот же каталог доступен в GTK: откройте историю печати и нажмите «Катушки».
 В окне можно добавить запись, сканировать ID в поле, выбрать слот ACE,
 назначить внешнюю подачу, скорректировать взвешенный остаток и сохранить
-этикетку для печати.
+этикетку для печати, записать поступление и ручное списание материала.
 
 Можно также передать код прямо в команде. Снятие катушки со слота:
 
@@ -289,6 +289,8 @@ IP разрешается указать несколько раз; для ка�
 ```bash
 .venv/bin/kobra-osd --spool-set-weight S-12AB34CD 640 --spool-reason "взвешено"
 .venv/bin/kobra-osd --spool-ledger S-12AB34CD
+.venv/bin/kobra-osd --spool-stock-in S-12AB34CD 250 --spool-reason "добавил остаток"
+.venv/bin/kobra-osd --spool-stock-out S-12AB34CD 80 --spool-reason "ручная продувка"
 ```
 
 Если катушка назначена LAN-принтеру, укажите тот же IP через `--ip`. В GTK
@@ -695,8 +697,8 @@ interactive scan, run:
 
 The GTK catalogue is also available from the print-history window with the
 “Spools” button. It can add records, receive a scanned ID, assign an ACE slot
-or the external holder, correct a weighed remainder, and save a label for
-printing.
+or the external holder, correct a weighed remainder, record stock received or
+used manually, and save a label for printing.
 
 You can also pass the code directly. Remove a spool from an ACE slot with:
 
@@ -726,6 +728,8 @@ local ledger:
 ```bash
 .venv/bin/kobra-osd --spool-set-weight S-12AB34CD 640 --spool-reason "weighed"
 .venv/bin/kobra-osd --spool-ledger S-12AB34CD
+.venv/bin/kobra-osd --spool-stock-in S-12AB34CD 250 --spool-reason "added leftover"
+.venv/bin/kobra-osd --spool-stock-out S-12AB34CD 80 --spool-reason "manual purge"
 ```
 
 If the spool is assigned to a LAN printer, pass the same printer IP with
