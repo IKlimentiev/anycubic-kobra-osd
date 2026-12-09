@@ -998,6 +998,8 @@ class GtkPrintHistory:
             if record.feed_unit is not None and record.feed_slot is not None
             else "—"
         )
+        if record.material_usage_source:
+            usage = f"{usage} · {labels['history_usage_source']}: {record.material_usage_source.upper()}"
         progress = f"{record.progress:.0f}%" if record.progress is not None else "—"
         return "\n".join(
             (
@@ -1569,7 +1571,7 @@ class GtkOSD:
     def update(self, snapshot: Snapshot) -> None:
         event = snapshot.last_event
         with self._history_lock:
-            completed_print = self.history_tracker.observe(snapshot)
+            completed_print = self.history_tracker.observe(snapshot, usage_source=self.args.mode)
             if getattr(self.args, "notifications", False) and event is not None and event.kind == "print" and event.meaningful:
                 signature = (
                     snapshot.task_id if snapshot.task_id != "—" else snapshot.job,

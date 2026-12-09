@@ -143,7 +143,7 @@ python3 -m venv .venv
 Нажмите значок часов в шапке OSD или клавишу `H`, чтобы открыть последние
 завершённые задания и сводку последней печати. Для каждой записи сохраняются
 имя задания, результат, дата завершения, длительность, материал, сообщённый
-принтером расход и модель принтера. Запись появляется, если OSD наблюдал
+принтером расход с единицами, LAN/Cloud-источник и модель принтера. Запись появляется, если OSD наблюдал
 активное задание и его завершение; задания, целиком прошедшие при закрытом
 приложении, в историю не попадут.
 События печати выводятся через freedesktop Notifications D-Bus service, если он
@@ -178,7 +178,10 @@ JSON-сводку:
 Длительность суммируется только для записей в распознаваемом формате;
 неизвестные значения учитываются отдельно. Расход группируется только для
 значений, явно переданных в граммах; неизвестные единицы не переводятся и не
-суммируются. Если событие загрузки указывает ACE и слот, история также
+суммируются. Запись истории сохраняет исходное значение расхода, единицу и
+режим LAN/Cloud. Сводка катушек отдельно указывает прямые граммовые значения,
+перевод миллиметров в граммы, смешанный или неизвестный способ расчёта. Если
+событие загрузки указывает ACE и слот, история также
 показывает, из какого слота подавался материал. Это учёт использования по
 слоту, а не физическое взвешивание катушки. LAN-протокол сообщает длину
 выдавленного филамента в миллиметрах, поэтому этот расход не выдаётся за граммы.
@@ -596,8 +599,11 @@ For machine-readable outcome and duration counts, print a JSON summary:
 ```
 
 Durations are totaled only when they use a recognized format; unknown values
-are counted separately. Usage is grouped only when its unit is known. The LAN
-protocol reports extruded filament length in millimetres, not grams. If a
+are counted separately. Each history record keeps the reported usage value,
+unit, and LAN/Cloud source. The spool summary labels usage as reported grams,
+converted from filament length, mixed, or unknown; length is converted only
+when density and diameter are available. The LAN protocol reports extruded
+filament length in millimetres, not grams. If a
 filament-feed event names an ACE and slot, history records that slot. This
 tracks reported usage by slot, not the physical weight of a spool.
 

@@ -169,9 +169,14 @@ def spool_summary(
         used = 0.0
         known_records = 0
         unknown_records = 0
+        direct_gram_records = 0
+        converted_length_records = 0
+        usage_sources: set[str] = set()
         for record in records:
             if record.feed_unit != unit or record.feed_slot != slot:
                 continue
+            if record.material_usage_source:
+                usage_sources.add(record.material_usage_source)
             try:
                 completed = datetime.fromisoformat(record.completed_at)
                 if completed.tzinfo is None:
@@ -191,7 +196,20 @@ def spool_summary(
                 continue
             used += grams
             known_records += 1
+            if record.material_usage_unit.lower() in {"mm", "мм"}:
+                converted_length_records += 1
+            else:
+                direct_gram_records += 1
         estimated = max(0.0, remaining - used)
+        calculation = (
+            "mixed"
+            if direct_gram_records and converted_length_records
+            else "reported_grams"
+            if direct_gram_records
+            else "length_to_grams"
+            if converted_length_records
+            else "unknown"
+        )
         summary.append(
             {
                 "ace_unit": unit,
@@ -201,6 +219,12 @@ def spool_summary(
                 "estimated_remaining_grams": round(estimated, 1),
                 "known_usage_records": known_records,
                 "unknown_usage_records": unknown_records,
+                "direct_gram_records": direct_gram_records,
+                "converted_length_records": converted_length_records,
+                "usage_sources": tuple(sorted(usage_sources)),
+                "usage_calculation": calculation,
+                "density_g_cm3": density,
+                "diameter_mm": diameter,
                 "low": estimated <= LOW_SPOOL_GRAMS,
                 "spool_id": item.get("spool_id"),
             }

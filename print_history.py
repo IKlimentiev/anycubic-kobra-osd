@@ -125,6 +125,7 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
             "material",
             "material_usage",
             "material_usage_unit",
+            "material_usage_source",
             "feed_unit",
             "feed_slot",
             "printer",
@@ -141,6 +142,7 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
                 record.material,
                 record.material_usage,
                 record.material_usage_unit,
+                record.material_usage_source,
                 record.feed_unit if record.feed_unit is not None else "",
                 record.feed_slot if record.feed_slot is not None else "",
                 record.printer,
@@ -262,6 +264,7 @@ class PrintRecord:
     feed_unit: int | None = None
     feed_slot: int | None = None
     material_usage_unit: str = ""
+    material_usage_source: str = ""
 
     @classmethod
     def from_mapping(cls, value: Any) -> "PrintRecord | None":
@@ -281,6 +284,7 @@ class PrintRecord:
                 material=_clean(value.get("material"), 80) or "—",
                 material_usage=_clean(value.get("material_usage"), 80) or "—",
                 material_usage_unit=_clean(value.get("material_usage_unit"), 8).lower(),
+                material_usage_source=_clean(value.get("material_usage_source"), 16).lower(),
                 printer=_clean(value.get("printer"), 100) or "—",
                 progress=progress,
                 feed_unit=_bounded_optional_int(value.get("feed_unit")),
@@ -444,7 +448,9 @@ class PrintHistoryTracker:
             "Error": "failed",
         }.get(status, "")
 
-    def observe(self, snapshot: Any, *, now: datetime | None = None) -> PrintRecord | None:
+    def observe(
+        self, snapshot: Any, *, now: datetime | None = None, usage_source: str = ""
+    ) -> PrintRecord | None:
         if self._is_active(snapshot):
             identity = self._identity(snapshot)
             if self._active_key != identity:
@@ -475,6 +481,7 @@ class PrintHistoryTracker:
             material=self._value(getattr(source, "filament_material", "")) or "—",
             material_usage=self._value(getattr(source, "supplies_usage", "")) or "—",
             material_usage_unit=self._value(getattr(source, "supplies_usage_unit", "")),
+            material_usage_source=usage_source,
             printer=self._value(getattr(source, "model", "")) or "—",
             progress=progress,
             feed_unit=(getattr(feed, "feed_unit", None) or getattr(feed, "feed_box", None)) if feed else None,
