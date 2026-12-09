@@ -88,6 +88,17 @@ history window can clear saved entries, and retention can be configured in
 Settings. Printer IPs, tokens, and raw network payloads are not stored in the
 history file.
 
+Export the records to CSV without opening the OSD window:
+
+```bash
+.venv/bin/kobra-osd --export-history print-history.csv
+```
+
+When no filename is provided, CSV is written to standard output, for example:
+`.venv/bin/kobra-osd --export-history > print-history.csv`. When a filename is
+provided, the app creates it with owner-only permissions; redirected output
+uses the shell's `umask` settings.
+
 Cloud tokens are kept in Secret Service when available, otherwise in the
 protected settings file. Camera streaming is local to the printer LAN.
 

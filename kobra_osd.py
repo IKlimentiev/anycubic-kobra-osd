@@ -45,7 +45,14 @@ from domain import (
 )
 from font_utils import parse_cinnamon_font_spec  # noqa: F401 - compatibility re-export
 from localization import UI_TEXT, settings_text
-from print_history import PrintHistoryStore, PrintHistoryTracker, PrintRecord
+from print_history import (
+    PrintHistoryStore,
+    PrintHistoryTracker,
+    PrintRecord,
+    export_history_csv,
+    read_history_records,
+    write_history_csv,
+)
 from telemetry import CloudMonitor, Monitor, ReconnectBackoff, configure_runtime  # noqa: F401 - compatibility re-export
 from ui_tokens import OSD
 from worker_runtime import WorkerController
@@ -1804,6 +1811,13 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {APP_VERSION}")
+    parser.add_argument(
+        "--export-history",
+        nargs="?",
+        const="-",
+        metavar="CSV",
+        help="экспортировать локальную историю в CSV; без CSV выводить в stdout",
+    )
     parser.add_argument("--mode", choices=("lan", "cloud"), default=default("mode", "lan"), help="источник данных")
     parser.add_argument("--ip", default=default("ip", ""), help="IP принтера для LAN-режима")
     parser.add_argument(
@@ -1852,8 +1866,21 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
 
 
 def main() -> None:
-    parser = build_parser()
+    export_requested = any(
+        argument == "--export-history" or argument.startswith("--export-history=") for argument in sys.argv[1:]
+    )
+    parser = build_parser(stored={} if export_requested else None)
     args = parser.parse_args()
+    if args.export_history is not None:
+        records = read_history_records()
+        if args.export_history == "-":
+            write_history_csv(records, sys.stdout)
+        else:
+            try:
+                export_history_csv(Path(args.export_history), records)
+            except (OSError, ValueError) as exc:
+                parser.error(f"не удалось сохранить CSV: {exc}")
+        return
     try:
         config = config_from_mapping({key: getattr(args, key) for key in CONFIG_KEYS})
         for key in CONFIG_KEYS:

@@ -119,6 +119,17 @@ python3 -m venv .venv
 записи после подтверждения. Сетевые payload, токены и адрес принтера в историю
 не сохраняются.
 
+Экспортируйте записи в CSV без запуска окна OSD:
+
+```bash
+.venv/bin/kobra-osd --export-history print-history.csv
+```
+
+Без имени файла CSV выводится в `stdout`, например для передачи в другую
+команду: `.venv/bin/kobra-osd --export-history > print-history.csv`. При
+указании имени приложение создаёт файл с правами только для владельца; для
+перенаправления `stdout` права задаются настройкой `umask` оболочки.
+
 Поддерживаются переменные окружения `KOBRA_MODE`, `KOBRA_IP`,
 `KOBRA_GEOMETRY`, `KOBRA_OPACITY`, `KOBRA_POLL`, `KOBRA_FULLSCREEN`,
 `KOBRA_CAMERA`, `KOBRA_CAMERA_URL`, `KOBRA_LANGUAGE` и `KOBRA_LOG_LEVEL`. Для Cloud используются

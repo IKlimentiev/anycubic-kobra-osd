@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import json
 import logging
 import math
 import os
 import sys
+import tempfile
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TextIO
 
 
 LOGGER = logging.getLogger(__name__)
@@ -59,6 +62,99 @@ def history_path() -> Path:
 def _clean(value: Any, limit: int = 240) -> str:
     text = " ".join(str(value or "").split())
     return text[:limit]
+
+
+def read_history_records(path: Path | None = None) -> tuple["PrintRecord", ...]:
+    """Read valid records without changing the history file or its permissions."""
+    source = path or history_path()
+    try:
+        payload = json.loads(source.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return ()
+    except (OSError, json.JSONDecodeError) as exc:
+        LOGGER.warning("Cannot read print history: %s", exc)
+        return ()
+    if not isinstance(payload, dict) or payload.get("version") != HISTORY_VERSION:
+        LOGGER.warning("Ignoring unsupported print history file")
+        return ()
+    raw_records = payload.get("records", ())
+    if not isinstance(raw_records, list):
+        LOGGER.warning("Ignoring print history with invalid records list")
+        return ()
+    records = [PrintRecord.from_mapping(item) for item in raw_records]
+    valid = [item for item in records if item is not None]
+    valid.sort(key=lambda item: item.completed_at, reverse=True)
+    return tuple(valid[:MAX_RECORDS])
+
+
+def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> None:
+    """Write portable UTF-8 CSV without internal IDs or connection details."""
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(
+        ("completed_at_utc", "outcome", "job", "print_time", "material", "material_usage", "printer", "progress")
+    )
+    for record in records:
+        writer.writerow(
+            (
+                record.completed_at,
+                record.outcome,
+                record.job,
+                record.print_time,
+                record.material,
+                record.material_usage,
+                record.printer,
+                "" if record.progress is None else f"{record.progress:g}",
+            )
+        )
+
+
+def export_history_csv(destination: Path, records: tuple["PrintRecord", ...]) -> None:
+    """Atomically export history to a new owner-only CSV file."""
+    content = io.StringIO(newline="")
+    write_history_csv(records, content)
+    destination = destination.expanduser()
+    if destination.resolve() == history_path().resolve():
+        raise ValueError("CSV destination cannot replace the print history file")
+    temporary_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=destination.parent,
+            prefix=f".{destination.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as stream:
+            temporary_path = Path(stream.name)
+            try:
+                os.fchmod(stream.fileno(), 0o600)
+            except (AttributeError, OSError):
+                try:
+                    temporary_path.chmod(0o600)
+                except OSError:
+                    pass
+            stream.write(content.getvalue())
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_path, destination)
+        temporary_path = None
+        try:
+            destination.chmod(0o600)
+        except OSError:
+            pass
+        try:
+            directory_fd = os.open(destination.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except OSError:
+            directory_fd = None
+        if directory_fd is not None:
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+    finally:
+        if temporary_path is not None:
+            temporary_path.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True)
@@ -139,24 +235,7 @@ class PrintHistoryStore:
             self._write()
 
     def _read(self) -> list[PrintRecord]:
-        try:
-            payload = json.loads(self.path.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            return []
-        except (OSError, json.JSONDecodeError) as exc:
-            LOGGER.warning("Cannot read print history: %s", exc)
-            return []
-        if not isinstance(payload, dict) or payload.get("version") != HISTORY_VERSION:
-            LOGGER.warning("Ignoring unsupported print history file")
-            return []
-        raw_records = payload.get("records", ())
-        if not isinstance(raw_records, list):
-            LOGGER.warning("Ignoring print history with invalid records list")
-            return []
-        records = [PrintRecord.from_mapping(item) for item in raw_records]
-        valid = [item for item in records if item is not None]
-        valid.sort(key=lambda item: item.completed_at, reverse=True)
-        return valid[:MAX_RECORDS]
+        return list(read_history_records(self.path))
 
     def _prune(self) -> bool:
         before = len(self._records)
