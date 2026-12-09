@@ -2400,6 +2400,7 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     )
     parser.add_argument("--history-material", metavar="NAME", help="фильтр по точному названию материала")
     parser.add_argument("--history-printer", metavar="MODEL", help="фильтр по записанной модели принтера")
+    parser.add_argument("--history-job", metavar="TEXT", help="фильтр по части имени задания")
     history_actions.add_argument(
         "--list-files", action="store_true", help="получить read-only список файлов локального хранилища принтера"
     )
@@ -2575,7 +2576,14 @@ def main() -> None:
     if args.spool_reason and not (args.spool_set_weight or args.spool_stock_in or args.spool_stock_out):
         parser.error("--spool-reason используется вместе с командой корректировки/поступления/списания")
     if any(
-        (args.history_since, args.history_until, args.history_outcome, args.history_material, args.history_printer)
+        (
+            args.history_since,
+            args.history_until,
+            args.history_outcome,
+            args.history_material,
+            args.history_printer,
+            args.history_job,
+        )
     ) and not (args.export_history is not None or args.history_summary):
         parser.error("фильтры --history-* используются вместе с --export-history или --history-summary")
 
@@ -2610,6 +2618,7 @@ def main() -> None:
             outcome=args.history_outcome or "",
             material=args.history_material or "",
             printer=args.history_printer or "",
+            job=args.history_job or "",
         )
 
     if args.export_history is not None:

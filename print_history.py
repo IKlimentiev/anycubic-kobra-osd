@@ -161,11 +161,17 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
     materials: dict[str, dict[str, Any]] = {}
     feeders: dict[str, dict[str, Any]] = {}
     multi_feeder_records = 0
+    raw_usage_records = 0
+    gram_usage_records = 0
     for record in records:
         outcomes[record.outcome] += 1
         if len(record.feed_locations) > 1:
             multi_feeder_records += 1
         material = record.material.strip()
+        if record.material_usage.strip() not in MISSING:
+            raw_usage_records += 1
+        if usage_grams(record.material_usage, record.material_usage_unit) is not None:
+            gram_usage_records += 1
         if material and material not in {"—", "-"}:
             aggregate = materials.setdefault(material, {"records": 0, "usage_records": 0, "usage_grams": 0.0})
             aggregate["records"] += 1
@@ -201,6 +207,13 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
             "unknown_records": len(records) - len(durations),
             "known_total_seconds": sum(durations),
         },
+        "data_coverage": {
+            "material_records": sum(1 for record in records if record.material.strip().casefold() not in MISSING),
+            "duration_records": len(durations),
+            "reported_usage_records": raw_usage_records,
+            "usage_in_grams_records": gram_usage_records,
+            "total_records": len(records),
+        },
         "materials": {key: materials[key] for key in sorted(materials, key=str.casefold)},
         "feeders": {key: feeders[key] for key in sorted(feeders)},
         "multi_feeder_records": multi_feeder_records,
@@ -215,6 +228,7 @@ def filter_history_records(
     outcome: str = "",
     material: str = "",
     printer: str = "",
+    job: str = "",
 ) -> tuple["PrintRecord", ...]:
     """Filter records by inclusive completion range and exact categorical values."""
     selected: list[PrintRecord] = []
@@ -235,6 +249,8 @@ def filter_history_records(
         if material and record.material.casefold() != material.casefold():
             continue
         if printer and record.printer.casefold() != printer.casefold():
+            continue
+        if job and job.casefold() not in record.job.casefold():
             continue
         selected.append(record)
     return tuple(selected)
