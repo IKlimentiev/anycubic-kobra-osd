@@ -207,6 +207,39 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
     }
 
 
+def filter_history_records(
+    records: tuple["PrintRecord", ...],
+    *,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    outcome: str = "",
+    material: str = "",
+    printer: str = "",
+) -> tuple["PrintRecord", ...]:
+    """Filter records by inclusive completion range and exact categorical values."""
+    selected: list[PrintRecord] = []
+    for record in records:
+        try:
+            completed = datetime.fromisoformat(record.completed_at)
+            if completed.tzinfo is None:
+                completed = completed.replace(tzinfo=UTC)
+            completed = completed.astimezone(UTC)
+        except ValueError:
+            continue
+        if since is not None and completed < since:
+            continue
+        if until is not None and completed > until:
+            continue
+        if outcome and record.outcome.casefold() != outcome.casefold():
+            continue
+        if material and record.material.casefold() != material.casefold():
+            continue
+        if printer and record.printer.casefold() != printer.casefold():
+            continue
+        selected.append(record)
+    return tuple(selected)
+
+
 def export_history_csv(destination: Path, records: tuple["PrintRecord", ...]) -> None:
     """Atomically export history to a new owner-only CSV file."""
     content = io.StringIO(newline="")
@@ -496,9 +529,7 @@ class PrintHistoryTracker:
             return f"ace:{unit}:{slot}"
         return None
 
-    def observe(
-        self, snapshot: Any, *, now: datetime | None = None, usage_source: str = ""
-    ) -> PrintRecord | None:
+    def observe(self, snapshot: Any, *, now: datetime | None = None, usage_source: str = "") -> PrintRecord | None:
         new_events = self._new_events(snapshot, self._seen_events)
         if self._is_active(snapshot):
             identity = self._identity(snapshot)

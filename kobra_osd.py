@@ -18,7 +18,7 @@ import sysconfig
 import threading
 import time
 import webbrowser
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -55,6 +55,7 @@ from print_history import (
     PrintHistoryTracker,
     PrintRecord,
     export_history_csv,
+    filter_history_records,
     read_history_records,
     printer_history_path,
     summarize_history,
@@ -2392,6 +2393,13 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     history_actions.add_argument(
         "--history-summary", action="store_true", help="вывести JSON-сводку локальной истории и завершить работу"
     )
+    parser.add_argument("--history-since", metavar="DATE", help="включить записи начиная с даты YYYY-MM-DD")
+    parser.add_argument("--history-until", metavar="DATE", help="включить записи до даты YYYY-MM-DD включительно")
+    parser.add_argument(
+        "--history-outcome", choices=("completed", "cancelled", "failed"), help="фильтр результата печати"
+    )
+    parser.add_argument("--history-material", metavar="NAME", help="фильтр по точному названию материала")
+    parser.add_argument("--history-printer", metavar="MODEL", help="фильтр по записанной модели принтера")
     history_actions.add_argument(
         "--list-files", action="store_true", help="получить read-only список файлов локального хранилища принтера"
     )
@@ -2566,8 +2574,46 @@ def main() -> None:
     args = parser.parse_args()
     if args.spool_reason and not (args.spool_set_weight or args.spool_stock_in or args.spool_stock_out):
         parser.error("--spool-reason используется вместе с командой корректировки/поступления/списания")
+    if any(
+        (args.history_since, args.history_until, args.history_outcome, args.history_material, args.history_printer)
+    ) and not (args.export_history is not None or args.history_summary):
+        parser.error("фильтры --history-* используются вместе с --export-history или --history-summary")
+
+    def history_date(value: str | None, *, end: bool = False) -> datetime | None:
+        if value is None:
+            return None
+        try:
+            parsed = datetime.fromisoformat(value)
+        except ValueError:
+            parser.error(f"неверная дата {value!r}; используйте YYYY-MM-DD или ISO datetime")
+        if len(value) == 10:
+            parsed = parsed.replace(
+                hour=23 if end else 0,
+                minute=59 if end else 0,
+                second=59 if end else 0,
+                microsecond=999999 if end else 0,
+            )
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed
+
+    range_start = history_date(args.history_since)
+    range_end = history_date(args.history_until, end=True)
+    if range_start is not None and range_end is not None and range_start > range_end:
+        parser.error("--history-since не может быть позже --history-until")
+
+    def selected_history() -> tuple[PrintRecord, ...]:
+        return filter_history_records(
+            read_history_records(),
+            since=range_start,
+            until=range_end,
+            outcome=args.history_outcome or "",
+            material=args.history_material or "",
+            printer=args.history_printer or "",
+        )
+
     if args.export_history is not None:
-        records = read_history_records()
+        records = selected_history()
         if args.export_history == "-":
             write_history_csv(records, sys.stdout)
         else:
@@ -2577,7 +2623,7 @@ def main() -> None:
                 parser.error(f"не удалось сохранить CSV: {exc}")
         return
     if args.history_summary:
-        summary = summarize_history(read_history_records())
+        summary = summarize_history(selected_history())
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return
     if args.spool_list:

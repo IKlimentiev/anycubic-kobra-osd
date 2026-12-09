@@ -175,6 +175,14 @@ JSON-сводку:
 .venv/bin/kobra-osd --history-summary
 ```
 
+К сводке и CSV можно применить включительные даты завершения, результат,
+точное название материала и записанную модель принтера:
+
+```bash
+.venv/bin/kobra-osd --history-summary --history-since 2026-01-01 --history-until 2026-01-31 --history-outcome completed
+.venv/bin/kobra-osd --export-history january.csv --history-material PLA
+```
+
 Длительность суммируется только для записей в распознаваемом формате;
 неизвестные значения учитываются отдельно. Расход группируется только для
 значений, явно переданных в граммах; неизвестные единицы не переводятся и не
@@ -612,6 +620,14 @@ For machine-readable outcome and duration counts, print a JSON summary:
 
 ```bash
 .venv/bin/kobra-osd --history-summary
+```
+
+Apply inclusive completion dates, an outcome, an exact material name, or the
+recorded printer model to either the summary or CSV export:
+
+```bash
+.venv/bin/kobra-osd --history-summary --history-since 2026-01-01 --history-until 2026-01-31 --history-outcome completed
+.venv/bin/kobra-osd --export-history january.csv --history-material PLA
 ```
 
 Durations are totaled only when they use a recognized format; unknown values
