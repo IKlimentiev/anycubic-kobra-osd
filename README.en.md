@@ -1,6 +1,6 @@
 # Kobra S1 OSD
 
-**A compact Anycubic Kobra S1 monitor for Linux and Cinnamon.** It reads printer
+**A compact Anycubic Kobra S1 monitor for Linux with GTK 3.** It reads printer
 telemetry over LAN or Anycubic Cloud and shows print progress, temperatures,
 ACE status, and a local print history. The OSD sends no printer control commands.
 
@@ -26,20 +26,31 @@ history entries are demonstration data.
 - ACE status and filament slots when reported by the printer;
 - local print history with result, duration, and material usage;
 - LAN camera preview through `ffmpeg`;
-- Russian and English UI, with a transparent always-on-top window;
+- Russian and English UI with a transparent window; placement and stacking
+  depend on the display protocol and compositor;
 - local settings and token storage with restrictive file permissions.
 
 Click the status or press `D` to inspect detailed telemetry, printer errors,
 ACE data, and recent protocol events. The camera is available in LAN mode only.
 Cloud telemetry currently uses API polling.
+See [the printer compatibility matrix](PRINTER_COMPATIBILITY.md) for the
+evidence level and limitations for models beyond the Kobra S1.
 
 ## Requirements
 
-- Python 3.13 or newer;
+- Python 3.13 or newer (required by `anycubic-lan`);
 - GTK 3 and PyGObject;
-- an Anycubic Kobra S1 on the same LAN with LAN mode enabled, or an Anycubic
-  Cloud token from a signed-in Slicer Next, web, or mobile session;
+- a LAN printer using a compatible Anycubic protocol, or an Anycubic Cloud
+  token from a signed-in Slicer Next, web, or mobile session; model coverage is
+  documented in the [compatibility matrix](PRINTER_COMPATIBILITY.md);
 - `ffmpeg` for the camera preview.
+
+Linux desktop is the currently supported platform. Windows and macOS are not
+supported targets yet.
+PyGObject must match the Python interpreter running the app. If a distribution
+only packages GTK bindings for a different system Python, use a compatible
+environment or install the `gui` extra with the system GTK development
+libraries.
 
 On Debian or Ubuntu, install GTK bindings with:
 
@@ -60,6 +71,22 @@ python3 -m venv .venv
 .venv/bin/pip install -e .
 .venv/bin/kobra-osd --ip 192.168.1.50
 ```
+
+To add the launcher to the desktop applications menu, run
+`bash scripts/install-desktop-entry.sh`. Remove
+`$XDG_DATA_HOME/applications/kobra-s1-osd.desktop` (usually
+`~/.local/share/applications/kobra-s1-osd.desktop`) to uninstall the launcher.
+This uses the standard Linux desktop entry and does not require Cinnamon.
+To start the app automatically when logging in, run
+`bash scripts/install-desktop-entry.sh --autostart`; it writes to
+`$XDG_CONFIG_HOME/autostart/kobra-s1-osd.desktop` (usually
+`~/.config/autostart/kobra-s1-osd.desktop`). Remove that file to disable
+autostart.
+
+On X11 the app requests its saved position and an above-windows state. On
+Wayland the compositor controls placement and stacking; enable always-on-top in
+its window settings when available. Drag the OSD by its top area to reposition
+it.
 
 For development tools and the GTK smoke-test dependency:
 
@@ -85,8 +112,8 @@ History is stored locally in `~/.local/share/kobra-osd/print-history.json` on
 Linux. It records a job only when the OSD observes both an active print and its
 terminal state, so jobs completed while the app is closed are not added. The
 history window can clear saved entries, and retention can be configured in
-Settings. Print lifecycle events appear as desktop notifications when
-`notify-send` is available in the Cinnamon session. Disable them in Advanced
+Settings. Print lifecycle events appear through the freedesktop Notifications
+D-Bus service when available in the desktop session. Disable them in Advanced
 Settings or with `--no-notifications`. Printer IPs, tokens, and raw network
 payloads are not stored in the history file.
 

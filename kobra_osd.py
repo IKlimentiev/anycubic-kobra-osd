@@ -13,10 +13,8 @@ import math
 import os
 import queue
 import re
-import shutil
 import sys
 import sysconfig
-import subprocess
 import threading
 import time
 import webbrowser
@@ -26,6 +24,7 @@ from typing import Any, Callable
 
 from camera import CameraStream, build_camera_command, capture_camera_snapshot, read_ppm_frame  # noqa: F401 - compatibility re-exports
 from config import CONFIG_KEYS, config_from_mapping, load_settings, normalize_settings, save_settings, setting_default
+from desktop_notifications import DesktopNotifier
 from domain import (
     Snapshot,
     ace_details,  # noqa: F401 - compatibility re-export
@@ -45,6 +44,7 @@ from domain import (
     pick,  # noqa: F401 - compatibility re-export
     progress_value,  # noqa: F401 - compatibility re-export
     put_latest,
+    printer_display_name,
     temp,  # noqa: F401 - compatibility re-export
     temp_pair,
 )
@@ -64,6 +64,7 @@ from printer_files import extract_3mf_preview, format_file_catalog, list_printer
 from spool_inventory import set_spool_baseline, spool_summary
 from telemetry import CloudMonitor, Monitor, ReconnectBackoff, configure_runtime  # noqa: F401 - compatibility re-export
 from ui_tokens import OSD
+from window_platform import is_wayland_session, move_window, request_keep_above
 from worker_runtime import WorkerController
 
 
@@ -287,7 +288,7 @@ class GtkSettingsDialog:
         self.window.set_resizable(False)
         self.window.set_modal(True)
         self.window.set_transient_for(owner.window)
-        self.window.set_keep_above(True)
+        owner._set_keep_above(self.window, True)
         self.window.connect("delete-event", lambda *_args: self.close())
         self.window.connect("key-press-event", self._key_press)
         self._vars: dict[str, Any] = {
@@ -390,7 +391,7 @@ class GtkSettingsDialog:
         icon = self.Gtk.Label(label="▣")
         icon.get_style_context().add_class("kobra-header-label")
         header.pack_start(icon, False, False, 0)
-        brand = self.Gtk.Label(label="KOBRA S1", xalign=0)
+        brand = self.Gtk.Label(label="ANYCUBIC", xalign=0)
         brand.get_style_context().add_class("kobra-header-label")
         header.pack_start(brand, False, False, 0)
         header_end = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
@@ -671,7 +672,7 @@ class GtkSettingsDialog:
                 min(ox + self.owner.WIDTH + 20, monitor_geometry.x + monitor_geometry.width - self.WIDTH - 20),
             )
             y = max(monitor_geometry.y + 20, min(oy, monitor_geometry.y + monitor_geometry.height - height - 20))
-            self.window.move(x, y)
+            move_window(self.window, x, y, wayland=self.owner._wayland_session)
 
     def _open_token_help(self) -> None:
         try:
@@ -706,7 +707,7 @@ class GtkSettingsDialog:
         dialog.set_resizable(False)
         dialog.set_modal(True)
         dialog.set_transient_for(self.window)
-        dialog.set_keep_above(True)
+        self.owner._set_keep_above(dialog, True)
         dialog.set_default_size(*self.G.NOTICE_SIZE)
         surface = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=self.G.CONTROL_GAP)
         surface.get_style_context().add_class("kobra-panel")
@@ -732,8 +733,9 @@ class GtkSettingsDialog:
             "key-press-event", lambda _widget, event: dialog.destroy() if event.keyval == self.Gdk.KEY_Escape else False
         )
         dialog.show_all()
-        parent_x, parent_y = self.window.get_position()
-        dialog.move(parent_x + 90, parent_y + 100)
+        if not self.owner._wayland_session:
+            parent_x, parent_y = self.window.get_position()
+            move_window(dialog, parent_x + 90, parent_y + 100, wayland=False)
         dialog.present()
 
     def _save(self) -> None:
@@ -798,7 +800,7 @@ class GtkSettingsDialog:
     def close(self) -> bool:
         if self.owner.settings_window is self.window:
             self.owner.settings_window = None
-            self.owner.window.set_keep_above(True)
+            self.owner._set_keep_above(self.owner.window, True)
         self.window.destroy()
         return True
 
@@ -817,7 +819,7 @@ class GtkTelemetryDetails:
         self.window.set_default_size(560, 650)
         self.window.set_resizable(True)
         self.window.set_transient_for(owner.window)
-        self.window.set_keep_above(True)
+        owner._set_keep_above(self.window, True)
         self.window.connect("destroy", self._destroyed)
         self.window.connect("key-press-event", self._key_press)
         owner.details_window = self.window
@@ -889,7 +891,7 @@ class GtkPrintHistory:
         self.window.set_default_size(700, 560)
         self.window.set_resizable(True)
         self.window.set_transient_for(owner.window)
-        self.window.set_keep_above(True)
+        owner._set_keep_above(self.window, True)
         self.window.connect("destroy", self._destroyed)
         self.window.connect("key-press-event", self._key_press)
         owner.history_window = self
@@ -1075,7 +1077,7 @@ class GtkPrintHistory:
 
 
 class GtkOSD:
-    """Cinnamon-native GTK3 frontend for the shared printer telemetry backend."""
+    """GTK3 frontend for the shared printer telemetry backend."""
 
     WIDTH = 520
     COMPACT_HEIGHT = 470
@@ -1103,13 +1105,15 @@ class GtkOSD:
         self.language = args.language
         self.labels = UI_TEXT[self.language]
         self._install_css()
+        display = self.Gdk.Display.get_default()
+        self._wayland_session = is_wayland_session(display)
         self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
         self.window.set_name("kobra-osd")
         self.window.get_style_context().add_class("kobra-window")
-        self.window.set_title(f"Kobra S1 OSD · {args.ip}" if getattr(args, "multi_printer", False) else "Kobra S1 OSD")
+        self.window.set_title(f"Anycubic OSD · {args.ip}" if getattr(args, "multi_printer", False) else "Anycubic OSD")
         self.window.set_decorated(False)
         self.window.set_resizable(False)
-        self.window.set_keep_above(True)
+        self._set_keep_above(self.window, True)
         self.window.set_property("opacity", args.opacity)
         self.window.set_type_hint(self.Gdk.WindowTypeHint.UTILITY)
         screen = self.Gdk.Screen.get_default()
@@ -1130,6 +1134,7 @@ class GtkOSD:
         self._updates: queue.Queue[Snapshot] = queue.Queue(maxsize=1)
         self._history_updates: queue.SimpleQueue[PrintRecord] = queue.SimpleQueue()
         self._notification_updates: queue.SimpleQueue[tuple[str, str, str]] = queue.SimpleQueue()
+        self._desktop_notifier = DesktopNotifier()
         self._history_lock = threading.Lock()
         self._last_notified_event: tuple[Any, ...] | None = None
         self._camera_frames: queue.Queue[bytes] = queue.Queue(maxsize=2)
@@ -1199,12 +1204,16 @@ class GtkOSD:
                     height = str(self.CAMERA_HEIGHT)
                 self.window.set_default_size(int(width), int(height))
                 self.window.resize(int(width), int(height))
-                self.window.move(int(x), int(y))
+                move_window(self.window, int(x), int(y), wayland=self._wayland_session)
                 return
         except (TypeError, ValueError):
             LOGGER.warning("Invalid window geometry: %s", geometry)
         self.window.set_default_size(self.WIDTH, self.CAMERA_HEIGHT if self.args.camera else self.COMPACT_HEIGHT)
-        self.window.move(20, 20)
+        move_window(self.window, 20, 20, wayland=self._wayland_session)
+
+    def _set_keep_above(self, window: Any, enabled: bool) -> None:
+        """Ask X11 window managers for stacking; Wayland compositors own it."""
+        request_keep_above(window, enabled, wayland=self._wayland_session)
 
     def _start_workers(self) -> None:
         def monitor_factory(stop_event: threading.Event, publish: Callable[[Snapshot], None]) -> Monitor | CloudMonitor:
@@ -1246,7 +1255,7 @@ class GtkOSD:
         event = snapshot.last_event
         with self._history_lock:
             completed_print = self.history_tracker.observe(snapshot)
-            if self.args.notifications and event is not None and event.kind == "print" and event.meaningful:
+            if getattr(self.args, "notifications", False) and event is not None and event.kind == "print" and event.meaningful:
                 signature = (
                     snapshot.task_id if snapshot.task_id != "—" else snapshot.job,
                     event.phase or event.job_state.lower(),
@@ -1309,6 +1318,11 @@ class GtkOSD:
         if latest is not None:
             changed = True
             self.snapshot = latest
+            model_name = printer_display_name(latest, "")
+            title = f"Anycubic OSD · {model_name}" if model_name else "Anycubic OSD"
+            if getattr(self.args, "multi_printer", False):
+                title += f" · {self.args.ip}"
+            self.window.set_title(title)
             if latest.connected and (
                 latest.job != "—" or latest.nozzle != "—" or latest.bed != "—" or latest.ace_boxes
             ):
@@ -1340,35 +1354,28 @@ class GtkOSD:
             return False
         try:
             if self.settings_window is not None:
-                self.window.set_keep_above(False)
-                self.settings_window.set_keep_above(True)
+                self._set_keep_above(self.window, False)
+                self._set_keep_above(self.settings_window, True)
                 self.settings_window.present()
             elif self.history_window is not None:
-                self.window.set_keep_above(False)
-                self.history_window.window.set_keep_above(True)
+                self._set_keep_above(self.window, False)
+                self._set_keep_above(self.history_window.window, True)
                 self.history_window.present()
             else:
-                self.window.set_keep_above(True)
+                self._set_keep_above(self.window, True)
                 self.window.present()
         except Exception:
             pass
         return True
 
     def _show_print_notification(self, phase: str, job: str, message: str) -> None:
-        executable = shutil.which("notify-send")
         title = self.labels.get(f"notification_{phase}")
-        if not executable or not title:
+        if not title:
             return
         body = job if job and job != "—" else self.labels["details_title"]
         if message:
             body += f" · {message[:160]}"
-        command = [executable, "--app-name=Kobra S1 OSD", title, body]
-        if phase == "failed":
-            command.insert(1, "--urgency=critical")
-        try:
-            subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        except OSError as exc:
-            LOGGER.debug("Desktop notification unavailable: %s", type(exc).__name__)
+        self._desktop_notifier.notify(title, body, urgent=phase == "failed")
 
     @staticmethod
     def _hex_rgba(color: str) -> tuple[float, float, float, float]:
@@ -1614,7 +1621,16 @@ class GtkOSD:
         panel = self.G.PANEL
         self._rounded_box(cr, panel.x, panel.y, panel.width, panel.height, self.PANEL, self.BORDER, self.PANEL_RADIUS)
         self._draw_printer_icon(cr, 30, self.G.HEADER_CENTER_Y)
-        self._text(cr, "KOBRA S1", self.G.HEADER_BRAND_X, 24, 9, self.MUTED, bold=True)
+        self._text(
+            cr,
+            printer_display_name(self.snapshot),
+            self.G.HEADER_BRAND_X,
+            24,
+            9,
+            self.MUTED,
+            bold=True,
+            width=205,
+        )
         self._draw_history_icon(cr, 306, self.G.HEADER_CENTER_Y)
         self._text(cr, "⚙", 350, self.G.HEADER_CENTER_Y, 12, self.MUTED, anchor="center")
         self._text(cr, "×", 490, self.G.HEADER_CENTER_Y, 14, self.MUTED, anchor="center")

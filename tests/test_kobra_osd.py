@@ -36,6 +36,7 @@ from kobra_osd import (
     lan_snapshot,
     parse_cinnamon_font_spec,
     pick,
+    printer_display_name,
     progress_value,
     put_latest,
     redact_message,
@@ -49,6 +50,13 @@ from observability import RuntimeMetrics
 
 
 class FormattingTests(unittest.TestCase):
+    def test_printer_display_name_prefers_model_and_handles_unknown_identity(self):
+        self.assertEqual(printer_display_name(SimpleNamespace(model="Kobra X")), "Kobra X")
+        self.assertEqual(
+            printer_display_name(SimpleNamespace(model="—", printer_name="Workshop Printer")), "Workshop Printer"
+        )
+        self.assertEqual(printer_display_name(SimpleNamespace(model="—", printer_name="—")), "ANYCUBIC")
+
     def test_pick_supports_objects_and_dicts(self):
         self.assertEqual(pick({"printer": {"state": "idle"}}, "printer.state"), "idle")
         self.assertEqual(pick(None, "state", default="—"), "—")

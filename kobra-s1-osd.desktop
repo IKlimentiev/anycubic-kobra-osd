@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Kobra S1 OSD
+GenericName=3D printer monitor
+Comment=Monitor Anycubic Kobra S1 print status
+Exec=kobra-osd
+Icon=printer
+Terminal=false
+Categories=System;Monitor;
+StartupNotify=true

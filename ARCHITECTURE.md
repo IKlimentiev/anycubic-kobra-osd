@@ -28,6 +28,10 @@ GTK является активным frontend. `legacy_tk.py` оставлен 
   от истории и списывает расход только при известном слоте и единице;
 - `printer_files.py` выполняет отдельный read-only LAN-запрос локального
   каталога и извлекает миниатюры только из локально доступного sliced `.3mf`;
+- `desktop_notifications.py` отправляет уведомления через freedesktop D-Bus и
+  не требует Cinnamon или `notify-send`;
+- `window_platform.py` отделяет запросы позиционирования и stacking для X11 от
+  поведения Wayland-композитора;
 - `domain.py` содержит Snapshot и чистые LAN/Cloud payload normalizers;
 - `domain.py` сохраняет детальную фазу печати и нормализует ACE Pro drying/feed
   telemetry в локализуемые состояния для обоих frontends;
@@ -38,6 +42,10 @@ GTK является активным frontend. `legacy_tk.py` оставлен 
 - `ui_tokens.py` содержит визуальные токены и аудит сетки;
 - `camera.py` изолирует ffmpeg lifecycle и bounded PPM decoder;
 - `camera.py` также может сохранить один ограниченный PNG-кадр по запросу;
+- `window_platform.py` отделяет X11-запросы координат/stacking от поведения
+  Wayland-композитора;
+- позиционирование и запрос keep-above применяются в X11; в Wayland размещением
+  и порядком окон управляет композитор;
 - `telemetry.py` изолирует LAN/Cloud transport, reconnect backoff и не знает о
   GTK/Tk; ошибки наружу выходят как `NetworkError`, `AuthenticationError`,
   `DependencyError` или `PayloadError`, а последний сбой доступен через

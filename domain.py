@@ -232,6 +232,15 @@ def pick(obj: Any, *names: str, default: Any = None) -> Any:
     return default
 
 
+def printer_display_name(snapshot: Any, fallback: str = "ANYCUBIC") -> str:
+    """Return a safe model label for generic Anycubic printer UI surfaces."""
+    for field in ("model", "printer_name"):
+        value = _safe_string(pick(snapshot, field), "").strip()
+        if value and value not in {"—", "-"}:
+            return value
+    return fallback
+
+
 def temp(value: Any) -> str:
     result = number(value)
     return f"{result:.0f}°C" if result is not None else "—"

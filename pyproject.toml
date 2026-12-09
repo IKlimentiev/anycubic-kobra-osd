@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "kobra-s1-osd"
 version = "0.1.0"
-description = "GTK3 monitor for Anycubic Kobra S1 with read-only LAN and Cloud telemetry, ACE status, print history, and LAN camera preview"
+description = "GTK3 monitor for Anycubic FDM printers with LAN and Cloud telemetry, ACE status, print history, and camera preview"
 requires-python = ">=3.13"
 dependencies = [
     "aiohttp>=3.9,<4",
@@ -46,6 +46,7 @@ ignore = ["E501"]
 py-modules = [
     "camera",
     "config",
+    "desktop_notifications",
     "domain",
     "errors",
     "font_utils",
@@ -56,6 +57,7 @@ py-modules = [
     "spool_inventory",
     "telemetry",
     "ui_tokens",
+    "window_platform",
     "worker_runtime",
     "legacy_tk",
     "kobra_osd",

@@ -1,4 +1,4 @@
-"""Persistent and environment-backed configuration for Kobra S1 OSD."""
+"""Persistent and environment-backed configuration for Anycubic OSD."""
 
 from __future__ import annotations
 

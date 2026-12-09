@@ -18,6 +18,8 @@
 - [x] GTK smoke и реальные RU/EN screenshots в X11: компактный OSD `520×470`, камера `520×780`, настройки `640×480`.
 - [x] Живой LAN/camera smoke на Kobra S1: handshake, печать, температуры, ACE и JPEG preview.
 - [x] user-systemd: `active/running` после установки и `inactive/dead`, `Result=success`, `ExecMainStatus=0` после SIGINT.
+- [x] Freedesktop desktop entry uses the installed launcher and is independent
+  of Cinnamon; session notifications use the standard Notifications D-Bus API.
 - [x] ffmpeg на целевой машине: версия `n9.0.2`; camera pipeline использует `fps=10`, масштаб `460×259`, bounded queue размера 2.
 
 ## Перед установкой на новой машине
@@ -25,9 +27,13 @@
 1. Установить системные GTK3/PyGObject и `ffmpeg`.
 2. Создать `.venv`, установить `.[dev]` (для GTK smoke также `.[gui]`).
 3. Проверить LAN Mode, IP и команду `./.venv/bin/python kobra_osd.py --ip PRINTER_IP`.
-4. При необходимости выполнить `bash scripts/install-user-service.sh` в активной
-   Cinnamon-сессии и проверить `systemctl --user status kobra-osd.service`.
-5. Сохранить rollback: предыдущий wheel/checkout и файл
+4. Для меню приложений выполнить `bash scripts/install-desktop-entry.sh`;
+   для автозапуска добавить `--autostart`.
+   При необходимости выполнить `bash scripts/install-user-service.sh` в
+   активной графической сессии и проверить `systemctl --user status kobra-osd.service`.
+5. В Wayland проверить размещение и stacking средствами текущего композитора;
+   OSD не может установить глобальные координаты или always-on-top сам.
+6. Сохранить rollback: предыдущий wheel/checkout и файл
    `~/.config/kobra-osd/settings.json`; unit можно отключить командой
    `systemctl --user disable --now kobra-osd.service`.
 
