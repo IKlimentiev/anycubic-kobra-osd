@@ -1,0 +1,26 @@
+name: Feature request
+description: Suggest a feature or additional printer telemetry
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and what is missing?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+    validations:
+      required: true
+  - type: input
+    id: printer
+    attributes:
+      label: Printer model and connection mode, if relevant
+      placeholder: Kobra S1, LAN
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Supporting evidence
+      description: Links to library documentation or sanitized examples are useful.

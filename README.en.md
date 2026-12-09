@@ -1,3 +1,6 @@
-# README moved
+# README language guide
 
-The Russian and English documentation is now combined in [README.md](README.md#english).
+The full Russian and English documentation is in [README.md](README.md):
+
+- [Русский](README.md#русский)
+- [English](README.md#english)

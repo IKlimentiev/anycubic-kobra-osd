@@ -1,0 +1,47 @@
+name: Bug report
+description: Report a reproducible problem with Anycubic OSD
+body:
+  - type: markdown
+    attributes:
+      value: >
+        Remove tokens, serial numbers, printer names, IP addresses, and other
+        identifying details from logs before sharing them.
+  - type: input
+    id: version
+    attributes:
+      label: OSD version or commit
+      placeholder: 0.1.0 or commit hash
+    validations:
+      required: true
+  - type: input
+    id: printer
+    attributes:
+      label: Printer model and connection mode
+      placeholder: Kobra S1, LAN
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Linux distribution and desktop session
+      placeholder: Distribution, X11 or Wayland
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce and sanitized logs
+    validations:
+      required: true

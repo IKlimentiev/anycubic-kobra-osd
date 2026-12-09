@@ -48,6 +48,7 @@ ACE и последние protocol events. Матрица покрытия ис�
 
 Визуальные токены и правила компоновки описаны в [VISUAL_STYLE.md](VISUAL_STYLE.md).
 Границы runtime и lifecycle описаны в [ARCHITECTURE.md](ARCHITECTURE.md).
+Правила разработки и отправки изменений находятся в [CONTRIBUTING.md](CONTRIBUTING.md).
 Статус технического аудита — в [TECHNICAL_BACKLOG.md](TECHNICAL_BACKLOG.md),
 проверки переноса и релиза — в [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
 
@@ -593,6 +594,7 @@ protected settings file. Camera streaming is local to the printer LAN.
 - [Architecture](ARCHITECTURE.md)
 - [Telemetry coverage](TELEMETRY_COVERAGE.md)
 - [Visual style](VISUAL_STYLE.md)
+- [Contributing](CONTRIBUTING.md)
 - [Technical backlog](TECHNICAL_BACKLOG.md)
 - [Release checklist](RELEASE_CHECKLIST.md)
 
