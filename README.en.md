@@ -1,8 +1,10 @@
-# Kobra S1 OSD
+# Anycubic OSD
 
-**A compact Anycubic Kobra S1 monitor for Linux with GTK 3.** It reads printer
-telemetry over LAN or Anycubic Cloud and shows print progress, temperatures,
-ACE status, and a local print history. The OSD sends no printer control commands.
+**A compact monitor for Anycubic FDM printers on Linux with GTK 3.** It reads
+printer telemetry over LAN or Anycubic Cloud and shows print progress,
+temperatures, ACE status, and a local print history. The app sends no printer
+control commands. Kobra S1 is the project's primary model; support for other
+models depends on protocol and telemetry compatibility.
 
 [Русская версия](README.md)
 
@@ -194,6 +196,8 @@ protected settings file. Camera streaming is local to the printer LAN.
 - [Technical backlog](TECHNICAL_BACKLOG.md)
 - [Release checklist](RELEASE_CHECKLIST.md)
 
-The project targets the stock Kobra S1 firmware; Rinkhals is not required.
+The project supports stock Kobra S1 firmware; Rinkhals is not required. See the
+[compatibility matrix](PRINTER_COMPATIBILITY.md) for the evidence level for
+other models.
 Cloud authentication variants, Cloud printer selection, and camera operation
 should be checked against the target environment before relying on them.
