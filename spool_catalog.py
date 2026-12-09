@@ -6,11 +6,13 @@ import hashlib
 import html
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
@@ -105,6 +107,25 @@ def _label_code(spool_id: str) -> str:
     return f"S-{spool_id.replace('-', '')[:8].upper()}"
 
 
+def _price_fields(price: str | float | None, currency: str) -> tuple[str | None, str | None]:
+    code = currency.strip().upper()
+    if price is None or str(price).strip() == "":
+        if code:
+            raise ValueError("currency requires a purchase price")
+        return None, None
+    if not code or not re.fullmatch(r"[A-Z]{3}", code, flags=re.ASCII):
+        raise ValueError("currency must be a three-letter code such as RUB or EUR")
+    try:
+        amount = Decimal(str(price).replace(",", "."))
+    except InvalidOperation as exc:
+        raise ValueError("purchase price must be a non-negative amount with up to two decimals") from exc
+    if not amount.is_finite() or amount < 0 or amount > Decimal("1000000000"):
+        raise ValueError("purchase price must be between 0 and 1000000000")
+    if amount != amount.quantize(Decimal("0.01")):
+        raise ValueError("purchase price supports at most two decimal places")
+    return format(amount.quantize(Decimal("0.01")), ".2f"), code
+
+
 def _legacy_spools(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """Expose prior slot baselines as unknown physical spools without losing them."""
     slots = read_inventory()
@@ -197,6 +218,26 @@ def list_spools(
                 item["remaining_source"] = "estimate"
                 item["known_usage_records"] = estimate["known_usage_records"]
                 item["unknown_usage_records"] = estimate["unknown_usage_records"]
+        item["estimated_remaining_value"] = None
+        item["value_currency"] = None
+        price = item.get("purchase_price")
+        currency = item.get("currency")
+        full_weight = item.get("full_filament_grams")
+        if price is not None and currency and full_weight:
+            try:
+                full_mass = Decimal(str(full_weight))
+                amount = Decimal(str(price))
+                remaining_mass = Decimal(str(item.get("remaining_grams", 0)))
+                if full_mass > 0 and amount.is_finite() and remaining_mass.is_finite() and re.fullmatch(
+                    r"[A-Z]{3}", str(currency), flags=re.ASCII
+                ):
+                    value = amount * remaining_mass / full_mass
+                    item["estimated_remaining_value"] = format(
+                        value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), ".2f"
+                    )
+                    item["value_currency"] = str(currency)
+            except (InvalidOperation, TypeError, ValueError, ZeroDivisionError):
+                pass
         result.append(item)
     result.sort(key=lambda item: (str(item.get("material", "")).casefold(), item["label_code"]))
     return tuple(result)
@@ -214,6 +255,8 @@ def add_spool(
     notes: str = "",
     full_filament_grams: float | None = None,
     empty_spool_grams: float | None = None,
+    purchase_price: str | float | None = None,
+    currency: str = "",
     path: Path | None = None,
 ) -> dict[str, Any]:
     """Create a uniquely identified spool record."""
@@ -231,6 +274,7 @@ def add_spool(
             raise ValueError(f"{label} must be between 0 and 10000 grams")
     if full_filament_grams is not None and remaining_grams > full_filament_grams:
         raise ValueError("remaining weight cannot exceed full filament weight")
+    price_text, currency_code = _price_fields(purchase_price, currency)
     payload = _read_payload(path)
     payload["spools"].update(_legacy_spools(payload))
     label_codes = {str(item.get("label_code")) for item in payload["spools"].values() if isinstance(item, dict)}
@@ -248,6 +292,8 @@ def add_spool(
         "density_g_cm3": float(density_g_cm3) if density_g_cm3 is not None else None,
         "full_filament_grams": float(full_filament_grams) if full_filament_grams is not None else None,
         "empty_spool_grams": float(empty_spool_grams) if empty_spool_grams is not None else None,
+        "purchase_price": price_text,
+        "currency": currency_code,
         "remaining_grams": round(float(remaining_grams), 1),
         "created_at": _timestamp(),
         "notes": notes.strip()[:500],

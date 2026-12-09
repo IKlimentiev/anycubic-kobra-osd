@@ -250,8 +250,16 @@ IP разрешается указать несколько раз; для ка�
 
 ```bash
 .venv/bin/kobra-osd --spool-add PLA черный --spool-remaining 820 --spool-full 1000 --spool-density 1.24
+.venv/bin/kobra-osd --spool-add PETG серый --spool-remaining 1000 --spool-full 1000 --spool-price 1890 --spool-currency RUB
 .venv/bin/kobra-osd --spool-list
 ```
+
+Цена хранится вместе с трёхбуквенным кодом валюты (`RUB`, `EUR`, `USD` и т. п.).
+Если известна масса филамента полной катушки, каталог показывает оценочную
+стоимость оставшегося материала пропорционально массе; валюты между собой не
+конвертируются. Без полной массы цена сохраняется, но оценка остатка не
+рассчитывается. Стоимость расхода печати появится только когда история сможет
+надёжно связать задание с физической катушкой.
 
 Команда выведет короткий код и полный UUID. Сформируйте HTML-лист этикеток
 формата 50 × 30 мм; в QR находится только локальный ID, а рядом напечатаны код,
@@ -698,8 +706,17 @@ remaining/full filament weight, density, and diameter:
 
 ```bash
 .venv/bin/kobra-osd --spool-add PLA black --spool-remaining 820 --spool-full 1000 --spool-density 1.24
+.venv/bin/kobra-osd --spool-add PETG gray --spool-remaining 1000 --spool-full 1000 --spool-price 24.90 --spool-currency EUR
 .venv/bin/kobra-osd --spool-list
 ```
+
+Store the purchase price with a three-letter currency code (`RUB`, `EUR`,
+`USD`, etc.). When the full filament weight is known, the catalogue estimates
+the remaining material value in the same currency, proportional to its weight;
+it never converts between currencies. If full weight is missing, the purchase
+price is retained but no remainder value is calculated. Print consumption
+costs require reliable history links to physical spools and are not inferred
+from a feeder slot alone.
 
 The command prints a short code and full UUID. Generate a printable HTML sheet
 of 50 × 30 mm labels; each QR contains only the local spool ID, with its code,

@@ -1285,6 +1285,8 @@ class GtkSpoolCatalog:
             ("spool_color", ""),
             ("spool_remaining", "1000"),
             ("spool_full", ""),
+            ("spool_purchase_price", ""),
+            ("spool_currency", ""),
             ("spool_empty", ""),
             ("spool_density", ""),
             ("spool_diameter", "1.75"),
@@ -1318,6 +1320,8 @@ class GtkSpoolCatalog:
                 remaining_grams=float(values["spool_remaining"].replace(",", ".")),
                 full_filament_grams=optional_float("spool_full"),
                 empty_spool_grams=optional_float("spool_empty"),
+                purchase_price=values["spool_purchase_price"],
+                currency=values["spool_currency"],
                 density_g_cm3=optional_float("spool_density"),
                 diameter_mm=optional_float("spool_diameter") or 1.75,
                 manufacturer=values["spool_brand"],
@@ -1503,6 +1507,8 @@ class GtkSpoolCatalog:
                 f"{item['label_code']} · {item.get('material') or '—'} · {item.get('color') or '—'}\n"
                 f"{item.get('remaining_grams', 0):.1f} g · {remaining_text} · {location_text}"
             )
+            if item.get("estimated_remaining_value") is not None:
+                text += f"\n{self.owner.labels['spool_value_estimate']}: {item['estimated_remaining_value']} {item['value_currency']}"
             label.set_text(text)
             label.set_line_wrap(True)
             label.set_hexpand(True)
@@ -2452,6 +2458,8 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     )
     parser.add_argument("--spool-remaining", type=float, default=1000.0, metavar="GRAMS", help="остаток новой катушки")
     parser.add_argument("--spool-full", type=float, metavar="GRAMS", help="масса нового филамента на полной катушке")
+    parser.add_argument("--spool-price", metavar="AMOUNT", help="цена полной массы филамента, например 24.90")
+    parser.add_argument("--spool-currency", default="", metavar="CODE", help="трёхбуквенный код валюты цены, например RUB")
     parser.add_argument("--spool-empty", type=float, metavar="GRAMS", help="масса пустой катушки")
     parser.add_argument("--spool-material-brand", default="", metavar="BRAND", help="производитель филамента")
     parser.add_argument("--spool-sku", default="", metavar="SKU", help="артикул или обозначение катушки")
@@ -2659,6 +2667,8 @@ def main() -> None:
                 notes=args.spool_notes,
                 full_filament_grams=args.spool_full,
                 empty_spool_grams=args.spool_empty,
+                purchase_price=args.spool_price,
+                currency=args.spool_currency,
             )
         except (ValueError, OSError) as exc:
             parser.error(f"не удалось добавить катушку: {exc}")
@@ -2801,6 +2811,8 @@ def main() -> None:
         parser.error("--spool-remaining используется вместе с --spool-add")
     if (args.spool_full is not None or args.spool_empty is not None) and not args.spool_add:
         parser.error("--spool-full и --spool-empty используются вместе с --spool-add")
+    if (args.spool_price is not None or args.spool_currency) and not args.spool_add:
+        parser.error("--spool-price и --spool-currency используются вместе с --spool-add")
     if (args.spool_material_brand or args.spool_sku or args.spool_notes) and not args.spool_add:
         parser.error("параметры --spool-material-brand, --spool-sku и --spool-notes используются вместе с --spool-add")
     if args.spool_summary:
