@@ -1,0 +1,353 @@
+"""LAN and Cloud telemetry adapters.
+
+The transport layer intentionally knows nothing about GTK or Tk.  The active
+frontend registers the Snapshot normalizers once during application import;
+this keeps the public compatibility helpers in ``kobra_osd`` while allowing
+network workers to be tested and evolved independently.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import random
+import threading
+from collections import deque
+from dataclasses import dataclass
+from typing import Any, Callable
+
+import aiohttp
+from anycubic_lan import AnycubicLanClient, handshake, parse_message
+
+from domain import TelemetryEvent, report_event
+from errors import AuthenticationError, DependencyError, KobraError, NetworkError, PayloadError, classify_error
+from observability import RuntimeMetrics
+
+
+LOGGER = logging.getLogger(__name__)
+__all__ = ["CloudMonitor", "Monitor", "ReconnectBackoff", "configure_runtime"]
+
+_ORIGINAL_LAN_CLIENT = AnycubicLanClient
+
+_Snapshot: type[Any] | None = None
+_lan_snapshot: Callable[[Any], Any] | None = None
+_cloud_snapshot: Callable[[Any], Any] | None = None
+_redact_message: Callable[..., str] | None = None
+
+
+class _ObservedLanClient(AnycubicLanClient):
+    """Add report observation without changing anycubic-lan commands/state."""
+
+    def __init__(self, *args: Any, report_listener: Callable[[Any], None], **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self._report_listener = report_listener
+
+    def _handle_message(self, topic: str, payload: bytes) -> None:
+        try:
+            report = parse_message(payload, topic)
+            if report is not None:
+                self._report_listener(report)
+        except Exception:
+            LOGGER.debug("Could not observe LAN report", exc_info=True)
+        super()._handle_message(topic, payload)
+
+
+def configure_runtime(
+    snapshot_type: type[Any],
+    lan_snapshot: Callable[[Any], Any],
+    cloud_snapshot: Callable[[Any], Any],
+    redact_message: Callable[..., str],
+) -> None:
+    """Register application-domain adapters without importing the UI module."""
+    global _Snapshot, _lan_snapshot, _cloud_snapshot, _redact_message
+    _Snapshot = snapshot_type
+    _lan_snapshot = lan_snapshot
+    _cloud_snapshot = cloud_snapshot
+    _redact_message = redact_message
+
+
+def _snapshot(**values: Any) -> Any:
+    if _Snapshot is None:
+        raise RuntimeError("telemetry runtime is not configured")
+    return _Snapshot(**values)
+
+
+def _pick(obj: Any, *names: str, default: Any = None) -> Any:
+    if obj is None:
+        return default
+    for name in names:
+        value = obj
+        for part in name.split("."):
+            value = value.get(part) if isinstance(value, dict) else getattr(value, part, None)
+            if value is None:
+                break
+        if value is not None:
+            return value
+    return default
+
+
+def _redact(message: Any, *secrets: str | None) -> str:
+    if _redact_message is not None:
+        return _redact_message(message, *secrets)
+    result = str(message) or "Unknown error"
+    for secret in secrets:
+        if secret:
+            result = result.replace(secret, "<redacted>")
+    return result[:240]
+
+
+def _classify_adapter_error(error: BaseException, *, cloud: bool = False) -> KobraError:
+    """Include aiohttp's transport exceptions in the network category."""
+    if isinstance(error, aiohttp.ClientError):
+        return NetworkError(str(error))
+    return classify_error(error, cloud=cloud)
+
+
+def _safe_adapter_error(error: BaseException, *secrets: str | None, cloud: bool = False) -> KobraError:
+    """Return a categorized error whose text is safe for diagnostics."""
+    classified = _classify_adapter_error(error, cloud=cloud)
+    message = _redact(classified, *secrets)
+    if message == str(classified):
+        return classified
+    return type(classified)(message)
+
+
+@dataclass
+class ReconnectBackoff:
+    """Bounded exponential reconnect delay with a small random jitter."""
+
+    base: float = 5.0
+    maximum: float = 60.0
+    attempts: int = 0
+
+    def reset(self) -> None:
+        self.attempts = 0
+
+    def next_delay(self) -> float:
+        delay = min(self.maximum, self.base * (2**self.attempts))
+        self.attempts = min(self.attempts + 1, 8)
+        return delay + random.uniform(0, min(1.0, delay * 0.1))
+
+
+class Monitor:
+    """Poll Anycubic LAN telemetry and publish normalized snapshots."""
+
+    def __init__(
+        self,
+        ip: str,
+        poll: int,
+        publish: Callable[[Any], None],
+        stop_event: threading.Event,
+        metrics: RuntimeMetrics | None = None,
+    ):
+        self.ip = ip
+        self.poll = poll
+        self.publish = publish
+        self.stop_event = stop_event
+        self.metrics = metrics
+        self.last_error: KobraError | None = None
+
+    async def _wait(self, seconds: float) -> None:
+        # Do not use asyncio.to_thread here: asyncio.run() waits for its
+        # default executor during shutdown, which can keep a worker alive
+        # after the event has already been set. Short async sleeps provide the
+        # same cancellation semantics without an executor thread leak.
+        deadline = asyncio.get_running_loop().time() + max(0.0, seconds)
+        while not self.stop_event.is_set():
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(0.25, remaining))
+
+    async def run(self) -> None:
+        backoff = ReconnectBackoff()
+        while not self.stop_event.is_set():
+            client = None
+            try:
+                timeout = aiohttp.ClientTimeout(total=10)
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    info = await handshake(session, self.ip)
+                events: deque[TelemetryEvent] = deque(maxlen=40)
+                latest_event: list[TelemetryEvent | None] = [None]
+
+                def report_listener(report: Any) -> None:
+                    event = report_event(report)
+                    if not event.meaningful:
+                        return
+                    events.append(event)
+                    latest_event[0] = event
+
+                if AnycubicLanClient is _ORIGINAL_LAN_CLIENT:
+                    client = _ObservedLanClient(info, report_listener=report_listener)
+                else:
+                    # Test doubles and downstream integrations can continue
+                    # replacing the public client class without implementing
+                    # the optional raw-report hook.
+                    client = AnycubicLanClient(info)
+
+                def state_listener(state: Any) -> None:
+                    if _lan_snapshot is None:
+                        raise RuntimeError("LAN snapshot normalizer is not configured")
+                    snapshot = _lan_snapshot(
+                        state,
+                        latest_event[0],
+                        tuple(events),
+                    )
+                    # Keep protocol state words visible in DEBUG logs while
+                    # the normalized UI remains fully localized. This makes
+                    # firmware-specific phases discoverable without logging
+                    # filenames, tokens or the complete payload.
+                    LOGGER.debug(
+                        "LAN states: printer=%r job=%r print_status=%r ace_drying=%r ace_feed=%r",
+                        _pick(state, "printer_state"),
+                        _pick(state, "job.state"),
+                        _pick(state, "job.print_status_raw", "job.print_status"),
+                        tuple(_pick(box, "drying.status") for box in (_pick(state, "ace_boxes", default=()) or ())),
+                        tuple(_pick(box, "feed_status") for box in (_pick(state, "ace_boxes", default=()) or ())),
+                    )
+                    if latest_event[0] is not None:
+                        LOGGER.debug(
+                            "LAN event: kind=%r action=%r state=%r code=%r",
+                            latest_event[0].kind,
+                            latest_event[0].action,
+                            latest_event[0].state,
+                            latest_event[0].code,
+                        )
+                    self.publish(snapshot)
+
+                client.add_state_listener(state_listener)
+                client.add_connection_listener(
+                    lambda up: self.publish(_snapshot(connected=up, status="Онлайн" if up else "Связь потеряна"))
+                )
+                await client.connect()
+                backoff.reset()
+                self.last_error = None
+                while not self.stop_event.is_set():
+                    await client.query_all()
+                    await self._wait(self.poll)
+            except Exception as exc:  # connection failures must not kill the OSD
+                if self.stop_event.is_set():
+                    break
+                error = _safe_adapter_error(exc)
+                self.last_error = error
+                message = str(error)
+                if self.metrics is not None:
+                    self.metrics.record_error(message)
+                    self.metrics.record_reconnect()
+                LOGGER.warning("Printer connection failed: %s", message)
+                self.publish(_snapshot(status="Нет связи", error=message[:90]))
+                await self._wait(backoff.next_delay())
+            finally:
+                if client is not None:
+                    try:
+                        await client.disconnect()
+                    except Exception:
+                        LOGGER.debug("LAN client disconnect failed", exc_info=True)
+
+
+class CloudMonitor:
+    """Poll Anycubic Cloud and publish the same snapshots as the LAN monitor."""
+
+    def __init__(
+        self,
+        token: str,
+        auth_mode: str,
+        region: str,
+        printer_id: int | None,
+        printer_name: str | None,
+        poll: int,
+        publish: Callable[[Any], None],
+        stop_event: threading.Event,
+        metrics: RuntimeMetrics | None = None,
+    ):
+        self.token = token.strip()
+        self.auth_mode = auth_mode
+        self.region = region
+        self.printer_id = printer_id
+        self.printer_name = printer_name.strip().lower() if printer_name else None
+        self.poll = poll
+        self.publish = publish
+        self.stop_event = stop_event
+        self.metrics = metrics
+        self.last_error: KobraError | None = None
+
+    async def _wait(self, seconds: float) -> None:
+        deadline = asyncio.get_running_loop().time() + max(0.0, seconds)
+        while not self.stop_event.is_set():
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return
+            await asyncio.sleep(min(0.25, remaining))
+
+    def _select_printer(self, printers: Any) -> Any:
+        candidates = [
+            printer
+            for printer in list(printers or ())
+            if printer is not None and not _pick(printer, "initialisation_error", default=False)
+        ]
+        if self.printer_id is not None:
+            candidates = [printer for printer in candidates if str(_pick(printer, "id")) == str(self.printer_id)]
+        elif self.printer_name:
+            candidates = [
+                printer
+                for printer in candidates
+                if str(_pick(printer, "name", default="") or "").strip().lower() == self.printer_name
+            ]
+        if not candidates:
+            selector = self.printer_id if self.printer_id is not None else self.printer_name or "первый принтер"
+            raise PayloadError(f"Облачный принтер не найден: {selector}")
+        return candidates[0]
+
+    async def run(self) -> None:
+        try:
+            from anycubic_cloud_api import AnycubicAuthMode, AnycubicMQTTAPI
+        except ImportError as exc:
+            error = DependencyError("Установите anycubic-cloud-api")
+            self.last_error = error
+            self.publish(_snapshot(status="Нет связи", error=str(error)))
+            LOGGER.error("Cloud mode dependency is unavailable: %s", exc)
+            if self.metrics is not None:
+                self.metrics.record_error(error)
+            return
+
+        auth_modes = {
+            "web": AnycubicAuthMode.WEB,
+            "slicer": AnycubicAuthMode.SLICER,
+            "android": AnycubicAuthMode.ANDROID,
+        }
+        auth_mode = auth_modes[self.auth_mode]
+        backoff = ReconnectBackoff()
+        while not self.stop_event.is_set():
+            try:
+                timeout = aiohttp.ClientTimeout(total=20)
+                async with aiohttp.ClientSession(timeout=timeout) as session:
+                    api = AnycubicMQTTAPI(
+                        session=session,
+                        cookie_jar=aiohttp.CookieJar(),
+                        auth_token=self.token,
+                        auth_mode=auth_mode,
+                        region=self.region,
+                    )
+                    if not await api.check_api_tokens():
+                        raise AuthenticationError("Облачный токен недействителен или истёк")
+                    printer = self._select_printer(await api.list_my_printers(ignore_init_errors=True))
+                    backoff.reset()
+                    self.last_error = None
+                    while not self.stop_event.is_set():
+                        await printer.update_info_from_api(with_project=True)
+                        if _cloud_snapshot is None:
+                            raise RuntimeError("Cloud snapshot normalizer is not configured")
+                        self.publish(_cloud_snapshot(printer))
+                        await self._wait(self.poll)
+            except Exception as exc:  # cloud failures must not kill the OSD
+                if self.stop_event.is_set():
+                    break
+                error = _safe_adapter_error(exc, self.token, cloud=True)
+                self.last_error = error
+                message = str(error)
+                if self.metrics is not None:
+                    self.metrics.record_error(message)
+                    self.metrics.record_reconnect()
+                LOGGER.warning("Cloud connection failed: %s", message)
+                self.publish(_snapshot(status="Нет связи", error=message[:90]))
+                await self._wait(backoff.next_delay())

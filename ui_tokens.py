@@ -1,0 +1,291 @@
+"""Shared visual tokens and pure display helpers."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class GridRect:
+    """A rectangle expressed in the shared HUD coordinate system."""
+
+    x: int
+    y: int
+    width: int
+    height: int
+
+    @property
+    def right(self) -> int:
+        return self.x + self.width
+
+    @property
+    def bottom(self) -> int:
+        return self.y + self.height
+
+    def contains(self, x: float, y: float) -> bool:
+        return self.x <= x <= self.right and self.y <= y <= self.bottom
+
+
+class LayoutGrid:
+    """Shared 2 px alignment grid and the canonical GTK HUD geometry.
+
+    The 2 px base keeps the compact 520 px canvas crisp while allowing the
+    intentionally odd 460x259 camera aspect-ratio frame as the only media
+    exception. All panel, card, control and text-anchor coordinates use even
+    coordinates; spacing is expressed by named tokens rather than literals.
+    """
+
+    UNIT = 2
+    OUTER = 10
+    PANEL_INSET = 20
+    CONTENT_X = OUTER + PANEL_INSET
+    CONTENT_RIGHT = 490
+    CONTENT_WIDTH = CONTENT_RIGHT - CONTENT_X
+    CARD_GAP = 12
+    ROW_GAP = 16
+    FORM_COLUMN_GAP = 10
+    FORM_ROW_GAP = 8
+    FORM_LABEL_WIDTH = 180
+    CONTROL_GAP = 8
+    SETTINGS_WIDTH = 640
+    SETTINGS_HEIGHTS = (480, 600, 720)
+    SETTINGS_MARGIN = 20
+    ACTION_TOP = 8
+    ACTION_BOTTOM = 16
+    NOTICE_PADDING = 16
+    NOTICE_SIZE = (460, 210)
+
+    PANEL = GridRect(10, 10, 500, 450)
+    SETTINGS_HIT = GridRect(334, 14, 32, 32)
+    HISTORY_HIT = GridRect(290, 14, 32, 32)
+    CLOSE_HIT = GridRect(474, 14, 32, 32)
+    STATUS = GridRect(374, 20, 96, 24)
+    METRIC_CARDS = (
+        GridRect(30, 160, 224, 48),
+        GridRect(266, 160, 224, 48),
+        GridRect(30, 224, 224, 48),
+        GridRect(266, 224, 224, 48),
+    )
+    BOTTOM_CARDS = (
+        GridRect(30, 288, 144, 48),
+        GridRect(186, 288, 148, 48),
+        GridRect(346, 288, 144, 48),
+    )
+    ACE = GridRect(30, 352, 460, 88)
+    CAMERA = GridRect(30, 504, 460, 259)
+
+    HEADER_CENTER_Y = 30
+    HEADER_BRAND_X = 52
+    STATUS_CENTER = (422, 32)
+    JOB = (CONTENT_X, 58)
+    META = (CONTENT_X, 86)
+    FRESHNESS = (CONTENT_RIGHT, 86)
+    PROGRESS_TEXT = (CONTENT_X, 116)
+    PROGRESS_TRACK = GridRect(136, 124, 354, 10)
+    CARD_LABEL_OFFSET = (12, 8)
+    CARD_VALUE_OFFSET = (12, 28)
+    BOTTOM_LABEL_Y = 296
+    BOTTOM_VALUE_Y = 314
+    ACE_TITLE = (42, 360)
+    ACE_TEMP = (478, 360)
+    ACE_SLOT_LABEL_Y = 380
+    ACE_SLOT_X = 144
+    ACE_SLOT_STEP = 24
+    ACE_ROW_NAMES = (42, 394, 422)
+    ACE_ROW_BOX_X = 138
+    ACE_ROW_BOX_Y = (394, 422)
+    ERROR = (CONTENT_X, 448)
+    CAMERA_DIVIDER_Y = 468
+    CAMERA_HINT_Y = 480
+
+    @classmethod
+    def is_aligned(cls, value: int) -> bool:
+        return value % cls.UNIT == 0
+
+    @classmethod
+    def aligned_rects(cls) -> tuple[GridRect, ...]:
+        return (
+            cls.PANEL,
+            cls.SETTINGS_HIT,
+            cls.HISTORY_HIT,
+            cls.CLOSE_HIT,
+            cls.STATUS,
+            cls.PROGRESS_TRACK,
+            *cls.METRIC_CARDS,
+            *cls.BOTTOM_CARDS,
+            cls.ACE,
+        )
+
+    @classmethod
+    def content_rects(cls) -> tuple[tuple[str, GridRect], ...]:
+        """Return visible blocks that must not overlap one another."""
+        return (
+            ("settings_hit", cls.SETTINGS_HIT),
+            ("history_hit", cls.HISTORY_HIT),
+            ("close_hit", cls.CLOSE_HIT),
+            ("status", cls.STATUS),
+            ("progress_track", cls.PROGRESS_TRACK),
+            *tuple((f"metric_{index}", rect) for index, rect in enumerate(cls.METRIC_CARDS, 1)),
+            *tuple((f"bottom_{index}", rect) for index, rect in enumerate(cls.BOTTOM_CARDS, 1)),
+            ("ace", cls.ACE),
+            ("camera", cls.CAMERA),
+        )
+
+    @staticmethod
+    def _overlaps(first: GridRect, second: GridRect) -> bool:
+        return first.x < second.right and second.x < first.right and first.y < second.bottom and second.y < first.bottom
+
+    @classmethod
+    def audit(cls) -> tuple[str, ...]:
+        """Return geometry violations for the active HUD layout."""
+        errors: list[str] = []
+        for index, rect in enumerate(cls.aligned_rects()):
+            for field in ("x", "y", "width", "height"):
+                if not cls.is_aligned(getattr(rect, field)):
+                    errors.append(f"rect[{index}].{field}")
+        content_rects = cls.content_rects()
+        for index, (name, rect) in enumerate(content_rects):
+            for other_name, other_rect in content_rects[index + 1 :]:
+                if cls._overlaps(rect, other_rect):
+                    errors.append(f"overlap.{name}.{other_name}")
+        for name, rect in content_rects:
+            if name != "camera" and not (
+                cls.PANEL.x <= rect.x
+                and rect.right <= cls.PANEL.right
+                and cls.PANEL.y <= rect.y
+                and rect.bottom <= cls.PANEL.bottom
+            ):
+                errors.append(f"outside_panel.{name}")
+        for field in ("x", "y", "width"):
+            if not cls.is_aligned(getattr(cls.CAMERA, field)):
+                errors.append(f"camera.{field}")
+        points = {
+            "header_center_y": cls.HEADER_CENTER_Y,
+            "job_x": cls.JOB[0],
+            "job_y": cls.JOB[1],
+            "meta_x": cls.META[0],
+            "meta_y": cls.META[1],
+            "freshness_x": cls.FRESHNESS[0],
+            "freshness_y": cls.FRESHNESS[1],
+            "progress_x": cls.PROGRESS_TEXT[0],
+            "progress_y": cls.PROGRESS_TEXT[1],
+            "divider_y": cls.CAMERA_DIVIDER_Y,
+            "camera_hint_y": cls.CAMERA_HINT_Y,
+            "status_center_x": cls.STATUS_CENTER[0],
+            "status_center_y": cls.STATUS_CENTER[1],
+            "card_label_x": cls.CARD_LABEL_OFFSET[0],
+            "card_label_y": cls.CARD_LABEL_OFFSET[1],
+            "card_value_x": cls.CARD_VALUE_OFFSET[0],
+            "card_value_y": cls.CARD_VALUE_OFFSET[1],
+            "bottom_label_y": cls.BOTTOM_LABEL_Y,
+            "bottom_value_y": cls.BOTTOM_VALUE_Y,
+            "ace_title_x": cls.ACE_TITLE[0],
+            "ace_title_y": cls.ACE_TITLE[1],
+            "ace_temp_x": cls.ACE_TEMP[0],
+            "ace_temp_y": cls.ACE_TEMP[1],
+            "ace_slot_x": cls.ACE_SLOT_X,
+            "ace_slot_label_y": cls.ACE_SLOT_LABEL_Y,
+            "ace_row_name_x": cls.ACE_ROW_NAMES[0],
+            "ace_row_name_y1": cls.ACE_ROW_NAMES[1],
+            "ace_row_name_y2": cls.ACE_ROW_NAMES[2],
+            "ace_row_box_x": cls.ACE_ROW_BOX_X,
+            "ace_row_box_y1": cls.ACE_ROW_BOX_Y[0],
+            "ace_row_box_y2": cls.ACE_ROW_BOX_Y[1],
+            "form_column_gap": cls.FORM_COLUMN_GAP,
+            "form_row_gap": cls.FORM_ROW_GAP,
+            "form_label_width": cls.FORM_LABEL_WIDTH,
+            "control_gap": cls.CONTROL_GAP,
+            "settings_width": cls.SETTINGS_WIDTH,
+            "settings_margin": cls.SETTINGS_MARGIN,
+            "action_top": cls.ACTION_TOP,
+            "action_bottom": cls.ACTION_BOTTOM,
+            "notice_padding": cls.NOTICE_PADDING,
+            "notice_width": cls.NOTICE_SIZE[0],
+            "notice_height": cls.NOTICE_SIZE[1],
+        }
+        for index, value in enumerate((*cls.SETTINGS_HEIGHTS, *cls.NOTICE_SIZE)):
+            if not cls.is_aligned(value):
+                errors.append(f"form_size[{index}]")
+        errors.extend(name for name, value in points.items() if not cls.is_aligned(value))
+        if cls.METRIC_CARDS[1].right != cls.CONTENT_RIGHT or cls.METRIC_CARDS[3].right != cls.CONTENT_RIGHT:
+            errors.append("metric_cards.right")
+        if cls.METRIC_CARDS[1].x - cls.METRIC_CARDS[0].right != cls.CARD_GAP:
+            errors.append("metric_cards.gap_x")
+        if cls.METRIC_CARDS[2].y - cls.METRIC_CARDS[0].bottom != cls.ROW_GAP:
+            errors.append("metric_cards.gap_y")
+        if cls.BOTTOM_CARDS[1].x - cls.BOTTOM_CARDS[0].right != cls.CARD_GAP:
+            errors.append("bottom_cards.gap_x1")
+        if cls.BOTTOM_CARDS[2].x - cls.BOTTOM_CARDS[1].right != cls.CARD_GAP:
+            errors.append("bottom_cards.gap_x2")
+        if cls.BOTTOM_CARDS[0].y - cls.METRIC_CARDS[2].bottom != cls.ROW_GAP:
+            errors.append("bottom_cards.gap_y")
+        if cls.BOTTOM_CARDS[-1].right != cls.CONTENT_RIGHT:
+            errors.append("bottom_cards.right")
+        if cls.ACE.y - cls.BOTTOM_CARDS[-1].bottom != cls.ROW_GAP:
+            errors.append("ace.gap_y")
+        if cls.ACE.right != cls.CONTENT_RIGHT:
+            errors.append("ace.right")
+        return tuple(errors)
+
+
+class OSD:
+    """Palette and geometry helpers shared by GTK and the legacy Tk frontend."""
+
+    WIDTH = 520
+    COMPACT_HEIGHT = 470
+    CAMERA_HEIGHT = 780
+    BG = "#080a0d"
+    PANEL = "#14171c"
+    CARD = "#1b1f25"
+    TRACK = "#2a2e34"
+    BORDER = "#343941"
+    TEXT = "#e8e8e6"
+    MUTED = "#96999d"
+    ACCENT = "#aeb8c2"
+    GREEN = "#9fd6aa"
+    AMBER = "#d8b27c"
+    RED = "#dc939d"
+    PANEL_RADIUS = 10
+    CARD_RADIUS = 7
+    PILL_RADIUS = 7
+    GRID = LayoutGrid
+
+    @staticmethod
+    def _filament_surface(color: tuple[int, int, int] | None) -> str:
+        if color is None:
+            return OSD.CARD
+        return "#%02x%02x%02x" % color
+
+    @staticmethod
+    def _surface_text(surface: str) -> str:
+        red = int(surface[1:3], 16)
+        green = int(surface[3:5], 16)
+        blue = int(surface[5:7], 16)
+        luminance = (0.299 * red) + (0.587 * green) + (0.114 * blue)
+        return OSD.PANEL if luminance > 125 else OSD.TEXT
+
+    @staticmethod
+    def _slot_outline(color: tuple[int, int, int] | None) -> str:
+        if color is None:
+            return OSD.BORDER
+        luminance = (0.299 * color[0]) + (0.587 * color[1]) + (0.114 * color[2])
+        if luminance >= 80:
+            return OSD.BORDER
+        mixed = tuple(round(channel * 0.35 + base * 0.65) for channel, base in zip(color, (95, 105, 100)))
+        return "#%02x%02x%02x" % mixed
+
+    @staticmethod
+    def _status_surface(color: str) -> str:
+        surfaces = {
+            OSD.GREEN: "#1b3024",
+            OSD.AMBER: "#33291b",
+            OSD.RED: "#351e25",
+            OSD.ACCENT: "#252b32",
+        }
+        return surfaces.get(color, "#252b32")
+
+    @staticmethod
+    def _fit_job(job: str) -> str:
+        if len(job) <= 44:
+            return job
+        return f"{job[:27]}…{job[-16:]}"

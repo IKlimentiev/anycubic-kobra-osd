@@ -1,0 +1,30 @@
+name: checks
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install GTK smoke dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libgirepository1.0-dev libcairo2-dev libgtk-3-dev pkg-config gir1.2-gtk-3.0
+      - name: Install project and development tools
+        run: python -m pip install -e ".[dev,gui]"
+      - name: Check formatting
+        run: ruff format --check .
+      - name: Lint
+        run: ruff check .
+      - name: Test
+        run: python -m pytest -q
+      - name: GTK smoke test
+        run: xvfb-run -a python -m pytest -q tests/test_gtk_smoke.py
+      - name: Build wheel
+        run: bash scripts/build-wheel.sh

@@ -1,0 +1,166 @@
+"""Camera process and bounded PPM decoding for the local printer stream."""
+
+from __future__ import annotations
+
+import logging
+import os
+import signal
+import subprocess
+import threading
+from typing import Any, Callable
+
+from errors import CameraError
+from observability import RuntimeMetrics
+
+
+LOGGER = logging.getLogger(__name__)
+CAMERA_WIDTH = 460
+CAMERA_HEIGHT = 259
+CAMERA_FPS = 10
+MAX_CAMERA_PIXELS = 1920 * 1080
+MAX_PPM_TOKEN_BYTES = 64
+MAX_PPM_COMMENT_BYTES = 1024
+
+
+def build_camera_command(url: str) -> list[str]:
+    """Build a bounded, non-interactive ffmpeg command."""
+    return [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-nostdin",
+        "-i",
+        url,
+        "-vf",
+        f"fps={CAMERA_FPS},scale={CAMERA_WIDTH}:{CAMERA_HEIGHT}:force_original_aspect_ratio=decrease,pad={CAMERA_WIDTH}:{CAMERA_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "ppm",
+        "-",
+    ]
+
+
+def _read_ppm_token(stream: Any) -> bytes | None:
+    """Read one PPM header token, including headers containing comments."""
+    token = bytearray()
+    consumed = 0
+    while True:
+        byte = stream.read(1)
+        if not byte:
+            return None
+        consumed += len(byte)
+        if consumed > MAX_PPM_TOKEN_BYTES:
+            raise ValueError("camera PPM header token is too long")
+        if byte.isspace():
+            continue
+        if byte == b"#":
+            comment = stream.readline(MAX_PPM_COMMENT_BYTES + 1)
+            if len(comment) > MAX_PPM_COMMENT_BYTES:
+                raise ValueError("camera PPM comment is too long")
+            consumed += len(comment)
+            if consumed > MAX_PPM_COMMENT_BYTES:
+                raise ValueError("camera PPM header is too long")
+            continue
+        break
+    while byte and not byte.isspace():
+        if len(token) >= MAX_PPM_TOKEN_BYTES:
+            raise ValueError("camera PPM header token is too long")
+        token.extend(byte)
+        byte = stream.read(1)
+    return bytes(token)
+
+
+def read_ppm_frame(stream: Any) -> bytes | None:
+    """Read a bounded binary PPM frame and return a normalized PPM payload."""
+    magic = _read_ppm_token(stream)
+    if magic is None:
+        return None
+    if magic != b"P6":
+        raise ValueError(f"unexpected camera format: {magic!r}")
+    width_token = _read_ppm_token(stream)
+    height_token = _read_ppm_token(stream)
+    maximum_token = _read_ppm_token(stream)
+    if not width_token or not height_token or not maximum_token:
+        return None
+    width = int(width_token)
+    height = int(height_token)
+    maximum = int(maximum_token)
+    if width <= 0 or height <= 0 or width * height > MAX_CAMERA_PIXELS:
+        raise ValueError(f"camera frame is too large: {width}x{height}")
+    if maximum != 255:
+        raise ValueError(f"unsupported camera color depth: {maximum}")
+    expected = width * height * 3
+    payload = stream.read(expected)
+    if len(payload) != expected:
+        return None
+    return b"P6\n" + f"{width} {height}\n255\n".encode() + payload
+
+
+class CameraStream:
+    """Decode the printer's local FLV camera stream into PPM frames."""
+
+    def __init__(self, url: str, publish: Callable[[bytes], None], stop_event: threading.Event):
+        self.url = url
+        self.publish = publish
+        self.stop_event = stop_event
+        self.process: subprocess.Popen[bytes] | None = None
+        self.last_error: CameraError | None = None
+        self.metrics: RuntimeMetrics | None = None
+
+    def run(self) -> None:
+        command = build_camera_command(self.url)
+        while not self.stop_event.is_set():
+            try:
+                self.process = subprocess.Popen(
+                    command,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=os.name != "nt",
+                )
+                stdout = self.process.stdout
+                if stdout is None:
+                    raise CameraError("ffmpeg stdout unavailable")
+                while not self.stop_event.is_set():
+                    frame = read_ppm_frame(stdout)
+                    if frame is None:
+                        if self.stop_event.is_set():
+                            break
+                        raise CameraError("camera stream ended")
+                    self.publish(frame)
+                    self.last_error = None
+            except (CameraError, OSError, ValueError) as exc:
+                self.last_error = CameraError(str(exc))
+                if self.metrics is not None:
+                    self.metrics.record_error(self.last_error)
+                LOGGER.warning("Camera stream failed: %s", self.last_error)
+            finally:
+                self._terminate_process()
+            self.stop_event.wait(2)
+
+    def _terminate_process(self) -> None:
+        process = self.process
+        self.process = None
+        if process is not None and process.poll() is None:
+            if os.name != "nt":
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+            else:
+                process.terminate()
+            try:
+                process.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                if os.name != "nt":
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                else:
+                    process.kill()
+
+    def stop(self) -> None:
+        self.stop_event.set()
+        self._terminate_process()

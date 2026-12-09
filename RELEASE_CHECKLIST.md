@@ -1,0 +1,41 @@
+# Release checklist
+
+Короткий checklist перед переносом Kobra S1 OSD на другую машину. Команды
+запускаются из корня checkout и используют `./.venv/bin/python`.
+
+## Подтверждено в текущем checkout
+
+- [x] `py_compile` всех runtime-модулей.
+- [x] `./.venv/bin/python -m pytest -q` — все тесты проходят.
+- [x] `./.venv/bin/ruff format --check .`, `./.venv/bin/ruff check .` и
+  `git diff --check`.
+- [x] Проверка скопированного в `.service` unit с подставленным абсолютным
+  путём checkout через `systemd-analyze verify` и `bash -n
+  scripts/install-user-service.sh`.
+- [x] `bash scripts/build-wheel.sh` — clean wheel build без повторного
+  использования старого `build/lib`.
+- [x] wheel установлен в чистый `/tmp`-target с `--no-deps`; импорт вне checkout вернул `APP_VERSION=0.1.0`.
+- [x] GTK smoke и реальные RU/EN screenshots в X11: компактный OSD `520×470`, камера `520×780`, настройки `640×480`.
+- [x] Живой LAN/camera smoke на Kobra S1: handshake, печать, температуры, ACE и JPEG preview.
+- [x] user-systemd: `active/running` после установки и `inactive/dead`, `Result=success`, `ExecMainStatus=0` после SIGINT.
+- [x] ffmpeg на целевой машине: версия `n9.0.2`; camera pipeline использует `fps=10`, масштаб `460×259`, bounded queue размера 2.
+
+## Перед установкой на новой машине
+
+1. Установить системные GTK3/PyGObject и `ffmpeg`.
+2. Создать `.venv`, установить `.[dev]` (для GTK smoke также `.[gui]`).
+3. Проверить LAN Mode, IP и команду `./.venv/bin/python kobra_osd.py --ip PRINTER_IP`.
+4. При необходимости выполнить `bash scripts/install-user-service.sh` в активной
+   Cinnamon-сессии и проверить `systemctl --user status kobra-osd.service`.
+5. Сохранить rollback: предыдущий wheel/checkout и файл
+   `~/.config/kobra-osd/settings.json`; unit можно отключить командой
+   `systemctl --user disable --now kobra-osd.service`.
+
+## Требует отдельного целевого доступа
+
+- [ ] Cloud auth mode/region и выбор принтера: нужен действующий Cloud-токен.
+- [ ] Физический обрыв LAN и восстановление на том же принтере: не выполняется
+  автоматически, чтобы не вмешиваться в текущую печать; transport recovery
+  покрыт отдельным контрактным тестом.
+- [ ] Полная статическая типизация: сначала нужны совместимые stubs для
+  `anycubic-lan`, `anycubic-cloud-api` и PyGObject.

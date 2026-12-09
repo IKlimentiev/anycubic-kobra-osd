@@ -1,15 +1,21 @@
 [Unit]
 Description=Anycubic Kobra S1 OSD
 After=graphical-session.target
+PartOf=graphical-session.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h/kobra-s1-osd
-Environment=KOBRA_IP=192.168.1.50
-Environment=DISPLAY=:0
+# По умолчанию используются настройки, сохранённые в GUI. Для принудительного
+# режима, адреса или Cloud-токена создайте этот файл с правами 0600.
+EnvironmentFile=-%h/.config/kobra-osd/environment
+Environment=PYTHONUNBUFFERED=1
+UMask=0077
 ExecStart=%h/kobra-s1-osd/.venv/bin/python %h/kobra-s1-osd/kobra_osd.py
 Restart=on-failure
 RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGINT
 
 [Install]
 WantedBy=graphical-session.target

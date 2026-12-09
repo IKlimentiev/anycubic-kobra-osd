@@ -1,0 +1,305 @@
+"""Private local print history and a small cross-source completion tracker."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import sys
+import uuid
+from dataclasses import asdict, dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+
+LOGGER = logging.getLogger(__name__)
+HISTORY_VERSION = 1
+MAX_RECORDS = 500
+ACTIVE_PHASES = {
+    "printing",
+    "paused",
+    "downloading",
+    "checking",
+    "preheating",
+    "slicing",
+    "bed_leveling",
+    "flow_calibration",
+    "preparing",
+    "heating",
+    "homing",
+    "calibrating",
+}
+TERMINAL_OUTCOMES = {
+    "finished": "completed",
+    "finish": "completed",
+    "complete": "completed",
+    "completed": "completed",
+    "cancelled": "cancelled",
+    "canceled": "cancelled",
+    "stopped": "cancelled",
+    "stoped": "cancelled",
+    "failed": "failed",
+}
+MISSING = {"", "—", "-", "none", "null"}
+
+
+def history_path() -> Path:
+    """Return the per-user data path without mixing history into settings."""
+    if os.name == "nt":
+        base = Path(os.getenv("LOCALAPPDATA") or (Path.home() / "AppData" / "Local"))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.getenv("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
+    return base / "kobra-osd" / "print-history.json"
+
+
+def _clean(value: Any, limit: int = 240) -> str:
+    text = " ".join(str(value or "").split())
+    return text[:limit]
+
+
+@dataclass(frozen=True)
+class PrintRecord:
+    record_id: str
+    job: str
+    outcome: str
+    completed_at: str
+    print_time: str = "—"
+    material: str = "—"
+    material_usage: str = "—"
+    printer: str = "—"
+    progress: float | None = None
+
+    @classmethod
+    def from_mapping(cls, value: Any) -> "PrintRecord | None":
+        if not isinstance(value, dict):
+            return None
+        try:
+            raw_progress = value.get("progress")
+            progress = float(raw_progress) if raw_progress is not None else None
+            if progress is not None and not math.isfinite(progress):
+                progress = None
+            record = cls(
+                record_id=_clean(value.get("record_id"), 80),
+                job=_clean(value.get("job"), 240) or "—",
+                outcome=_clean(value.get("outcome"), 24),
+                completed_at=_clean(value.get("completed_at"), 40),
+                print_time=_clean(value.get("print_time"), 48) or "—",
+                material=_clean(value.get("material"), 80) or "—",
+                material_usage=_clean(value.get("material_usage"), 80) or "—",
+                printer=_clean(value.get("printer"), 100) or "—",
+                progress=progress,
+            )
+            datetime.fromisoformat(record.completed_at)
+            if not record.record_id or record.outcome not in {"completed", "cancelled", "failed"}:
+                return None
+            if record.progress is not None:
+                object.__setattr__(record, "progress", max(0.0, min(100.0, record.progress)))
+            return record
+        except (KeyError, TypeError, ValueError, OverflowError):
+            return None
+
+
+class PrintHistoryStore:
+    """Read and atomically update a bounded, owner-only JSON history file."""
+
+    def __init__(self, path: Path | None = None, retention_days: int = 180):
+        self.path = path or history_path()
+        self.retention_days = retention_days
+        self._records = self._read()
+        try:
+            if self.path.exists():
+                self.path.chmod(0o600)
+                self.path.parent.chmod(0o700)
+        except OSError:
+            pass
+        if self._prune():
+            self._write()
+
+    @property
+    def records(self) -> tuple[PrintRecord, ...]:
+        return tuple(self._records)
+
+    def add(self, record: PrintRecord) -> None:
+        self._records = [record, *[item for item in self._records if item.record_id != record.record_id]]
+        self._records = self._records[:MAX_RECORDS]
+        self._prune()
+        self._write()
+
+    def clear(self) -> None:
+        self._records = []
+        self._write()
+
+    def set_retention(self, days: int) -> None:
+        self.retention_days = days
+        if self._prune():
+            self._write()
+
+    def _read(self) -> list[PrintRecord]:
+        try:
+            payload = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return []
+        except (OSError, json.JSONDecodeError) as exc:
+            LOGGER.warning("Cannot read print history: %s", exc)
+            return []
+        if not isinstance(payload, dict) or payload.get("version") != HISTORY_VERSION:
+            LOGGER.warning("Ignoring unsupported print history file")
+            return []
+        raw_records = payload.get("records", ())
+        if not isinstance(raw_records, list):
+            LOGGER.warning("Ignoring print history with invalid records list")
+            return []
+        records = [PrintRecord.from_mapping(item) for item in raw_records]
+        valid = [item for item in records if item is not None]
+        valid.sort(key=lambda item: item.completed_at, reverse=True)
+        return valid[:MAX_RECORDS]
+
+    def _prune(self) -> bool:
+        before = len(self._records)
+        if self.retention_days > 0:
+            cutoff = datetime.now(UTC) - timedelta(days=self.retention_days)
+            retained = []
+            for record in self._records:
+                try:
+                    completed = datetime.fromisoformat(record.completed_at)
+                    if completed.tzinfo is None:
+                        completed = completed.replace(tzinfo=UTC)
+                except ValueError:
+                    continue
+                if completed >= cutoff:
+                    retained.append(record)
+            self._records = retained
+        self._records = self._records[:MAX_RECORDS]
+        return before != len(self._records)
+
+    def _write(self) -> None:
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        try:
+            self.path.parent.chmod(0o700)
+        except OSError:
+            pass
+        payload = {"version": HISTORY_VERSION, "records": [asdict(item) for item in self._records]}
+        temporary = self.path.with_suffix(".tmp")
+        encoded = (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        with temporary.open("wb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+        try:
+            temporary.chmod(0o600)
+        except OSError:
+            pass
+        temporary.replace(self.path)
+        try:
+            self.path.chmod(0o600)
+        except OSError:
+            pass
+        try:
+            directory_fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        except OSError:
+            directory_fd = None
+        if directory_fd is not None:
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+
+
+class PrintHistoryTracker:
+    """Turn observed active-to-terminal Snapshot transitions into one record."""
+
+    def __init__(self):
+        self._active_key: tuple[str, str, str] | None = None
+        self._active_snapshot: Any = None
+
+    @staticmethod
+    def _value(value: Any) -> str:
+        text = _clean(value, 240)
+        return "" if text.lower() in MISSING else text
+
+    @classmethod
+    def _identity(cls, snapshot: Any) -> tuple[str, str, str]:
+        task_id = cls._value(getattr(snapshot, "task_id", ""))
+        job = cls._value(getattr(snapshot, "job", ""))
+        printer = (
+            cls._value(getattr(snapshot, "ip", ""))
+            or cls._value(getattr(snapshot, "printer_name", ""))
+            or cls._value(getattr(snapshot, "model", ""))
+        )
+        return (printer, task_id if task_id else job, job)
+
+    @classmethod
+    def _is_active(cls, snapshot: Any) -> bool:
+        if not cls._value(getattr(snapshot, "job", "")):
+            return False
+        phase = cls._value(getattr(snapshot, "phase", "")).lower().replace(" ", "_")
+        raw_status = cls._value(getattr(snapshot, "raw_status", "")).lower().replace(" ", "_")
+        raw_phase = cls._value(getattr(snapshot, "raw_phase", "")).lower().replace(" ", "_")
+        status = cls._value(getattr(snapshot, "status", ""))
+        return (
+            phase in ACTIVE_PHASES
+            or raw_status in ACTIVE_PHASES
+            or raw_phase in ACTIVE_PHASES
+            or status in {"Печать", "Пауза", "Printing", "Paused"}
+        )
+
+    @classmethod
+    def _outcome(cls, snapshot: Any) -> str:
+        candidates = (
+            getattr(snapshot, "terminal_reason", ""),
+            getattr(snapshot, "raw_status", ""),
+            getattr(snapshot, "raw_phase", ""),
+        )
+        for value in candidates:
+            token = cls._value(value).lower().replace(" ", "_")
+            if token in TERMINAL_OUTCOMES:
+                return TERMINAL_OUTCOMES[token]
+        status = cls._value(getattr(snapshot, "status", ""))
+        return {
+            "Завершено": "completed",
+            "Отменено": "cancelled",
+            "Ошибка": "failed",
+            "Done": "completed",
+            "Cancelled": "cancelled",
+            "Error": "failed",
+        }.get(status, "")
+
+    def observe(self, snapshot: Any, *, now: datetime | None = None) -> PrintRecord | None:
+        if self._is_active(snapshot):
+            identity = self._identity(snapshot)
+            if self._active_key != identity:
+                self._active_key = identity
+            self._active_snapshot = snapshot
+            return None
+
+        outcome = self._outcome(snapshot)
+        if not outcome or self._active_snapshot is None:
+            return None
+
+        source = snapshot if self._value(getattr(snapshot, "job", "")) else self._active_snapshot
+        stamp = now or datetime.now(UTC)
+        raw_progress = getattr(source, "progress", None)
+        try:
+            progress = float(raw_progress) if raw_progress is not None else None
+            if progress is not None and not math.isfinite(progress):
+                progress = None
+        except (TypeError, ValueError, OverflowError):
+            progress = None
+        record = PrintRecord(
+            record_id=uuid.uuid4().hex,
+            job=self._value(getattr(source, "job", "")) or "—",
+            outcome=outcome,
+            completed_at=stamp.astimezone(UTC).isoformat(timespec="seconds"),
+            print_time=self._value(getattr(source, "print_time", "")) or "—",
+            material=self._value(getattr(source, "filament_material", "")) or "—",
+            material_usage=self._value(getattr(source, "supplies_usage", "")) or "—",
+            printer=self._value(getattr(source, "model", "")) or "—",
+            progress=progress,
+        )
+        self._active_key = None
+        self._active_snapshot = None
+        return record

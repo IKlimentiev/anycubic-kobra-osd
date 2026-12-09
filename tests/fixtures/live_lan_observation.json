@@ -1,0 +1,48 @@
+{
+  "captured_at": "2026-11-29",
+  "source": "Kobra S1 LAN passive query",
+  "library": {"name": "anycubic-lan", "version": "0.1.3"},
+  "observed_state_updates": 19,
+  "completeness_score": 16,
+  "printer_state": "busy",
+  "job": {
+    "state": "auto_leveling",
+    "print_status": 9,
+    "progress": 34,
+    "current_layer": 47,
+    "total_layers": 209,
+    "filename": "1129-2013-Air_fryer_knob-Body_plate(01)_PETG_0.12_46m24s.gcode.3mf"
+  },
+  "last_job": {
+    "state": "finished",
+    "print_status": 2,
+    "filename": "1129-1912-XIAOMI_plate(01)_PETG_0.12_48m43s.gcode.3mf"
+  },
+  "temperatures": {"nozzle": 230, "bed": 75, "chamber": 0},
+  "fans": {"main": 89, "aux": 0, "box": 0},
+  "position": {"x": 136.589, "y": 110.958, "z": 5.975},
+  "camera": {"available": true, "url": "http://192.168.50.114:18088/flv"},
+  "peripherals": {"camera": true, "ace": true, "usb_disk": true},
+  "capabilities": [
+    "auto_leveling_support",
+    "vibration_compensation_support",
+    "flow_calibration_support",
+    "drying_first_support",
+    "camera_timelapse_support",
+    "gcode_3mf_support",
+    "delete_batch_support",
+    "preheating_support",
+    "fod_support",
+    "shengwang_rtc_support",
+    "pre_cancel_support",
+    "shengwang_rdt_support"
+  ],
+  "lights": [{"type": 2, "on": true, "brightness": 100}],
+  "ace": [
+    {"id": 0, "temp": 26, "loaded_slot": 1, "materials": ["PETG", "PETG", "PETG", "PLA Matte"], "slots": 4},
+    {"id": 1, "temp": 31, "materials": ["PETG", "PETG", "PETG", "PETG"], "slots": 4}
+  ],
+  "ai_settings": {"status": 0, "type": 0, "count": 0},
+  "not_reported_in_sampling": ["chamber sensor", "external filament holder", "channel_no"],
+  "errors": []
+}

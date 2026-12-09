@@ -1,0 +1,36 @@
+{
+  "numeric_print_statuses": {
+    "1": "printing",
+    "2": "complete",
+    "3": "cancelled",
+    "4": "downloading",
+    "5": "checking",
+    "6": "preheating",
+    "7": "slicing",
+    "9": "levelling"
+  },
+  "raw_events": [
+    {"type": "print", "action": "start", "state": "flow calibration", "data": {}},
+    {"type": "print", "action": "start", "state": "bed leveling", "data": {}},
+    {"type": "print", "action": "start", "state": "ace_filament_feeding", "data": {"channel_no": 2, "unit_no": 1}},
+    {"type": "print", "action": "start", "state": "nozzle_purging", "data": {"channel_no": 2}},
+    {"type": "print", "action": "stop", "state": "failed", "code": 501, "msg": "printer refused command", "data": {}}
+  ],
+  "ace_drying": {
+    "id": 0,
+    "model_id": 40002,
+    "temp": 42,
+    "humidity": 21,
+    "drying_status": {
+      "status": 1,
+      "target_temp": 55,
+      "duration": 120,
+      "remain_time": 30,
+      "humidity": 18
+    },
+    "slots": [
+      {"index": 0, "type": "PLA", "sku": "PLA-RED", "color": [220, 40, 40], "status": 5, "edit_status": 0}
+    ]
+  },
+  "error": {"type": "print", "action": "query", "code": 501, "msg": "printer fault", "data": {}}
+}

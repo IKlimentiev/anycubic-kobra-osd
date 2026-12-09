@@ -1,6 +1,51 @@
 import unittest
+import asyncio
+import io
+import json
+import queue
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
-from kobra_osd import OSD, UI_TEXT, ace_data, duration, fan_text, filament_color, pick, progress_value, temp, temp_pair
+from config import config_from_mapping, load_settings, migrate_settings, save_settings, setting_default
+from camera import CameraStream
+from localization import SETTINGS_TEXT
+from kobra_osd import (
+    GTK_CSS,
+    OSD,
+    UI_TEXT,
+    ReconnectBackoff,
+    CloudMonitor,
+    Snapshot,
+    build_camera_command,
+    ace_data,
+    ace_details,
+    ace_statuses,
+    ace_temperatures,
+    cloud_snapshot,
+    build_parser,
+    duration,
+    fan_text,
+    find_slicer_token,
+    filament_color,
+    filament_material,
+    format_telemetry_details,
+    lan_status,
+    lan_snapshot,
+    parse_cinnamon_font_spec,
+    pick,
+    progress_value,
+    put_latest,
+    redact_message,
+    read_ppm_frame,
+    temp,
+    temp_pair,
+)
+from domain import DeviceError, TelemetryEvent, report_event
+from worker_runtime import WorkerController, WorkerState
+from observability import RuntimeMetrics
 
 
 class FormattingTests(unittest.TestCase):
@@ -24,15 +69,18 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(duration(2), "0:02:00")
         self.assertEqual(temp_pair(230, 230), "230°C")
         self.assertEqual(temp_pair(180, 230), "180°C/230°C")
+        self.assertEqual(temp_pair(52, 0), "52°C")
 
     def test_ace_data_keeps_material_colors_and_loaded_slot(self):
-        boxes = [{
-            "loaded_slot": 1,
-            "slots": [
-                {"material": "PLA", "color": [255, 0, 0]},
-                {"material": "PETG", "color": [10, 20, 30]},
-            ],
-        }]
+        boxes = [
+            {
+                "loaded_slot": 1,
+                "slots": [
+                    {"material": "PLA", "color": [255, 0, 0]},
+                    {"material": "PETG", "color": [10, 20, 30]},
+                ],
+            }
+        ]
         self.assertEqual(ace_data(boxes), (("A1", "PETG", ((255, 0, 0), (10, 20, 30)), 1),))
 
     def test_job_name_is_shortened_without_losing_extension(self):
@@ -48,6 +96,167 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(filament_color(boxes), (12, 34, 56))
         self.assertIsNone(filament_color([{"loaded_slot": 0, "slots": [{"color": [300, 0, 0]}]}]))
 
+    def test_explicit_empty_loaded_slot_does_not_fallback_to_first_slot(self):
+        boxes = [
+            {
+                "loaded_slot_raw": -1,
+                "loaded_slot": 0,
+                "slots": [{"material": "PETG", "color": [33, 39, 33]}],
+            },
+            {
+                "loaded_slot_raw": 3,
+                "slots": [
+                    {"color": [0, 156, 189]},
+                    {"color": [0, 187, 49]},
+                    {"color": [255, 106, 20]},
+                    {"material": "PETG", "color": [175, 175, 175]},
+                ],
+            },
+        ]
+        self.assertEqual(filament_color(boxes), (175, 175, 175))
+        self.assertEqual(filament_material(boxes), "PETG")
+        self.assertEqual(ace_data(boxes)[0][3], None)
+        self.assertEqual(ace_data(boxes)[1][3], 3)
+
+    def test_ace_temperatures_are_formatted_for_the_hud(self):
+        boxes = [{"temp": 29}, {"temp": 31.4}, {"temp": None}]
+        self.assertEqual(ace_temperatures(boxes), ("29°C", "31°C"))
+
+    def test_ace_drying_status_keeps_protocol_details(self):
+        boxes = [
+            {
+                "temp": 42,
+                "humidity": 24,
+                "drying_status": {
+                    "status": 1,
+                    "target_temp": 55,
+                    "remain_time": 30,
+                    "humidity": 20,
+                },
+            },
+            {"drying_status": {"status": 0}},
+        ]
+        statuses = ace_statuses(boxes)
+        self.assertEqual(statuses[0].state, "drying")
+        self.assertEqual(statuses[0].remaining, "0:30:00")
+        self.assertEqual(statuses[0].target, "55°C")
+        self.assertEqual(statuses[0].humidity, "20%")
+        self.assertEqual(statuses[1].state, "ready")
+
+    def test_ace_details_keep_full_slot_and_drying_metadata(self):
+        details = ace_details(
+            [
+                {
+                    "id": 7,
+                    "model_id": 40002,
+                    "auto_feed": True,
+                    "temp": 42,
+                    "humidity": 24,
+                    "drying_status": {
+                        "status": 1,
+                        "target_temp": 55,
+                        "duration": 120,
+                        "remain_time": 30,
+                    },
+                    "slots": [
+                        {
+                            "index": 0,
+                            "material": "PLA",
+                            "color": [1, 2, 3],
+                            "sku": "PLA-RED",
+                            "status": 5,
+                            "edit_status": 0,
+                            "consumables_percent": 64,
+                        }
+                    ],
+                }
+            ]
+        )
+        self.assertEqual(details[0].box_id, 7)
+        self.assertEqual(details[0].model_id, 40002)
+        self.assertEqual(details[0].drying.duration, "2:00:00")
+        self.assertEqual(details[0].slots[0].sku, "PLA-RED")
+        self.assertTrue(details[0].slots[0].loaded)
+        self.assertEqual(details[0].slots[0].remaining, "64%")
+
+    def test_report_event_keeps_transient_protocol_state_and_feed(self):
+        from anycubic_lan import parse_message
+
+        report = parse_message(
+            {
+                "type": "print",
+                "action": "start",
+                "state": "ace_filament_feeding",
+                "timestamp": 123,
+                "data": {"channel_no": 2, "unit_no": 1},
+            }
+        )
+        event = report_event(report)
+        self.assertEqual(event.kind, "print")
+        self.assertEqual(event.state, "ace_filament_feeding")
+        self.assertEqual(event.phase, "feeding")
+        self.assertTrue(event.filament_step)
+        self.assertEqual(event.feed_slot, 1)
+        self.assertEqual(event.feed_unit, 1)
+        self.assertTrue(event.meaningful)
+
+    def test_protocol_fixture_covers_statuses_events_ace_and_errors(self):
+        fixture = json.loads((Path(__file__).parent / "fixtures" / "telemetry_cases.json").read_text())
+        from anycubic_lan import parse_message
+
+        for raw in fixture["raw_events"]:
+            event = report_event(parse_message(raw))
+            self.assertTrue(event.meaningful)
+        drying = ace_details([fixture["ace_drying"]])[0]
+        self.assertEqual(drying.drying.state, "drying")
+        self.assertEqual(drying.slots[0].sku, "PLA-RED")
+        self.assertEqual(set(fixture["numeric_print_statuses"]), {"1", "2", "3", "4", "5", "6", "7", "9"})
+
+    def test_report_event_retains_safe_envelope_coverage(self):
+        from anycubic_lan import parse_message
+
+        event = report_event(
+            parse_message(
+                {
+                    "type": "print",
+                    "action": "update",
+                    "state": "updated",
+                    "msgid": "m1",
+                    "data": {"channel_no": 2},
+                },
+                "anycubic/anycubicCloud/v1/printer/public/20025/device/print",
+            )
+        )
+        self.assertEqual(event.message_id, "m1")
+        self.assertTrue(event.topic.endswith("/print"))
+        self.assertEqual(event.payload_keys, ("channel_no",))
+
+    def test_detail_text_includes_device_errors_and_event_history(self):
+        snapshot = Snapshot(
+            status="Ошибка",
+            phase="flow_calibration",
+            job="job.gcode",
+            device_errors=(DeviceError("print", 501, "calibration failed"),),
+            last_event=TelemetryEvent(kind="print", state="flow_calibration", phase="flow_calibration"),
+            event_history=(TelemetryEvent(kind="print", state="flow_calibration"),),
+        )
+        text = format_telemetry_details(
+            snapshot,
+            {
+                "details_status": "Status",
+                "details_phase": "Phase",
+                "details_raw": "Raw",
+                "details_job": "Job",
+                "details_errors": "Errors",
+                "details_last_event": "Last event",
+                "details_history": "History",
+            },
+            status_text="ERROR",
+            phase_text="FLOW CALIBRATION",
+        )
+        self.assertIn("calibration failed", text)
+        self.assertIn("flow_calibration", text)
+
     def test_channel_hint_selects_the_printing_filament(self):
         boxes = [
             {"loaded_slot": 0, "slots": [{"color": [255, 0, 0]}]},
@@ -55,10 +264,607 @@ class FormattingTests(unittest.TestCase):
         ]
         self.assertEqual(filament_color(boxes, channel_no=2, channel_loaded_slots=(0, 1)), (0, 0, 255))
 
+    def test_cloud_snapshot_maps_project_and_ace_data(self):
+        project = SimpleNamespace(
+            print_status="printing",
+            name="cloud-job.gcode",
+            progress_percentage=42,
+            print_time_remaining_minutes=12,
+            print_current_layer=3,
+            print_total_layers=10,
+            print_time_elapsed_minutes=5,
+            print_supplies_usage=18,
+            fan_speed_pct=80,
+            print_speed_mode_string="Standard",
+        )
+        ace = SimpleNamespace(
+            current_temperature=30,
+            loaded_slot=1,
+            slots=[
+                SimpleNamespace(material_type="PLA", color=[255, 0, 0]),
+                SimpleNamespace(material_type="PETG", color=[120, 120, 120]),
+            ],
+        )
+        printer = SimpleNamespace(
+            latest_project=project,
+            multi_color_box=[ace],
+            curr_nozzle_temp=230,
+            latest_project_target_nozzle_temp=240,
+            curr_hotbed_temp=75,
+            latest_project_target_hotbed_temp=80,
+            fan_speed_pct=70,
+            printer_online=True,
+            is_busy=True,
+        )
+        snapshot = cloud_snapshot(printer)
+        self.assertEqual(snapshot.status, "Печать")
+        self.assertEqual(snapshot.job, "cloud-job.gcode")
+        self.assertEqual(snapshot.progress, 42)
+        self.assertEqual(snapshot.layers, "3/10")
+        self.assertEqual(snapshot.remaining, "0:12:00")
+        self.assertEqual(snapshot.print_time, "0:05:00")
+        self.assertEqual(snapshot.filament_color, (120, 120, 120))
+        self.assertEqual(snapshot.filament_material, "PETG")
+        self.assertEqual(snapshot.ace_temperatures, ("30°C",))
+        self.assertEqual(snapshot.speed, "STANDARD")
+
+    def test_cloud_snapshot_does_not_show_missing_ace_temperature_as_zero(self):
+        printer = SimpleNamespace(
+            latest_project=None,
+            multi_color_box=[SimpleNamespace(current_temperature=0, loaded_slot=-1, slots=[])],
+            curr_nozzle_temp=0,
+            latest_project_target_nozzle_temp=None,
+            curr_hotbed_temp=0,
+            latest_project_target_hotbed_temp=None,
+            fan_speed_pct=0,
+            printer_online=False,
+            is_busy=False,
+        )
+        snapshot = cloud_snapshot(printer)
+        self.assertEqual(snapshot.status, "Офлайн")
+        self.assertEqual(snapshot.ace_temperatures, ("—",))
+
+    def test_cloud_snapshot_keeps_phase_and_ace_drying(self):
+        printer = SimpleNamespace(
+            latest_project=SimpleNamespace(print_status="levelling"),
+            multi_color_box=[
+                SimpleNamespace(
+                    current_temperature=40,
+                    loaded_slot=-1,
+                    slots=[],
+                    drying_status=SimpleNamespace(status=1, target_temp=50, remain_time=15, humidity=18),
+                )
+            ],
+            printer_online=True,
+            is_busy=True,
+        )
+        snapshot = cloud_snapshot(printer)
+        self.assertEqual(snapshot.status, "Занят")
+        self.assertEqual(snapshot.phase, "bed_leveling")
+        self.assertEqual(snapshot.ace_statuses[0].state, "drying")
+
+    def test_cloud_snapshot_keeps_extended_printer_data(self):
+        snapshot = cloud_snapshot(
+            SimpleNamespace(
+                latest_project=SimpleNamespace(print_status="cancelled", raw_print_status=3),
+                multi_color_box=[],
+                printer_online=True,
+                is_busy=False,
+                name="Kobra",
+                machine_name="Kobra S1",
+                local_firmware_version="1.2.3",
+                chamber_temperature=31,
+                target_chamber_temperature=35,
+                aux_fan_speed_pct=40,
+                box_fan_level=2,
+                axis_position=SimpleNamespace(x=1, y=2, z=3),
+                connected_peripherals={"camera": True, "ace": True},
+                latest_error_code=501,
+                latest_error_message="bad flow",
+            )
+        )
+        self.assertEqual(snapshot.status, "Отменено")
+        self.assertEqual(snapshot.chamber, "31°C")
+        self.assertEqual(snapshot.aux_fan, "40%")
+        self.assertEqual(snapshot.position, "X1.0 · Y2.0 · Z3.0")
+        self.assertIn("camera=true", snapshot.peripherals)
+        self.assertEqual(snapshot.error_code, 501)
+        self.assertEqual(snapshot.error_message, "bad flow")
+
+    def test_lan_free_state_is_ready_after_finished_job(self):
+        state = SimpleNamespace(printer_state="free")
+        job = SimpleNamespace(state="finished")
+        self.assertEqual(lan_status(state), "Готов")
+        self.assertEqual(lan_status(state, job), "Завершено")
+
+    def test_lan_unknown_state_does_not_look_busy(self):
+        self.assertEqual(lan_status(SimpleNamespace(printer_state="new_firmware_state")), "Готов")
+
+    def test_lan_unknown_job_state_keeps_busy_printer_busy(self):
+        self.assertEqual(
+            lan_status(
+                SimpleNamespace(printer_state="busy"),
+                SimpleNamespace(state="new_firmware_calibration"),
+            ),
+            "Занят",
+        )
+
+    def test_lan_snapshot_keeps_extended_state_and_errors(self):
+        snapshot = lan_snapshot(
+            SimpleNamespace(
+                printer_state="busy",
+                printer_name="Kobra",
+                model="Kobra S1",
+                firmware_version="1.2.3",
+                ip="192.168.1.20",
+                job=SimpleNamespace(state="cancelled", print_status_raw=3, filename="x.gcode"),
+                temperatures=SimpleNamespace(
+                    nozzle=220, nozzle_target=230, bed=60, bed_target=65, chamber=31, chamber_target=35
+                ),
+                fans=SimpleNamespace(fan_speed_pct=50, aux_fan_speed_pct=20, box_fan_level=3),
+                position=SimpleNamespace(x=4, y=5, z=6),
+                peripherals=SimpleNamespace(camera=True, ace=True, usb_disk=False),
+                features={"auto_leveler": True},
+                errors={"print": SimpleNamespace(code=501, message="bad flow")},
+                ace_boxes=[],
+            )
+        )
+        self.assertEqual(snapshot.status, "Отменено")
+        self.assertEqual(snapshot.chamber, "31°C")
+        self.assertEqual(snapshot.box_fan, "3")
+        self.assertEqual(snapshot.position, "X4.0 · Y5.0 · Z6.0")
+        self.assertEqual(snapshot.error_code, 501)
+        self.assertEqual(snapshot.error_message, "bad flow")
+
+    def test_lan_print_status_exposes_documented_preparation_phase(self):
+        snapshot = lan_snapshot(
+            SimpleNamespace(
+                printer_state="busy",
+                job=SimpleNamespace(print_status_raw=9, state="printing"),
+                ace_boxes=[],
+            )
+        )
+        self.assertEqual(snapshot.status, "Занят")
+        self.assertEqual(snapshot.phase, "bed_leveling")
+
+    def test_lan_flow_calibration_state_is_not_downgraded_to_ready(self):
+        snapshot = lan_snapshot(
+            SimpleNamespace(
+                printer_state="busy",
+                job=SimpleNamespace(state="flow calibration"),
+                ace_boxes=[],
+            )
+        )
+        self.assertEqual(snapshot.status, "Занят")
+        self.assertEqual(snapshot.phase, "flow_calibration")
+
+    def test_lan_snapshot_normalizes_nested_payload(self):
+        snapshot = lan_snapshot(
+            {
+                "printer_state": "printing",
+                "temperatures": {"nozzle": 205, "nozzle_target": 210, "bed": 60, "bed_target": 60},
+                "fans": {"fan_speed_pct": 70},
+                "speed_mode": {"name": "sport"},
+                "ace_boxes": [],
+                "job": {
+                    "file_name": "cube.gcode",
+                    "progress": 0.42,
+                    "current_layer": 4,
+                    "total_layers": 10,
+                    "remain_time": 3,
+                },
+            }
+        )
+        self.assertEqual(snapshot.status, "Печать")
+        self.assertEqual(snapshot.progress, 42)
+        self.assertEqual(snapshot.layers, "4/10")
+        self.assertEqual(snapshot.nozzle, "205°C")
+        self.assertEqual(snapshot.speed, "SPORT")
+
+    def test_lan_snapshot_retains_library_fields_that_details_need(self):
+        snapshot = lan_snapshot(
+            SimpleNamespace(
+                printer_state="busy",
+                job=SimpleNamespace(
+                    state="auto_leveling",
+                    filename="current.gcode.3mf",
+                    local_task="local-42",
+                    print_status_raw=9,
+                ),
+                last_job=SimpleNamespace(filename="previous.gcode.3mf"),
+                temperatures=SimpleNamespace(chamber=31, chamber_target=35),
+                fans=SimpleNamespace(),
+                has_chamber=False,
+                speed_mode_raw=2,
+                camera_url="http://printer/flv",
+                has_camera=True,
+                peripherals=SimpleNamespace(camera=True, ace=True, usb_disk=False),
+                lights=[SimpleNamespace(type=2, on=True, brightness=80)],
+                features={"camera": True, "unsupported": False},
+                ai_settings=SimpleNamespace(
+                    status=1,
+                    type=2,
+                    count=3,
+                    notice_type=(1, 2),
+                    sensitivity_level=(3,),
+                ),
+                channel_no=2,
+                channel_loaded_slots=(0, 1),
+                external_filament_box={"status": "loaded", "slot": 2},
+                ace_boxes=[],
+            )
+        )
+        self.assertEqual(snapshot.chamber, "—")
+        self.assertEqual(snapshot.last_job, "previous.gcode.3mf")
+        self.assertEqual(snapshot.local_task, "local-42")
+        self.assertEqual(snapshot.speed_mode_raw, 2)
+        self.assertEqual(snapshot.camera_url, "http://printer/flv")
+        self.assertEqual(snapshot.peripherals, ("camera=true", "ace=true", "usb_disk=false"))
+        self.assertIn("unsupported=false", snapshot.capability_flags)
+        self.assertEqual(snapshot.ai_notice_type, "1, 2")
+        self.assertEqual(snapshot.channel_loaded_slots, (0, 1))
+        self.assertEqual(snapshot.external_filament_details, ("status=loaded", "slot=2"))
+        self.assertIn("type=2 on 80%", snapshot.lights)
+
     def test_visual_labels_and_values_are_compact(self):
+        self.assertEqual(set(UI_TEXT["ru"]), set(UI_TEXT["en"]))
         self.assertEqual(UI_TEXT["ru"]["printing"], "ПЕЧАТЬ")
         self.assertEqual(UI_TEXT["en"]["printing"], "PRINTING")
         self.assertNotEqual(UI_TEXT["ru"]["color"], UI_TEXT["en"]["color"])
+        self.assertNotRegex(" ".join(UI_TEXT["en"].values()), r"[А-Яа-я]")
+
+    def test_settings_localization_is_complete_and_english_is_separate(self):
+        self.assertEqual(set(SETTINGS_TEXT["ru"]), set(SETTINGS_TEXT["en"]))
+        self.assertNotRegex(" ".join(SETTINGS_TEXT["en"].values()), r"[А-Яа-я]")
+        russian_text = " ".join(SETTINGS_TEXT["ru"].values())
+        self.assertNotRegex(russian_text, r"\b(?:Settings|Account|International|English|Web|Cloud)\b")
+        self.assertNotEqual(SETTINGS_TEXT["ru"]["save"], SETTINGS_TEXT["en"]["save"])
+        self.assertEqual(UI_TEXT["ru"]["details_thermal"], "Температуры: сопло / стол / термокамера")
+
+    def test_active_hud_layout_passes_grid_audit(self):
+        grid = OSD.GRID
+        self.assertEqual(grid.audit(), ())
+        self.assertEqual(
+            grid.METRIC_CARDS[0].right, grid.METRIC_CARDS[1].right - grid.METRIC_CARDS[1].width - grid.CARD_GAP
+        )
+        self.assertEqual(grid.BOTTOM_CARDS[-1].right, grid.CONTENT_RIGHT)
+        self.assertEqual(grid.ACE.right, grid.CONTENT_RIGHT)
+        self.assertFalse(grid.is_aligned(grid.CAMERA.height))
+
+    def test_gtk_settings_typography_has_explicit_readable_sizes(self):
+        self.assertIn("font-size: 16pt", GTK_CSS)
+        self.assertIn("font-size: 11pt", GTK_CSS)
+        self.assertIn("font-size: 10pt", GTK_CSS)
+        self.assertIn(".kobra-combo button", GTK_CSS)
+
+    def test_cinnamon_font_spec_preserves_family_with_spaces(self):
+        self.assertEqual(parse_cinnamon_font_spec("'Myriad Pro 11'"), ("Myriad Pro", 11))
+        self.assertEqual(parse_cinnamon_font_spec("Noto Sans 10.5"), ("Noto Sans", 11))
+        self.assertIsNone(parse_cinnamon_font_spec("not-a-font"))
+
+    def test_slicer_token_can_be_found_in_local_logs(self):
+        token = "eyJhbGciOiJSUzI1NiJ9abcdefgh." + ("a" * 30) + "." + ("b" * 30)
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "debug_test.log"
+            path.write_text("cloud token=" + token + "\n", encoding="utf-8")
+            with patch("kobra_osd.anycubic_slicer_log_dir", return_value=Path(directory)):
+                self.assertEqual(find_slicer_token(), token)
+
+    def test_settings_round_trip_is_persistent_and_restricted(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            values = {
+                "mode": "lan",
+                "ip": "192.168.50.114",
+                "cloud_token": "secret-token",
+                "poll": 15,
+                "unexpected": "not persisted",
+            }
+            with patch("config.config_path", return_value=path):
+                save_settings(values)
+                self.assertEqual(
+                    load_settings(),
+                    {
+                        "mode": "lan",
+                        "ip": "192.168.50.114",
+                        "cloud_token": "secret-token",
+                        "poll": 15,
+                    },
+                )
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_invalid_saved_values_are_ignored_and_types_are_normalized(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            path.write_text('{"poll": "bad", "opacity": "0.5", "fullscreen": "yes"}', encoding="utf-8")
+            with patch("config.config_path", return_value=path):
+                self.assertEqual(load_settings(), {"opacity": 0.5, "fullscreen": True})
+
+    def test_settings_schema_accepts_legacy_and_rejects_future_versions(self):
+        self.assertEqual(migrate_settings({"poll": 10}), {"poll": 10})
+        self.assertEqual(migrate_settings({"version": 1, "poll": 10}), {"poll": 10})
+        self.assertEqual(migrate_settings({"version": 0, "poll": 10}), {"poll": 10})
+        with self.assertRaises(ValueError):
+            migrate_settings({"version": 99, "poll": 10})
+
+    def test_settings_validate_camera_transport_url(self):
+        self.assertEqual(config_from_mapping({"camera_url": "rtsp://printer/live"}).camera_url, "rtsp://printer/live")
+        with self.assertRaises(ValueError):
+            config_from_mapping({"camera_url": "file:///tmp/camera"})
+
+    def test_environment_value_has_priority_over_saved_value(self):
+        with patch.dict("os.environ", {"KOBRA_MODE": "cloud"}, clear=False):
+            self.assertEqual(setting_default("mode", {"mode": "lan"}), "cloud")
+
+    def test_environment_overrides_saved_value_with_canonical_type(self):
+        with patch.dict("os.environ", {"KOBRA_POLL": "7"}, clear=False):
+            self.assertEqual(setting_default("poll", {"poll": 30}), 7)
+
+    def test_keyring_keeps_cloud_token_out_of_settings_file(self):
+        stored = {}
+        keyring = SimpleNamespace(
+            set_password=lambda _service, _user, value: stored.update(token=value),
+            get_password=lambda _service, _user: stored.get("token"),
+            delete_password=lambda _service, _user: stored.pop("token", None),
+        )
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            with patch("config.config_path", return_value=path), patch("config._keyring_module", return_value=keyring):
+                save_settings({"cloud_token": "secret-token", "poll": 15})
+                self.assertNotIn("cloud_token", path.read_text(encoding="utf-8"))
+                self.assertEqual(load_settings()["cloud_token"], "secret-token")
+
+    def test_latest_queue_replaces_stale_snapshot(self):
+        target = queue.Queue(maxsize=1)
+        put_latest(target, "old")
+        put_latest(target, "new")
+        self.assertEqual(target.get_nowait(), "new")
+
+    def test_reconnect_backoff_is_bounded_and_resets(self):
+        backoff = ReconnectBackoff(base=5, maximum=10)
+        with patch("telemetry.random.uniform", return_value=0):
+            delays = [backoff.next_delay() for _ in range(5)]
+            self.assertEqual(delays, [5, 10, 10, 10, 10])
+        backoff.reset()
+        with patch("telemetry.random.uniform", return_value=0):
+            self.assertEqual(backoff.next_delay(), 5)
+
+    def test_ppm_reader_accepts_comments_and_rejects_oversized_frames(self):
+        payload = b"P6\n# comment\n2 1\n255\n" + bytes((1, 2, 3, 4, 5, 6))
+        self.assertEqual(read_ppm_frame(io.BytesIO(payload)), b"P6\n2 1\n255\n" + bytes((1, 2, 3, 4, 5, 6)))
+        oversized = b"P6\n2000 2000\n255\n"
+        with self.assertRaises(ValueError):
+            read_ppm_frame(io.BytesIO(oversized))
+
+    def test_ppm_reader_handles_multiple_frames_and_truncated_payloads(self):
+        frame = b"P6\n1 1\n255\n" + bytes((1, 2, 3))
+        stream = io.BytesIO(frame + frame)
+        self.assertEqual(read_ppm_frame(stream), frame)
+        self.assertEqual(read_ppm_frame(stream), frame)
+        self.assertIsNone(read_ppm_frame(io.BytesIO(b"P6\n2 1\n255\n\x00")))
+
+    def test_ppm_reader_rejects_unbounded_header_tokens(self):
+        oversized_token = b"P6\n" + b"9" * 65 + b"\n1\n255\n"
+        with self.assertRaises(ValueError):
+            read_ppm_frame(io.BytesIO(oversized_token))
+
+    def test_camera_command_is_noninteractive_and_bounded(self):
+        command = build_camera_command("http://printer:18088/flv")
+        self.assertIn("-nostdin", command)
+        self.assertIn("fps=10", command[command.index("-vf") + 1])
+        self.assertIn("scale=460:259", command[command.index("-vf") + 1])
+        self.assertEqual(command[command.index("-i") + 1], "http://printer:18088/flv")
+
+    def test_worker_controller_stops_a_monitor_generation(self):
+        stopped = threading.Event()
+
+        class FakeMonitor:
+            def __init__(self, event):
+                self.event = event
+
+            async def run(self):
+                while not self.event.is_set():
+                    await asyncio.sleep(0.01)
+                stopped.set()
+
+        args = SimpleNamespace(mode="lan", ip="192.168.1.2", cloud_token="", camera=False)
+        controller = WorkerController(
+            args,
+            lambda event, _publish: FakeMonitor(event),
+            lambda _event, _publish: None,
+            lambda _value: None,
+            lambda _value: None,
+            lambda error: error,
+        )
+        controller.start()
+        self.assertIsNotNone(controller.monitor_thread)
+        self.assertTrue(controller.stop(timeout=1))
+        self.assertTrue(stopped.wait(0.1))
+        self.assertEqual(controller.state, WorkerState.STOPPED)
+        self.assertGreaterEqual(controller.metrics.snapshot().updates, 0)
+
+    def test_worker_controller_start_is_idempotent_and_invalidates_old_callbacks(self):
+        callbacks = []
+        first_update = threading.Event()
+
+        class FakeMonitor:
+            def __init__(self, event, publish):
+                self.event = event
+                self.publish = publish
+
+            async def run(self):
+                self.publish("old")
+                while not self.event.is_set():
+                    await asyncio.sleep(0.01)
+
+        args = SimpleNamespace(mode="lan", ip="192.168.1.2", cloud_token="", camera=False)
+        controller = WorkerController(
+            args,
+            lambda event, publish: FakeMonitor(event, publish),
+            lambda _event, _publish: None,
+            lambda value: (callbacks.append(value), first_update.set()),
+            lambda _value: None,
+            lambda error: error,
+        )
+        self.assertTrue(controller.start())
+        self.assertFalse(controller.start())
+        self.assertEqual(controller.state, WorkerState.RUNNING)
+        self.assertTrue(first_update.wait(0.2))
+        old_monitor = controller.monitor
+        self.assertTrue(controller.stop(timeout=1))
+        old_monitor.publish("stale")
+        self.assertEqual(callbacks, ["old"])
+
+    def test_worker_controller_reports_factory_failure_without_raising(self):
+        args = SimpleNamespace(mode="lan", ip="192.168.1.2", cloud_token="", camera=True)
+        controller = WorkerController(
+            args,
+            lambda _event, _publish: (_ for _ in ()).throw(RuntimeError("monitor factory")),
+            lambda _event, _publish: None,
+            lambda _value: None,
+            lambda _value: None,
+            lambda error: error,
+        )
+        self.assertFalse(controller.start())
+        self.assertEqual(controller.state, WorkerState.FAILED)
+        self.assertEqual(controller.metrics.snapshot().errors, 1)
+
+    def test_cloud_printer_selection_accepts_string_api_ids(self):
+        monitor = CloudMonitor(
+            token="token",
+            auth_mode="web",
+            region="international",
+            printer_id=42,
+            printer_name=None,
+            poll=15,
+            publish=lambda _snapshot: None,
+            stop_event=threading.Event(),
+        )
+        selected = monitor._select_printer([{"id": "42", "name": "Kobra"}])
+        self.assertEqual(selected["name"], "Kobra")
+
+    def test_error_diagnostics_redact_secrets_and_have_a_bound(self):
+        message = redact_message("prefix secret-token " + ("x" * 300), "secret-token")
+        self.assertNotIn("secret-token", message)
+        self.assertLessEqual(len(message), 240)
+        jwt = "eyJhbGciOiJSUzI1NiJ9abcdefgh." + ("a" * 30) + "." + ("b" * 30)
+        self.assertNotIn(jwt, redact_message("token=" + jwt))
+
+    def test_runtime_metrics_are_thread_safe_and_bounded(self):
+        metrics = RuntimeMetrics()
+        metrics.record_update()
+        metrics.record_camera_frame()
+        metrics.record_camera_drop()
+        metrics.record_reconnect()
+        metrics.record_error("x" * 500)
+        snapshot = metrics.snapshot()
+        self.assertEqual(snapshot.updates, 1)
+        self.assertEqual(snapshot.camera_frames, 1)
+        self.assertEqual(snapshot.dropped_camera_frames, 1)
+        self.assertEqual(snapshot.reconnects, 1)
+        self.assertEqual(snapshot.errors, 1)
+        self.assertEqual(len(snapshot.last_error), 240)
+        self.assertEqual(
+            metrics.debug_fields(),
+            {"updates": 1, "camera_frames": 1, "camera_drops": 1, "errors": 1, "reconnects": 1},
+        )
+
+    def test_camera_stop_terminates_the_process_group(self):
+        class FakeProcess:
+            pid = 1234
+
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                return 0
+
+        stop_event = threading.Event()
+        stream = CameraStream("http://printer:18088/flv", lambda _frame: None, stop_event)
+        stream.process = FakeProcess()
+        with patch("camera.os.killpg") as kill_group:
+            stream.stop()
+        self.assertTrue(stop_event.is_set())
+        kill_group.assert_called_once()
+        self.assertIsNone(stream.process)
+
+    def test_camera_missing_ffmpeg_stops_without_raising(self):
+        stop_event = threading.Event()
+
+        def missing_ffmpeg(*_args, **_kwargs):
+            stop_event.set()
+            raise OSError("ffmpeg not found")
+
+        stream = CameraStream("http://printer:18088/flv", lambda _frame: None, stop_event)
+        with patch("camera.subprocess.Popen", side_effect=missing_ffmpeg):
+            stream.run()
+        self.assertTrue(stop_event.is_set())
+        self.assertEqual(str(stream.last_error), "ffmpeg not found")
+
+    def test_camera_reports_missing_ffmpeg_stdout(self):
+        stop_event = threading.Event()
+
+        class FakeProcess:
+            pid = 1234
+            stdout = None
+
+            def poll(self):
+                return 0
+
+        def missing_stdout(*_args, **_kwargs):
+            stop_event.set()
+            return FakeProcess()
+
+        stream = CameraStream("http://printer:18088/flv", lambda _frame: None, stop_event)
+        with patch("camera.subprocess.Popen", side_effect=missing_stdout):
+            stream.run()
+        self.assertIsInstance(stream.last_error, Exception)
+        self.assertEqual(str(stream.last_error), "ffmpeg stdout unavailable")
+
+    def test_camera_records_truncated_stream_before_reconnect(self):
+        stop_event = threading.Event()
+
+        class FakeProcess:
+            pid = 1234
+            stdout = io.BytesIO(b"P6\n1 1\n255\n\x00")
+
+            def poll(self):
+                return None
+
+            def wait(self, timeout=None):
+                stop_event.set()
+                return 0
+
+        stream = CameraStream("http://printer:18088/flv", lambda _frame: None, stop_event)
+        with patch("camera.subprocess.Popen", return_value=FakeProcess()), patch("camera.os.killpg"):
+            stream.run()
+        self.assertEqual(str(stream.last_error), "camera stream ended")
+
+    def test_legacy_tk_names_remain_lazy_compatibility_exports(self):
+        from kobra_osd import LegacyTkOSD, SettingsDialog
+        from legacy_tk import SettingsDialog as LegacySettingsDialog, TkOSD
+
+        self.assertIs(LegacyTkOSD, TkOSD)
+        self.assertIs(SettingsDialog, LegacySettingsDialog)
+
+    def test_cli_does_not_accept_or_expose_cloud_token(self):
+        parser = build_parser({"mode": "cloud"})
+        self.assertNotIn("--cloud-token", parser.format_help())
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["--cloud-token", "secret-token"])
+
+    def test_cli_namespace_keeps_non_cli_cloud_token_for_config(self):
+        args = build_parser({"cloud_token": "secret-token"}).parse_args([])
+        self.assertEqual(args.cloud_token, "secret-token")
+
+    def test_cli_exposes_application_version(self):
+        parser = build_parser({})
+        self.assertIn("--version", parser.format_help())
+        output = io.StringIO()
+        with patch("sys.stdout", output), self.assertRaises(SystemExit) as result:
+            parser.parse_args(["--version"])
+        self.assertEqual(result.exception.code, 0)
+        self.assertRegex(output.getvalue(), r"0\.1\.0")
 
 
 if __name__ == "__main__":

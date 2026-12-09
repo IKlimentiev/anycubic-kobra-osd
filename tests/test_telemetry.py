@@ -1,0 +1,220 @@
+from __future__ import annotations
+
+import asyncio
+import sys
+import threading
+import types
+import unittest
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
+
+from errors import AuthenticationError, NetworkError
+from kobra_osd import CloudMonitor, Monitor
+from observability import RuntimeMetrics
+
+
+class FakeSession:
+    async def __aenter__(self) -> "FakeSession":
+        return self
+
+    async def __aexit__(self, *_args: object) -> None:
+        return None
+
+
+class FakeLanClient:
+    def __init__(self, _info: object):
+        self.state_listener = None
+        self.connection_listener = None
+        self.disconnected = False
+
+    def add_state_listener(self, listener):
+        self.state_listener = listener
+
+    def add_connection_listener(self, listener):
+        self.connection_listener = listener
+
+    async def connect(self):
+        self.connection_listener(True)
+
+    async def query_all(self):
+        self.state_listener({"printer_state": "free"})
+
+    async def disconnect(self):
+        self.disconnected = True
+
+
+class TelemetryContractTests(unittest.IsolatedAsyncioTestCase):
+    async def test_lan_monitor_publishes_connection_and_normalized_state(self):
+        stop_event = threading.Event()
+        published = []
+        client = None
+
+        def publish(snapshot):
+            published.append(snapshot)
+            if snapshot.status == "Готов":
+                stop_event.set()
+
+        def make_client(info):
+            nonlocal client
+            client = FakeLanClient(info)
+            return client
+
+        monitor = Monitor("192.168.1.50", 60, publish, stop_event, RuntimeMetrics())
+        with (
+            patch("telemetry.aiohttp.ClientSession", return_value=FakeSession()),
+            patch("telemetry.handshake", new=AsyncMock(return_value=SimpleNamespace())),
+            patch("telemetry.AnycubicLanClient", side_effect=make_client),
+        ):
+            await asyncio.wait_for(monitor.run(), timeout=1)
+
+        self.assertEqual([snapshot.status for snapshot in published], ["Онлайн", "Готов"])
+        self.assertIsNotNone(client)
+        self.assertTrue(client.disconnected)
+        self.assertIsNone(monitor.last_error)
+
+    async def test_lan_monitor_classifies_connection_failure_and_retries(self):
+        stop_event = threading.Event()
+        published = []
+        metrics = RuntimeMetrics()
+
+        def publish(snapshot):
+            published.append(snapshot)
+            stop_event.set()
+
+        monitor = Monitor("192.168.1.50", 60, publish, stop_event, metrics)
+        with (
+            patch("telemetry.aiohttp.ClientSession", return_value=FakeSession()),
+            patch("telemetry.handshake", new=AsyncMock(side_effect=OSError("offline"))),
+        ):
+            await asyncio.wait_for(monitor.run(), timeout=1)
+
+        self.assertEqual(published[0].status, "Нет связи")
+        self.assertIsInstance(monitor.last_error, NetworkError)
+        self.assertEqual(metrics.snapshot().errors, 1)
+        self.assertEqual(metrics.snapshot().reconnects, 1)
+
+    async def test_lan_monitor_recovers_after_a_transient_handshake_failure(self):
+        stop_event = threading.Event()
+        published = []
+        metrics = RuntimeMetrics()
+
+        def publish(snapshot):
+            published.append(snapshot)
+            if snapshot.status == "Готов":
+                stop_event.set()
+
+        monitor = Monitor("192.168.1.50", 60, publish, stop_event, metrics)
+        with (
+            patch("telemetry.aiohttp.ClientSession", return_value=FakeSession()),
+            patch(
+                "telemetry.handshake",
+                new=AsyncMock(side_effect=[OSError("temporary offline"), SimpleNamespace()]),
+            ),
+            patch("telemetry.AnycubicLanClient", FakeLanClient),
+            patch("telemetry.ReconnectBackoff.next_delay", return_value=0),
+        ):
+            await asyncio.wait_for(monitor.run(), timeout=1)
+
+        self.assertEqual([snapshot.status for snapshot in published], ["Нет связи", "Онлайн", "Готов"])
+        self.assertIsNone(monitor.last_error)
+        self.assertEqual(metrics.snapshot().errors, 1)
+        self.assertEqual(metrics.snapshot().reconnects, 1)
+
+    async def test_cloud_monitor_exposes_authentication_failure_without_token(self):
+        stop_event = threading.Event()
+        published = []
+        metrics = RuntimeMetrics()
+
+        class FakeCloudAPI:
+            def __init__(self, **_kwargs):
+                pass
+
+            async def check_api_tokens(self):
+                raise RuntimeError("invalid token secret-token")
+
+        cloud_module = types.ModuleType("anycubic_cloud_api")
+        cloud_module.AnycubicAuthMode = SimpleNamespace(WEB="web", SLICER="slicer", ANDROID="android")
+        cloud_module.AnycubicMQTTAPI = FakeCloudAPI
+
+        def publish(snapshot):
+            published.append(snapshot)
+            stop_event.set()
+
+        monitor = CloudMonitor(
+            token="secret-token",
+            auth_mode="web",
+            region="international",
+            printer_id=None,
+            printer_name=None,
+            poll=60,
+            publish=publish,
+            stop_event=stop_event,
+            metrics=metrics,
+        )
+        with (
+            patch.dict(sys.modules, {"anycubic_cloud_api": cloud_module}),
+            patch("telemetry.aiohttp.ClientSession", return_value=FakeSession()),
+        ):
+            await asyncio.wait_for(monitor.run(), timeout=1)
+
+        self.assertEqual(published[0].status, "Нет связи")
+        self.assertNotIn("secret-token", published[0].error)
+        self.assertIsInstance(monitor.last_error, AuthenticationError)
+        self.assertNotIn("secret-token", str(monitor.last_error))
+        self.assertEqual(metrics.snapshot().errors, 1)
+
+    async def test_cloud_monitor_passes_auth_region_and_selects_printer(self):
+        stop_event = threading.Event()
+        published = []
+        api_kwargs = {}
+
+        class FakePrinter:
+            id = "42"
+            name = "Kobra S1"
+
+            async def update_info_from_api(self, *, with_project):
+                self.with_project = with_project
+                stop_event.set()
+
+        printer = FakePrinter()
+
+        class FakeCloudAPI:
+            def __init__(self, **kwargs):
+                api_kwargs.update(kwargs)
+
+            async def check_api_tokens(self):
+                return True
+
+            async def list_my_printers(self, *, ignore_init_errors):
+                self.ignore_init_errors = ignore_init_errors
+                return [printer]
+
+        cloud_module = types.ModuleType("anycubic_cloud_api")
+        cloud_module.AnycubicAuthMode = SimpleNamespace(WEB="web", SLICER="slicer", ANDROID="android")
+        cloud_module.AnycubicMQTTAPI = FakeCloudAPI
+
+        monitor = CloudMonitor(
+            token="token",
+            auth_mode="slicer",
+            region="china",
+            printer_id=42,
+            printer_name=None,
+            poll=60,
+            publish=published.append,
+            stop_event=stop_event,
+        )
+        with (
+            patch.dict(sys.modules, {"anycubic_cloud_api": cloud_module}),
+            patch("telemetry.aiohttp.ClientSession", return_value=FakeSession()),
+            patch("telemetry._cloud_snapshot", side_effect=lambda _printer: SimpleNamespace(status="Готов")),
+        ):
+            await asyncio.wait_for(monitor.run(), timeout=1)
+
+        self.assertEqual(api_kwargs["auth_mode"], "slicer")
+        self.assertEqual(api_kwargs["region"], "china")
+        self.assertTrue(published)
+        self.assertIsNone(monitor.last_error)
+
+
+if __name__ == "__main__":
+    unittest.main()

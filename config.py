@@ -1,0 +1,327 @@
+"""Persistent and environment-backed configuration for Kobra S1 OSD."""
+
+from __future__ import annotations
+
+import json
+import getpass
+import logging
+import os
+import re
+import sys
+from dataclasses import dataclass, fields
+from pathlib import Path
+from typing import Any, Mapping
+from urllib.parse import urlparse
+
+
+LOGGER = logging.getLogger(__name__)
+SETTINGS_VERSION = 1
+# Keep accepting the compact ``520x470`` form used by older installations;
+# window backends add a safe default position when coordinates are absent.
+GEOMETRY_PATTERN = re.compile(r"\d+x\d+(?:[+-]\d+){0,2}")
+CAMERA_SCHEMES = {"http", "https", "rtsp"}
+
+
+@dataclass
+class AppConfig:
+    mode: str = "lan"
+    ip: str = ""
+    cloud_token: str = ""
+    cloud_auth_mode: str = "web"
+    cloud_region: str = "international"
+    cloud_printer_id: int | None = None
+    cloud_printer_name: str | None = None
+    camera_url: str = ""
+    geometry: str = "520x470+20+20"
+    opacity: float = 0.84
+    poll: int = 15
+    fullscreen: bool = False
+    camera: bool = False
+    history_retention_days: int = 180
+    language: str = "ru"
+    log_level: str = "INFO"
+
+
+CONFIG_KEYS = tuple(field.name for field in fields(AppConfig))
+CONFIG_DEFAULTS = AppConfig()
+SECRET_SERVICE = "kobra-osd"
+ENVIRONMENT_KEYS = {
+    "mode": "KOBRA_MODE",
+    "ip": "KOBRA_IP",
+    "cloud_token": "ANYCUBIC_CLOUD_TOKEN",
+    "cloud_auth_mode": "ANYCUBIC_CLOUD_AUTH_MODE",
+    "cloud_region": "ANYCUBIC_CLOUD_REGION",
+    "cloud_printer_id": "ANYCUBIC_CLOUD_PRINTER_ID",
+    "cloud_printer_name": "ANYCUBIC_CLOUD_PRINTER_NAME",
+    "camera_url": "KOBRA_CAMERA_URL",
+    "geometry": "KOBRA_GEOMETRY",
+    "opacity": "KOBRA_OPACITY",
+    "poll": "KOBRA_POLL",
+    "fullscreen": "KOBRA_FULLSCREEN",
+    "camera": "KOBRA_CAMERA",
+    "language": "KOBRA_LANGUAGE",
+    "log_level": "KOBRA_LOG_LEVEL",
+}
+CHOICES = {
+    "mode": {"lan", "cloud"},
+    "cloud_auth_mode": {"web", "slicer", "android"},
+    "cloud_region": {"international", "china"},
+    "language": {"ru", "en"},
+    "log_level": {"DEBUG", "INFO", "WARNING", "ERROR"},
+}
+
+
+def config_path() -> Path:
+    """Return the platform-specific settings path."""
+    if os.name == "nt":
+        base = Path(os.getenv("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.getenv("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return base / "kobra-osd" / "settings.json"
+
+
+def _bool_value(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    text = str(value).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off", ""}:
+        return False
+    raise ValueError(f"invalid boolean: {value!r}")
+
+
+def _int_value(value: Any, *, minimum: int | None = None, maximum: int | None = None) -> int:
+    if isinstance(value, bool):
+        raise ValueError(f"invalid integer: {value!r}")
+    result = int(str(value).strip())
+    if minimum is not None and result < minimum:
+        raise ValueError(f"value must be >= {minimum}")
+    if maximum is not None and result > maximum:
+        raise ValueError(f"value must be <= {maximum}")
+    return result
+
+
+def _float_value(value: Any, *, minimum: float, maximum: float) -> float:
+    result = float(str(value).strip())
+    if not minimum <= result <= maximum:
+        raise ValueError(f"value must be between {minimum} and {maximum}")
+    return result
+
+
+def coerce_setting(key: str, value: Any) -> Any:
+    """Convert one setting to its canonical type or raise ValueError."""
+    if key in CHOICES:
+        result = str(value).strip()
+        if result not in CHOICES[key]:
+            raise ValueError(f"unsupported {key}: {result!r}")
+        return result
+    if key in {"ip", "cloud_token", "camera_url", "geometry", "cloud_printer_name"}:
+        result = "" if value is None else str(value).strip()
+        if key == "geometry" and not GEOMETRY_PATTERN.fullmatch(result):
+            raise ValueError(f"invalid geometry: {result!r}")
+        if key == "camera_url" and result:
+            parsed = urlparse(result)
+            if parsed.scheme not in CAMERA_SCHEMES or not parsed.netloc:
+                raise ValueError(f"invalid camera URL: {result!r}")
+        return result or (None if key == "cloud_printer_name" else "")
+    if key == "cloud_printer_id":
+        if value is None or str(value).strip() == "":
+            return None
+        return _int_value(value, minimum=1)
+    if key == "opacity":
+        return _float_value(value, minimum=0.25, maximum=1.0)
+    if key == "poll":
+        return _int_value(value, minimum=1, maximum=3600)
+    if key == "history_retention_days":
+        result = _int_value(value, minimum=0, maximum=3650)
+        if result not in {0, 30, 90, 180, 365}:
+            raise ValueError("history retention must be 0, 30, 90, 180, or 365 days")
+        return result
+    if key in {"fullscreen", "camera"}:
+        return _bool_value(value)
+    raise KeyError(key)
+
+
+def normalize_settings(values: Mapping[str, Any], *, strict: bool = False) -> dict[str, Any]:
+    """Return known settings with canonical types.
+
+    Invalid saved values are ignored with a warning so one hand-edited field
+    cannot prevent the UI from starting.  Callers saving user input can use
+    ``strict=True`` to surface a validation error immediately.
+    """
+    normalized: dict[str, Any] = {}
+    for key in CONFIG_KEYS:
+        if key not in values:
+            continue
+        try:
+            normalized[key] = coerce_setting(key, values[key])
+        except (KeyError, TypeError, ValueError) as exc:
+            if strict:
+                raise ValueError(f"invalid setting {key}: {exc}") from exc
+            LOGGER.warning("Ignoring invalid setting %s: %s", key, exc)
+    return normalized
+
+
+def _migrate_v0_to_v1(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Convert the unversioned settings format to schema version 1."""
+    return {key: value for key, value in data.items() if key != "version"}
+
+
+SETTINGS_MIGRATIONS = {0: _migrate_v0_to_v1}
+
+
+def migrate_settings(data: Mapping[str, Any]) -> dict[str, Any]:
+    """Validate the persisted schema version before normalizing its values.
+
+    Files without a version are the original settings format and remain
+    supported.  A newer file is ignored rather than silently being rewritten
+    with fields that an older application does not understand.
+    """
+    raw_version = data.get("version", 0)
+    try:
+        version = int(raw_version)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"invalid settings version: {raw_version!r}") from exc
+    if version < 0:
+        raise ValueError(f"settings version cannot be negative: {version}")
+    if version > SETTINGS_VERSION:
+        raise ValueError(f"settings version {version} is newer than {SETTINGS_VERSION}")
+    migrated: Mapping[str, Any] = data
+    while version < SETTINGS_VERSION:
+        migration = SETTINGS_MIGRATIONS.get(version)
+        if migration is None:
+            raise ValueError(f"no migration exists from settings version {version}")
+        migrated = migration(migrated)
+        version += 1
+    return {key: value for key, value in migrated.items() if key != "version"}
+
+
+def _keyring_module() -> Any | None:
+    """Load optional Secret Service integration without making it mandatory."""
+    try:
+        import keyring  # type: ignore
+    except ImportError:
+        return None
+    return keyring
+
+
+def _load_cloud_token() -> str | None:
+    keyring = _keyring_module()
+    if keyring is None:
+        return None
+    try:
+        return keyring.get_password(SECRET_SERVICE, getpass.getuser()) or None
+    except Exception as exc:  # backend availability varies between desktop sessions
+        LOGGER.debug("Secret Service unavailable: %s", exc)
+        return None
+
+
+def _save_cloud_token(token: str | None) -> bool:
+    keyring = _keyring_module()
+    if keyring is None:
+        return False
+    try:
+        username = getpass.getuser()
+        if token:
+            keyring.set_password(SECRET_SERVICE, username, token)
+        else:
+            try:
+                keyring.delete_password(SECRET_SERVICE, username)
+            except Exception:
+                pass
+        return True
+    except Exception as exc:  # fallback to the protected settings file
+        LOGGER.debug("Secret Service unavailable: %s", exc)
+        return False
+
+
+def load_settings() -> dict[str, Any]:
+    path = config_path()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except (OSError, json.JSONDecodeError) as exc:
+        LOGGER.warning("Cannot read settings file %s: %s", path, exc)
+        return {}
+    if not isinstance(data, dict):
+        LOGGER.warning("Ignoring non-object settings file %s", path)
+        return {}
+    try:
+        migrated = migrate_settings(data)
+    except ValueError as exc:
+        LOGGER.warning("Ignoring unsupported settings file %s: %s", path, exc)
+        return {}
+    normalized = normalize_settings(migrated)
+    if not normalized.get("cloud_token"):
+        token = _load_cloud_token()
+        if token:
+            normalized["cloud_token"] = token
+    return normalized
+
+
+def save_settings(values: Mapping[str, Any]) -> None:
+    path = config_path()
+    normalized = normalize_settings(values, strict=True)
+    if "cloud_token" in normalized and _save_cloud_token(normalized["cloud_token"]):
+        normalized.pop("cloud_token", None)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        path.parent.chmod(0o700)
+    except OSError:
+        pass
+    data = {"version": SETTINGS_VERSION, **normalized}
+    temporary = path.with_suffix(".tmp")
+    encoded = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    with temporary.open("wb") as stream:
+        stream.write(encoded)
+        stream.flush()
+        os.fsync(stream.fileno())
+    try:
+        temporary.chmod(0o600)
+    except OSError:
+        pass
+    temporary.replace(path)
+    try:
+        directory_fd = os.open(path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    except OSError:
+        directory_fd = None
+    if directory_fd is not None:
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+
+
+def environment_value(key: str) -> Any:
+    variable = ENVIRONMENT_KEYS.get(key)
+    return os.getenv(variable) if variable else None
+
+
+def setting_default(key: str, stored: Mapping[str, Any]) -> Any:
+    """Resolve environment > saved settings > application default."""
+    raw_environment = environment_value(key)
+    if raw_environment is not None:
+        try:
+            return coerce_setting(key, raw_environment)
+        except (TypeError, ValueError) as exc:
+            LOGGER.warning("Ignoring invalid %s=%r: %s", ENVIRONMENT_KEYS[key], raw_environment, exc)
+    if key in stored:
+        return stored[key]
+    return getattr(CONFIG_DEFAULTS, key)
+
+
+def config_from_mapping(values: Mapping[str, Any]) -> AppConfig:
+    normalized = normalize_settings(values, strict=True)
+    merged = {key: getattr(CONFIG_DEFAULTS, key) for key in CONFIG_KEYS}
+    merged.update(normalized)
+    return AppConfig(**merged)

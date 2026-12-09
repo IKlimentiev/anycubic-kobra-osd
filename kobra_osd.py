@@ -1,635 +1,1212 @@
 #!/usr/bin/env python3
-"""Read-only compact OSD for Anycubic Kobra S1 LAN Mode."""
+"""Read-only compact OSD for Anycubic Kobra S1 LAN and cloud modes."""
 
 from __future__ import annotations
 
 import argparse
-import asyncio
+from importlib.metadata import PackageNotFoundError, version as package_version
 import logging
 import math
 import os
 import queue
-import subprocess
+import re
+import sys
+import sysconfig
 import threading
-import tkinter as tk
-from dataclasses import dataclass
-from datetime import timedelta
+import time
+import webbrowser
+from datetime import datetime
+from pathlib import Path
 from typing import Any, Callable
 
-import aiohttp
-from anycubic_lan import AnycubicLanClient, handshake
+from camera import CameraStream, build_camera_command, read_ppm_frame  # noqa: F401 - compatibility re-exports
+from config import CONFIG_KEYS, config_from_mapping, load_settings, normalize_settings, save_settings, setting_default
+from domain import (
+    Snapshot,
+    ace_details,  # noqa: F401 - compatibility re-export
+    ace_data,  # noqa: F401 - compatibility re-export
+    ace_statuses,  # noqa: F401 - compatibility re-export
+    ace_temperatures,  # noqa: F401 - compatibility re-export
+    cloud_ace_boxes,  # noqa: F401 - compatibility re-export
+    cloud_snapshot,
+    duration,  # noqa: F401 - compatibility re-export
+    fan_text,  # noqa: F401 - compatibility re-export
+    filament_color,  # noqa: F401 - compatibility re-export
+    filament_material,  # noqa: F401 - compatibility re-export
+    format_telemetry_details,
+    lan_snapshot,
+    lan_status,  # noqa: F401 - compatibility re-export
+    number,  # noqa: F401 - compatibility re-export
+    pick,  # noqa: F401 - compatibility re-export
+    progress_value,  # noqa: F401 - compatibility re-export
+    put_latest,
+    temp,  # noqa: F401 - compatibility re-export
+    temp_pair,
+)
+from font_utils import parse_cinnamon_font_spec  # noqa: F401 - compatibility re-export
+from localization import UI_TEXT, settings_text
+from print_history import PrintHistoryStore, PrintHistoryTracker, PrintRecord
+from telemetry import CloudMonitor, Monitor, ReconnectBackoff, configure_runtime  # noqa: F401 - compatibility re-export
+from ui_tokens import OSD
+from worker_runtime import WorkerController
 
 
 LOGGER = logging.getLogger(__name__)
 
-
-UI_TEXT = {
-    "ru": {
-        "connecting": "ПОДКЛЮЧЕНИЕ",
-        "online": "ОНЛАЙН",
-        "no_connection": "НЕТ СВЯЗИ",
-        "printing": "ПЕЧАТЬ",
-        "finished": "ГОТОВО",
-        "paused": "ПАУЗА",
-        "busy": "ЗАНЯТ",
-        "ready": "ГОТОВ",
-        "eta": "ОСТ.",
-        "layer": "СЛОЙ",
-        "nozzle": "СОПЛО",
-        "bed": "СТОЛ",
-        "fan": "ВЕНТИЛЯТОР",
-        "speed": "СКОРОСТЬ",
-        "color": "ЦВЕТ",
-        "material": "МАТ",
-        "ace": "ACE",
-        "print_time": "ВРЕМЯ ПЕЧАТИ",
-        "remaining": "ОСТАЛОСЬ",
-        "layers": "СЛОИ",
-        "nozzle_label": "СОПЛО",
-        "bed_label": "СТОЛ",
-        "camera_connecting": "КАМЕРА · подключение…",
-        "camera_hide": "КАМЕРА · V скрыть",
-        "camera_show": "КАМЕРА · V показать",
-        "connection_error": "Ошибка соединения",
-        "silent": "Тихий",
-        "standard": "Стандарт",
-        "sport": "Спорт",
-    },
-    "en": {
-        "connecting": "CONNECTING",
-        "online": "ONLINE",
-        "no_connection": "OFFLINE",
-        "printing": "PRINTING",
-        "finished": "DONE",
-        "paused": "PAUSED",
-        "busy": "BUSY",
-        "ready": "READY",
-        "eta": "LEFT",
-        "layer": "LAYER",
-        "nozzle": "NOZZLE",
-        "bed": "BED",
-        "fan": "FAN",
-        "speed": "SPEED",
-        "color": "COLOR",
-        "material": "MAT",
-        "ace": "ACE",
-        "print_time": "PRINT TIME",
-        "remaining": "LEFT",
-        "layers": "LAYERS",
-        "nozzle_label": "NOZZLE",
-        "bed_label": "BED",
-        "camera_connecting": "CAMERA · connecting…",
-        "camera_hide": "CAMERA · V to hide",
-        "camera_show": "CAMERA · V to show",
-        "connection_error": "Connection error",
-        "silent": "Silent",
-        "standard": "Standard",
-        "sport": "Sport",
-    },
-}
+try:
+    APP_VERSION = package_version("kobra-s1-osd")
+except PackageNotFoundError:
+    APP_VERSION = "0.1.0"
 
 
-@dataclass
-class Snapshot:
-    connected: bool = False
-    status: str = "Подключение…"
-    job: str = "—"
-    progress: float | None = None
-    remaining: str = "—"
-    layers: str = "—"
-    nozzle: str = "—"
-    nozzle_target: str = "—"
-    bed: str = "—"
-    bed_target: str = "—"
-    print_time: str = "—"
-    supplies_usage: str = "—"
-    fan: str = "—"
-    speed: str = "—"
-    filament_color: tuple[int, int, int] | None = None
-    ace_boxes: tuple[tuple[str, str, tuple[tuple[int, int, int] | None, ...], int | None], ...] = ()
-    error: str = ""
+TOKEN_HELP_URL = "https://github.com/Nino6689/hass-anycubic/blob/main/tools/README.md"
+SLICER_TOKEN_PATTERN = re.compile(r"eyJ[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+MAX_SLICER_LOG_BYTES = 4 * 1024 * 1024
 
 
-def pick(obj: Any, *names: str, default: Any = None) -> Any:
-    if obj is None:
-        return default
-    for name in names:
-        value = obj
-        for part in name.split("."):
-            value = value.get(part) if isinstance(value, dict) else getattr(value, part, None)
-            if value is None:
-                break
-        if value is not None:
-            return value
-    return default
+def redact_message(message: Any, *secrets: str | None) -> str:
+    """Return bounded diagnostic text with configured secrets removed."""
+    result = str(message) or "Unknown error"
+    result = SLICER_TOKEN_PATTERN.sub("<redacted>", result)
+    for secret in secrets:
+        if secret:
+            result = result.replace(secret, "<redacted>")
+    return result[:240]
 
 
-def temp(value: Any) -> str:
-    result = number(value)
-    return f"{result:.0f}°C" if result is not None else "—"
+def anycubic_slicer_log_dir() -> Path:
+    """Return the platform-specific Anycubic Slicer Next log directory."""
+    if os.name == "nt":
+        base = Path(os.getenv("APPDATA") or (Path.home() / "AppData" / "Roaming"))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Application Support"
+    else:
+        base = Path(os.getenv("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+    return base / "AnycubicSlicerNext" / "log"
 
 
-def temp_pair(current: Any, target: Any) -> str:
-    current_text = current if isinstance(current, str) else temp(current)
-    target_text = target if isinstance(target, str) else temp(target)
-    if current_text == "—":
-        return "—"
-    if target_text == "—" or target_text == current_text:
-        return current_text
-    return f"{current_text}/{target_text}"
-
-
-def duration(value: Any) -> str:
-    if value is None:
-        return "—"
+def find_slicer_token() -> str | None:
+    """Find a JWT emitted by Slicer Next without contacting any remote service."""
+    log_dir = anycubic_slicer_log_dir()
     try:
-        # anycubic-lan exposes remain_time in minutes (the printer protocol's unit).
-        seconds = max(0, int(float(value) * 60))
-    except (TypeError, ValueError):
-        return str(value)
-    return str(timedelta(seconds=seconds)).replace(" days, ", "д ")
-
-
-def number(value: Any, default: float | None = None) -> float | None:
-    try:
-        result = float(value)
-    except (TypeError, ValueError):
-        return default
-    return result if result == result else default
-
-
-def progress_value(value: Any) -> float | None:
-    result = number(value)
-    if result is None:
+        log_files = sorted(log_dir.glob("*.log"), key=lambda path: path.stat().st_mtime, reverse=True)
+    except OSError:
         return None
-    if 0 <= result <= 1:
-        result *= 100
-    return max(0, min(100, result))
-
-
-def fan_text(value: Any) -> str:
-    result = number(value)
-    if result is None:
-        return "—"
-    return f"{max(0, min(100, result)):.0f}%"
-
-
-def filament_color(boxes: Any, channel_no: Any = None, channel_loaded_slots: Any = None) -> tuple[int, int, int] | None:
-    """Return the RGB color of the filament currently feeding the printer."""
-    candidates = list(boxes or ())
-    if channel_no is not None and channel_loaded_slots:
+    for log_file in log_files:
         try:
-            channel_slot = int(channel_no) - 1
-            candidates = [
-                box for box, loaded_slot in zip(candidates, channel_loaded_slots)
-                if loaded_slot == channel_slot
-            ] or candidates
-        except (TypeError, ValueError):
-            pass
-    for box in candidates:
-        slot = pick(box, "loaded_slot")
-        if slot is None:
+            with log_file.open("rb") as stream:
+                stream.seek(0, os.SEEK_END)
+                start = max(0, stream.tell() - MAX_SLICER_LOG_BYTES)
+                stream.seek(start)
+                text = stream.read().decode("utf-8", errors="ignore")
+            matches = SLICER_TOKEN_PATTERN.findall(text)
+        except OSError:
             continue
-        try:
-            selected = pick(box, "slots", default=())[slot]
-            raw_color = pick(selected, "color")
-            if isinstance(raw_color, (tuple, list)) and len(raw_color) == 3:
-                values = tuple(int(channel) for channel in raw_color)
-                if all(0 <= channel <= 255 for channel in values):
-                    return values
-        except (AttributeError, IndexError, KeyError, TypeError, ValueError):
-            continue
+        if matches:
+            return max(matches, key=len)
     return None
 
 
-def ace_data(boxes: Any) -> tuple[tuple[str, str, tuple[tuple[int, int, int] | None, ...], int | None], ...]:
-    """Return compact display data for up to two ACE boxes."""
-    result = []
-    for box_index, box in enumerate(list(boxes or ())[:2], start=1):
-        slots = list(pick(box, "slots", default=()) or ())[:4]
-        loaded_slot = pick(box, "loaded_slot")
+GTK_CSS = """
+#kobra-osd, #kobra-settings, #kobra-notice,
+.kobra-window {
+    background-color: #080a0d;
+    color: #e8e8e6;
+}
+#kobra-history-list, #kobra-history-list row, #kobra-history-scrolled {
+    background-color: #080a0d;
+    border: 0;
+}
+.kobra-panel {
+    background-color: #14171c;
+    border: 1px solid #343941;
+    border-radius: 10px;
+}
+.kobra-title {
+    color: #e8e8e6;
+    font-weight: bold;
+    font-size: 16pt;
+}
+.kobra-header-label, .kobra-section {
+    color: #aeb8c2;
+    font-weight: bold;
+}
+.kobra-header-label {
+    font-size: 11pt;
+}
+.kobra-section {
+    font-size: 10pt;
+}
+.kobra-muted {
+    color: #96999d;
+    font-size: 10pt;
+}
+.kobra-detail-text {
+    color: #e8e8e6;
+    font-family: monospace;
+    font-size: 10pt;
+}
+.kobra-form-label {
+    color: #e8e8e6;
+    font-size: 11pt;
+}
+.kobra-entry, .kobra-combo, .kobra-help {
+    background-color: #1b1f25;
+    color: #e8e8e6;
+    border: 1px solid #343941;
+    border-radius: 7px;
+    font-size: 11pt;
+}
+.kobra-combo,
+.kobra-combo button,
+.kobra-combo button:hover,
+.kobra-combo button:active,
+.kobra-combo button:focus {
+    background-color: #1b1f25;
+    background-image: none;
+    box-shadow: none;
+    color: #e8e8e6;
+    border: 1px solid #343941;
+    border-radius: 7px;
+}
+.kobra-combo arrow {
+    color: #aeb8c2;
+}
+.kobra-entry:focus, .kobra-combo:focus {
+    border-color: #aeb8c2;
+}
+.kobra-primary {
+    background-color: #9fd6aa;
+    color: #14171c;
+    font-weight: bold;
+    font-size: 11pt;
+}
+.kobra-secondary, .kobra-mode, .kobra-advanced, .kobra-link,
+.kobra-check {
+    background-color: #1b1f25;
+    color: #e8e8e6;
+    border: 1px solid #343941;
+    font-size: 11pt;
+}
+.kobra-mode:checked {
+    background-color: #aeb8c2;
+    color: #14171c;
+}
+.kobra-notice-warning {
+    color: #dc939d;
+}
+.kobra-notice-info {
+    color: #9fd6aa;
+}
+.kobra-check {
+    color: #e8e8e6;
+}
+"""
+
+
+def load_gtk_modules() -> tuple[Any, Any, Any, Any, Any, Any]:
+    """Load GTK3 from the system even when the app runs inside a venv."""
+    try:
+        import gi
+    except ImportError:
+        candidates = {
+            Path("/usr/lib/python3/dist-packages"),
+            Path(sysconfig.get_path("platlib", vars={"base": "/usr", "platbase": "/usr"})),
+        }
+        for candidate in candidates:
+            if candidate.exists() and str(candidate) not in sys.path:
+                sys.path.append(str(candidate))
         try:
-            loaded_slot = int(loaded_slot) if loaded_slot is not None else None
-        except (TypeError, ValueError):
-            loaded_slot = None
-        material = "—"
-        if loaded_slot is not None and 0 <= loaded_slot < len(slots):
-            material = str(pick(slots[loaded_slot], "material", "type", default="—") or "—")
-        colors = []
-        for slot in slots:
-            raw_color = pick(slot, "color")
-            if isinstance(raw_color, (tuple, list)) and len(raw_color) == 3:
-                try:
-                    values = tuple(int(channel) for channel in raw_color)
-                    colors.append(values if all(0 <= channel <= 255 for channel in values) else None)
-                except (TypeError, ValueError):
-                    colors.append(None)
-            else:
-                colors.append(None)
-        result.append((f"A{box_index}", material, tuple(colors), loaded_slot))
-    return tuple(result)
+            import gi
+        except ImportError as exc:
+            raise RuntimeError("PyGObject/GTK3 is not installed") from exc
+    try:
+        gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
+        gi.require_version("GdkPixbuf", "2.0")
+        gi.require_version("Pango", "1.0")
+        gi.require_version("PangoCairo", "1.0")
+        from gi.repository import Gdk, GdkPixbuf, GLib, Gtk, Pango, PangoCairo
+    except (ImportError, ValueError) as exc:
+        raise RuntimeError("GTK3/PyGObject could not be loaded") from exc
+    return Gtk, Gdk, GdkPixbuf, GLib, Pango, PangoCairo
 
 
-class Monitor:
-    def __init__(self, ip: str, poll: int, publish: Callable[[Snapshot], None], stop_event: threading.Event):
-        self.ip = ip
-        self.poll = poll
-        self.publish = publish
-        self.stop_event = stop_event
+# The transport module stays UI-independent, while the compatibility helpers
+# and Snapshot remain importable from kobra_osd for existing integrations.
+configure_runtime(Snapshot, lan_snapshot, cloud_snapshot, redact_message)
 
-    async def _wait(self, seconds: float) -> None:
-        await asyncio.to_thread(self.stop_event.wait, seconds)
 
-    async def run(self) -> None:
-        while not self.stop_event.is_set():
-            client = None
+def __getattr__(name: str) -> Any:
+    """Lazy compatibility access for the retired Tk frontend."""
+    if name == "SettingsDialog":
+        from legacy_tk import SettingsDialog
+
+        return SettingsDialog
+    if name == "LegacyTkOSD":
+        from legacy_tk import TkOSD
+
+        return TkOSD
+    raise AttributeError(name)
+
+
+class GtkSettingsDialog:
+    """GTK3 settings form using the same palette as the custom OSD surface."""
+
+    G = OSD.GRID
+    WIDTH = G.SETTINGS_WIDTH
+
+    def __init__(self, owner: "GtkOSD"):
+        self.owner = owner
+        self.Gtk = owner.Gtk
+        self.Gdk = owner.Gdk
+        self.GLib = owner.GLib
+        self.text = settings_text(owner.args.language)
+        self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
+        owner.settings_window = self.window
+        self.window.set_name("kobra-settings")
+        self.window.get_style_context().add_class("kobra-window")
+        self.window.set_title(self.text["window_title"])
+        self.window.set_decorated(False)
+        self.window.set_resizable(False)
+        self.window.set_modal(True)
+        self.window.set_transient_for(owner.window)
+        self.window.set_keep_above(True)
+        self.window.connect("delete-event", lambda *_args: self.close())
+        self.window.connect("key-press-event", self._key_press)
+        self._vars: dict[str, Any] = {
+            "mode": owner.args.mode,
+            "cloud_auth_mode": owner.args.cloud_auth_mode,
+            "cloud_region": owner.args.cloud_region,
+            "language": owner.args.language,
+            "log_level": owner.args.log_level,
+            "fullscreen": bool(owner.args.fullscreen),
+            "camera": bool(owner.args.camera),
+            "history_retention_days": str(getattr(owner.args, "history_retention_days", 180)),
+        }
+        self._entries: dict[str, Any] = {}
+        self._combos: dict[str, Any] = {}
+        self._lan_visibility: list[Any] = []
+        self._cloud_visibility: list[Any] = []
+        self._advanced_visibility: list[Any] = []
+        self._mode_buttons: dict[str, Any] = {}
+        self._updating_mode = False
+        self._advanced_open = False
+        self._body_scroll: Any = None
+        self._build()
+        self._update_mode()
+        self._set_advanced(False)
+        self._place()
+        self.window.show_all()
+        self._update_mode()
+        self._set_advanced(False)
+        self._place()
+        self.window.present()
+
+    def _key_press(self, _widget: Any, event: Any) -> bool:
+        if event.keyval == self.Gdk.KEY_Escape:
+            self.close()
+            return True
+        return False
+
+    def _label(self, text: str, *, muted: bool = False) -> Any:
+        label = self.Gtk.Label(label=text, xalign=0)
+        label.get_style_context().add_class("kobra-muted" if muted else "kobra-form-label")
+        if not muted:
+            label.set_halign(self.Gtk.Align.START)
+        return label
+
+    def _entry(self, key: str, value: Any, *, password: bool = False) -> Any:
+        entry = self.Gtk.Entry()
+        entry.set_text("" if value is None else str(value))
+        entry.set_hexpand(True)
+        entry.set_width_chars(30)
+        entry.get_style_context().add_class("kobra-entry")
+        if password:
+            entry.set_visibility(False)
+        self._entries[key] = entry
+        return entry
+
+    def _combo(self, key: str, values: tuple[tuple[str, str], ...]) -> Any:
+        combo = self.Gtk.ComboBoxText()
+        combo.set_hexpand(False)
+        combo.get_style_context().add_class("kobra-combo")
+        for value, label in values:
+            combo.append(value, label)
+        combo.set_active_id(self._vars[key])
+        self._combos[key] = combo
+        return combo
+
+    def _section(self, grid: Any, row: int, text: str) -> int:
+        label = self.Gtk.Label(label=text, xalign=0)
+        label.get_style_context().add_class("kobra-section")
+        grid.attach(label, 0, row, 3, 1)
+        row += 1
+        separator = self.Gtk.Separator(orientation=self.Gtk.Orientation.HORIZONTAL)
+        grid.attach(separator, 0, row, 3, 1)
+        return row + 1
+
+    def _row(self, grid: Any, row: int, label_text: str, control: Any, group: list[Any] | None = None) -> int:
+        label = self.Gtk.Label(label=label_text, xalign=0)
+        label.get_style_context().add_class("kobra-form-label")
+        label.set_size_request(self.G.FORM_LABEL_WIDTH, -1)
+        grid.attach(label, 0, row, 1, 1)
+        grid.attach(control, 1, row, 2, 1)
+        if group is not None:
+            group.extend((label, control))
+        return row + 1
+
+    def _build(self) -> None:
+        surface = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=0)
+        surface.set_name("kobra-settings-surface")
+        surface.get_style_context().add_class("kobra-panel")
+        surface.set_margin_top(self.G.OUTER)
+        surface.set_margin_bottom(self.G.OUTER)
+        surface.set_margin_start(self.G.OUTER)
+        surface.set_margin_end(self.G.OUTER)
+        self.window.add(surface)
+
+        header = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
+        header.set_margin_top(self.G.OUTER)
+        header.set_margin_start(self.G.SETTINGS_MARGIN)
+        header.set_margin_end(self.G.SETTINGS_MARGIN)
+        header.set_margin_bottom(self.G.OUTER)
+        icon = self.Gtk.Label(label="▣")
+        icon.get_style_context().add_class("kobra-header-label")
+        header.pack_start(icon, False, False, 0)
+        brand = self.Gtk.Label(label="KOBRA S1", xalign=0)
+        brand.get_style_context().add_class("kobra-header-label")
+        header.pack_start(brand, False, False, 0)
+        header_end = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
+        header.pack_end(header_end, False, False, 0)
+        header_title = self.Gtk.Label(label=self.text["header"])
+        header_title.get_style_context().add_class("kobra-header-label")
+        header_end.pack_start(header_title, False, False, 0)
+        close_button = self.Gtk.Button(label="×")
+        close_button.get_style_context().add_class("kobra-link")
+        close_button.set_can_focus(False)
+        close_button.connect("clicked", lambda *_args: self.close())
+        header_end.pack_start(close_button, False, False, 0)
+        surface.pack_start(header, False, False, 0)
+
+        body_view = self.Gtk.ScrolledWindow()
+        body_view.set_policy(self.Gtk.PolicyType.NEVER, self.Gtk.PolicyType.NEVER)
+        body_view.set_shadow_type(self.Gtk.ShadowType.NONE)
+        body_view.set_hexpand(True)
+        body_view.set_vexpand(True)
+        body_view.set_propagate_natural_height(False)
+        self._body_scroll = body_view
+        surface.pack_start(body_view, True, True, 0)
+
+        body = self.Gtk.Grid()
+        body.set_column_spacing(self.G.FORM_COLUMN_GAP)
+        body.set_row_spacing(self.G.FORM_ROW_GAP)
+        body.set_column_homogeneous(False)
+        body.set_margin_top(self.G.FORM_ROW_GAP)
+        body.set_margin_bottom(self.G.FORM_ROW_GAP)
+        body.set_margin_start(self.G.SETTINGS_MARGIN)
+        body.set_margin_end(self.G.SETTINGS_MARGIN)
+        body_view.add(body)
+
+        title = self.Gtk.Label(label=self.text["connection"], xalign=0)
+        title.get_style_context().add_class("kobra-title")
+        body.attach(title, 0, 0, 3, 1)
+        subtitle = self._label(self.text["subtitle"], muted=True)
+        body.attach(subtitle, 0, 1, 3, 1)
+        row = 2
+        row = self._section(body, row, self.text["source"])
+
+        mode_box = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
+        for value in ("lan", "cloud"):
+            text = self.text[f"mode_{value}"]
+            button = self.Gtk.ToggleButton(label=text)
+            button.get_style_context().add_class("kobra-mode")
+            button.connect("clicked", lambda _button, selected=value: self._select_mode(selected))
+            mode_box.pack_start(button, False, False, 0)
+            self._mode_buttons[value] = button
+        row = self._row(body, row, self.text["mode"], mode_box)
+
+        ip_entry = self._entry("ip", self.owner.args.ip)
+        row = self._row(body, row, self.text["ip"], ip_entry, self._lan_visibility)
+
+        token_entry = self._entry("cloud_token", self.owner.args.cloud_token, password=True)
+        # Keep the compound token row inside the canonical 640 px form:
+        # entry + visibility toggle + import action must not widen the window.
+        token_entry.set_width_chars(12)
+        token_actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
+        token_actions.pack_start(token_entry, True, True, 0)
+        show_token = self.Gtk.CheckButton(label=self.text["show"])
+        show_token.get_style_context().add_class("kobra-check")
+        show_token.connect("toggled", lambda button: token_entry.set_visibility(button.get_active()))
+        token_actions.pack_start(show_token, False, False, 0)
+        import_button = self.Gtk.Button(label=self.text["import"])
+        import_button.get_style_context().add_class("kobra-link")
+        import_button.connect("clicked", lambda *_args: self._import_slicer_token())
+        token_actions.pack_start(import_button, False, False, 0)
+        token_row_widgets: list[Any] = []
+        token_row_widgets.extend((token_entry, token_actions))
+        row = self._row(body, row, self.text["token"], token_actions, self._cloud_visibility)
+        self._cloud_visibility.append(token_entry)
+        token_actions.set_tooltip_text(self.text["token_hint"])
+
+        auth_combo = self._combo(
+            "cloud_auth_mode",
+            (
+                ("web", self.text["auth_web"]),
+                ("slicer", self.text["auth_slicer"]),
+                ("android", self.text["auth_android"]),
+            ),
+        )
+        row = self._row(body, row, self.text["token_type"], auth_combo, self._cloud_visibility)
+        region_combo = self._combo(
+            "cloud_region",
+            (
+                ("international", self.text["region_international"]),
+                ("china", self.text["region_china"]),
+            ),
+        )
+        row = self._row(body, row, self.text["region"], region_combo, self._cloud_visibility)
+        printer_id = self._entry("cloud_printer_id", self.owner.args.cloud_printer_id)
+        row = self._row(body, row, self.text["printer_id"], printer_id, self._cloud_visibility)
+        printer_name = self._entry("cloud_printer_name", self.owner.args.cloud_printer_name)
+        row = self._row(body, row, self.text["printer_name"], printer_name, self._cloud_visibility)
+
+        help_box = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
+        help_box.get_style_context().add_class("kobra-help")
+        help_text = self.Gtk.Label(
+            label=self.text["token_help"],
+            xalign=0,
+        )
+        help_text.set_line_wrap(True)
+        help_text.set_max_width_chars(34)
+        help_text.set_width_chars(28)
+        help_text.set_hexpand(True)
+        help_text.get_style_context().add_class("kobra-muted")
+        help_box.pack_start(help_text, True, True, 0)
+        help_button = self.Gtk.Button(label=self.text["token_help_button"])
+        help_button.get_style_context().add_class("kobra-link")
+        help_button.connect("clicked", lambda *_args: self._open_token_help())
+        help_box.pack_end(help_button, False, False, 0)
+        body.attach(help_box, 0, row, 3, 1)
+        self._cloud_visibility.append(help_box)
+        row += 1
+
+        row = self._section(body, row, self.text["display"])
+        poll_entry = self._entry("poll", self.owner.args.poll)
+        row = self._row(body, row, self.text["poll"], poll_entry)
+        opacity_entry = self._entry("opacity", self.owner.args.opacity)
+        row = self._row(body, row, self.text["opacity"], opacity_entry)
+
+        self._advanced_button = self.Gtk.Button(label=f"{self.text['advanced']}  ▸")
+        self._advanced_button.get_style_context().add_class("kobra-advanced")
+        self._advanced_button.set_halign(self.Gtk.Align.START)
+        self._advanced_button.connect("clicked", lambda *_args: self._set_advanced(not self._advanced_open))
+        body.attach(self._advanced_button, 0, row, 3, 1)
+        row += 1
+
+        geometry_entry = self._entry("geometry", self.owner.args.geometry)
+        row = self._row(body, row, self.text["geometry"], geometry_entry, self._advanced_visibility)
+        language_combo = self._combo("language", (("ru", self.text["language_ru"]), ("en", self.text["language_en"])))
+        row = self._row(body, row, self.text["language"], language_combo, self._advanced_visibility)
+        log_combo = self._combo(
+            "log_level",
+            (
+                ("DEBUG", self.text["log_debug"]),
+                ("INFO", self.text["log_info"]),
+                ("WARNING", self.text["log_warning"]),
+                ("ERROR", self.text["log_error"]),
+            ),
+        )
+        row = self._row(body, row, self.text["log_level"], log_combo, self._advanced_visibility)
+        retention_combo = self._combo(
+            "history_retention_days",
+            (
+                ("30", self.text["retention_30"]),
+                ("90", self.text["retention_90"]),
+                ("180", self.text["retention_180"]),
+                ("365", self.text["retention_365"]),
+                ("0", self.text["retention_forever"]),
+            ),
+        )
+        row = self._row(body, row, self.text["history_retention"], retention_combo, self._advanced_visibility)
+
+        checks = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=self.G.CONTROL_GAP)
+        fullscreen_check = self.Gtk.CheckButton(label=self.text["fullscreen"])
+        fullscreen_check.set_active(bool(self.owner.args.fullscreen))
+        fullscreen_check.get_style_context().add_class("kobra-check")
+        camera_check = self.Gtk.CheckButton(label=self.text["camera"])
+        camera_check.set_active(bool(self.owner.args.camera))
+        camera_check.get_style_context().add_class("kobra-check")
+        checks.pack_start(fullscreen_check, False, False, 0)
+        checks.pack_start(camera_check, False, False, 0)
+        self._check_fullscreen = fullscreen_check
+        self._check_camera = camera_check
+        self._advanced_visibility.append(checks)
+        body.attach(checks, 0, row, 3, 1)
+
+        actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
+        actions.set_margin_start(self.G.SETTINGS_MARGIN)
+        actions.set_margin_end(self.G.SETTINGS_MARGIN)
+        actions.set_margin_top(self.G.ACTION_TOP)
+        actions.set_margin_bottom(self.G.ACTION_BOTTOM)
+        cancel = self.Gtk.Button(label=self.text["cancel"])
+        cancel.get_style_context().add_class("kobra-secondary")
+        cancel.connect("clicked", lambda *_args: self.close())
+        save = self.Gtk.Button(label=self.text["save"])
+        save.get_style_context().add_class("kobra-primary")
+        save.connect("clicked", lambda *_args: self._save())
+        actions.pack_end(save, False, False, 0)
+        actions.pack_end(cancel, False, False, 0)
+        surface.pack_end(actions, False, False, 0)
+
+    def _select_mode(self, mode: str) -> None:
+        if self._updating_mode:
+            return
+        self._updating_mode = True
+        try:
+            self._vars["mode"] = mode
+            for value, button in self._mode_buttons.items():
+                button.set_active(value == mode)
+            self._update_mode_inner()
+            if self._advanced_open:
+                self.GLib.timeout_add(50, self._scroll_advanced_into_view)
+        finally:
+            self._updating_mode = False
+
+    def _update_mode(self) -> None:
+        if self._updating_mode:
+            return
+        self._updating_mode = True
+        try:
+            self._update_mode_inner()
+        finally:
+            self._updating_mode = False
+
+    def _update_mode_inner(self) -> None:
+        lan = self._vars["mode"] == "lan"
+        for value, button in self._mode_buttons.items():
+            button.set_active(value == self._vars["mode"])
+        for widget in self._lan_visibility:
+            widget.set_visible(lan)
+        for widget in self._cloud_visibility:
+            widget.set_visible(not lan)
+        self._check_camera.set_sensitive(lan)
+        if not lan:
+            self._check_camera.set_active(False)
+        if self._body_scroll is not None:
+            self._body_scroll.set_policy(
+                self.Gtk.PolicyType.NEVER,
+                self.Gtk.PolicyType.AUTOMATIC if not lan or self._advanced_open else self.Gtk.PolicyType.NEVER,
+            )
+            if lan:
+                self._body_scroll.get_vadjustment().set_value(0)
+        self._place()
+
+    def _set_advanced(self, open_state: bool) -> None:
+        self._advanced_open = open_state
+        for widget in self._advanced_visibility:
+            widget.set_visible(open_state)
+        if hasattr(self, "_advanced_button"):
+            self._advanced_button.set_label(f"{self.text['advanced']}  {'▾' if open_state else '▸'}")
+        if self._body_scroll is not None:
+            lan = self._vars["mode"] == "lan"
+            self._body_scroll.set_policy(
+                self.Gtk.PolicyType.NEVER,
+                self.Gtk.PolicyType.AUTOMATIC if open_state or not lan else self.Gtk.PolicyType.NEVER,
+            )
+        self._place()
+        if open_state:
+            self.GLib.timeout_add(50, self._scroll_advanced_into_view)
+
+    def _scroll_advanced_into_view(self) -> bool:
+        """Reveal the newly opened technical rows without covering actions."""
+        if self._body_scroll is None or not self._advanced_open:
+            return False
+        adjustment = self._body_scroll.get_vadjustment()
+        maximum = max(adjustment.get_lower(), adjustment.get_upper() - adjustment.get_page_size())
+        adjustment.set_value(maximum)
+        return False
+
+    def _place(self) -> None:
+        mode = self._vars.get("mode", "lan")
+        height = (
+            self.G.SETTINGS_HEIGHTS[2]
+            if mode == "cloud"
+            else self.G.SETTINGS_HEIGHTS[1]
+            if self._advanced_open
+            else self.G.SETTINGS_HEIGHTS[0]
+        )
+        self.window.set_default_size(self.WIDTH, height)
+        self.window.resize(self.WIDTH, height)
+        self.window.set_size_request(self.WIDTH, height)
+        if self.owner.window.get_window() is not None:
+            ox, oy = self.owner.window.get_position()
+            display = self.Gdk.Display.get_default()
+            monitor = display.get_monitor_at_window(self.owner.window.get_window()) if display is not None else None
+            monitor = monitor or (display.get_primary_monitor() if display is not None else None)
+            monitor_geometry = monitor.get_geometry() if monitor is not None else self.Gdk.Rectangle()
+            x = max(
+                monitor_geometry.x + 20,
+                min(ox + self.owner.WIDTH + 20, monitor_geometry.x + monitor_geometry.width - self.WIDTH - 20),
+            )
+            y = max(monitor_geometry.y + 20, min(oy, monitor_geometry.y + monitor_geometry.height - height - 20))
+            self.window.move(x, y)
+
+    def _open_token_help(self) -> None:
+        try:
+            webbrowser.open(TOKEN_HELP_URL, new=2)
+        except Exception as exc:
+            LOGGER.warning("Cannot open token help URL: %s", exc)
+
+    def _import_slicer_token(self) -> None:
+        token = find_slicer_token()
+        if not token:
+            self._notice(
+                self.text["notice_token_missing"],
+                self.text["notice_token_missing_text"],
+                "warning",
+            )
+            return
+        self._entries["cloud_token"].set_text(token)
+        self._vars["cloud_auth_mode"] = "slicer"
+        self._combos["cloud_auth_mode"].set_active_id("slicer")
+        self._select_mode("cloud")
+        self._notice(
+            self.text["notice_token_found"],
+            self.text["notice_token_found_text"],
+            "info",
+        )
+
+    def _notice(self, title: str, text: str, tone: str) -> None:
+        dialog = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
+        dialog.set_name("kobra-notice")
+        dialog.get_style_context().add_class("kobra-window")
+        dialog.set_decorated(False)
+        dialog.set_resizable(False)
+        dialog.set_modal(True)
+        dialog.set_transient_for(self.window)
+        dialog.set_keep_above(True)
+        dialog.set_default_size(*self.G.NOTICE_SIZE)
+        surface = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=self.G.CONTROL_GAP)
+        surface.get_style_context().add_class("kobra-panel")
+        surface.set_margin_top(self.G.OUTER)
+        surface.set_margin_bottom(self.G.OUTER)
+        surface.set_margin_start(self.G.OUTER)
+        surface.set_margin_end(self.G.OUTER)
+        dialog.add(surface)
+        heading = self.Gtk.Label(label=title, xalign=0)
+        heading.get_style_context().add_class("kobra-section")
+        heading.get_style_context().add_class(f"kobra-notice-{tone}")
+        surface.pack_start(heading, False, False, self.G.NOTICE_PADDING)
+        message = self.Gtk.Label(label=text, xalign=0)
+        message.set_line_wrap(True)
+        message.set_max_width_chars(58)
+        message.get_style_context().add_class("kobra-muted")
+        surface.pack_start(message, True, True, self.G.NOTICE_PADDING)
+        button = self.Gtk.Button(label=self.text["close"])
+        button.get_style_context().add_class("kobra-primary")
+        button.connect("clicked", lambda *_args: dialog.destroy())
+        surface.pack_end(button, False, False, self.G.NOTICE_PADDING)
+        dialog.connect(
+            "key-press-event", lambda _widget, event: dialog.destroy() if event.keyval == self.Gdk.KEY_Escape else False
+        )
+        dialog.show_all()
+        parent_x, parent_y = self.window.get_position()
+        dialog.move(parent_x + 90, parent_y + 100)
+        dialog.present()
+
+    def _save(self) -> None:
+        mode = self._vars["mode"]
+        ip = self._entries["ip"].get_text().strip()
+        token = self._entries["cloud_token"].get_text().strip()
+        try:
+            poll = int(self._entries["poll"].get_text().strip())
+            opacity = float(self._entries["opacity"].get_text().strip())
+        except ValueError:
+            self._notice(self.text["notice_check"], self.text["notice_numbers"], "warning")
+            return
+        if mode == "lan" and not ip:
+            self._notice(self.text["notice_printer"], self.text["notice_ip"], "warning")
+            return
+        if mode == "cloud" and not token:
+            self._notice(self.text["notice_token"], self.text["notice_token_required"], "warning")
+            return
+        if poll < 1 or not 0.25 <= opacity <= 1:
+            self._notice(
+                self.text["notice_check"],
+                self.text["notice_range"],
+                "warning",
+            )
+            return
+        printer_id_text = self._entries["cloud_printer_id"].get_text().strip()
+        try:
+            printer_id = int(printer_id_text) if printer_id_text else None
+        except ValueError:
+            self._notice(
+                self.text["notice_check"],
+                self.text["notice_id"],
+                "warning",
+            )
+            return
+        values = {
+            "mode": mode,
+            "ip": ip,
+            "cloud_token": token,
+            "cloud_auth_mode": self._combos["cloud_auth_mode"].get_active_id() or "web",
+            "cloud_region": self._combos["cloud_region"].get_active_id() or "international",
+            "cloud_printer_id": printer_id,
+            "cloud_printer_name": self._entries["cloud_printer_name"].get_text().strip() or None,
+            "geometry": self._entries["geometry"].get_text().strip() or "520x470+20+20",
+            "opacity": opacity,
+            "poll": poll,
+            "fullscreen": self._check_fullscreen.get_active(),
+            "camera": self._check_camera.get_active() if mode == "lan" else False,
+            "language": self._combos["language"].get_active_id() or "ru",
+            "log_level": self._combos["log_level"].get_active_id() or "INFO",
+            "history_retention_days": int(self._combos["history_retention_days"].get_active_id() or "180"),
+        }
+        try:
+            values = normalize_settings(values, strict=True)
+        except ValueError as exc:
+            self._notice(self.text["notice_check"], str(exc), "warning")
+            return
+        self.owner.apply_settings(values)
+        self.close()
+
+    def close(self) -> bool:
+        if self.owner.settings_window is self.window:
+            self.owner.settings_window = None
+            self.owner.window.set_keep_above(True)
+        self.window.destroy()
+        return True
+
+
+class GtkTelemetryDetails:
+    """Scrollable, read-only diagnostics view for the compact HUD."""
+
+    def __init__(self, owner: "GtkOSD") -> None:
+        self.owner = owner
+        self.Gtk = owner.Gtk
+        self.GLib = owner.GLib
+        self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
+        self.window.set_name("kobra-osd")
+        self.window.get_style_context().add_class("kobra-window")
+        self.window.set_title(owner.labels["details_title"])
+        self.window.set_default_size(560, 650)
+        self.window.set_resizable(True)
+        self.window.set_transient_for(owner.window)
+        self.window.set_keep_above(True)
+        self.window.connect("destroy", self._destroyed)
+        self.window.connect("key-press-event", self._key_press)
+        owner.details_window = self.window
+
+        root = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=0)
+        root.set_border_width(16)
+        header = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        title = self.Gtk.Label(label=owner.labels["details_title"], xalign=0)
+        title.get_style_context().add_class("kobra-title")
+        header.pack_start(title, True, True, 0)
+        close = self.Gtk.Button(label=owner.labels["details_close"])
+        close.get_style_context().add_class("kobra-link")
+        close.connect("clicked", lambda *_args: self.window.destroy())
+        header.pack_end(close, False, False, 0)
+        root.pack_start(header, False, False, 0)
+
+        separator = self.Gtk.Separator(orientation=self.Gtk.Orientation.HORIZONTAL)
+        root.pack_start(separator, False, False, 12)
+        scrolled = self.Gtk.ScrolledWindow()
+        scrolled.set_policy(self.Gtk.PolicyType.AUTOMATIC, self.Gtk.PolicyType.AUTOMATIC)
+        self.text = self.Gtk.Label(xalign=0, yalign=0)
+        self.text.set_selectable(True)
+        self.text.set_line_wrap(True)
+        self.text.set_line_wrap_mode(owner.Pango.WrapMode.WORD_CHAR)
+        self.text.set_max_width_chars(90)
+        self.text.get_style_context().add_class("kobra-detail-text")
+        scrolled.add(self.text)
+        root.pack_start(scrolled, True, True, 0)
+        self.window.add(root)
+        self.refresh()
+        self.window.show_all()
+        self._timer = self.GLib.timeout_add(500, self.refresh)
+
+    def _destroyed(self, *_args: Any) -> None:
+        self.owner.details_window = None
+        self._timer = None
+
+    def _key_press(self, _widget: Any, event: Any) -> bool:
+        if event.keyval == self.owner.Gdk.KEY_Escape:
+            self.window.destroy()
+            return True
+        return False
+
+    def refresh(self) -> bool:
+        if self.owner._closing or self.owner.details_window is None:
+            return False
+        self.text.set_text(
+            format_telemetry_details(
+                self.owner.snapshot,
+                self.owner.labels,
+                status_text=self.owner._display_status(self.owner.snapshot.status),
+                phase_text=self.owner._display_phase(self.owner.snapshot.phase),
+                duration_formatter=self.owner._display_duration,
+            )
+        )
+        return True
+
+
+class GtkPrintHistory:
+    """Scrollable local print log with a summary and explicit clear action."""
+
+    def __init__(self, owner: "GtkOSD"):
+        self.owner = owner
+        self.Gtk = owner.Gtk
+        self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
+        self.window.set_name("kobra-history")
+        self.window.get_style_context().add_class("kobra-window")
+        self.window.set_title(owner.labels["history_title"])
+        self.window.set_default_size(700, 560)
+        self.window.set_resizable(True)
+        self.window.set_transient_for(owner.window)
+        self.window.set_keep_above(True)
+        self.window.connect("destroy", self._destroyed)
+        self.window.connect("key-press-event", self._key_press)
+        owner.history_window = self
+
+        root = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=12)
+        root.set_border_width(16)
+        header = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        title = self.Gtk.Label(label=owner.labels["history_title"], xalign=0)
+        title.get_style_context().add_class("kobra-title")
+        header.pack_start(title, True, True, 0)
+        self.close_button = self.Gtk.Button(label=owner.labels["history_close"])
+        self.close_button.get_style_context().add_class("kobra-link")
+        self.close_button.connect("clicked", lambda *_args: self.window.destroy())
+        header.pack_end(self.close_button, False, False, 0)
+        root.pack_start(header, False, False, 0)
+
+        summary = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=8)
+        summary.get_style_context().add_class("kobra-panel")
+        summary.set_border_width(14)
+        heading = self.Gtk.Label(label=owner.labels["history_latest"], xalign=0)
+        heading.get_style_context().add_class("kobra-section")
+        summary.pack_start(heading, False, False, 0)
+        self.summary_text = self.Gtk.Label(xalign=0, yalign=0)
+        self.summary_text.set_line_wrap(True)
+        self.summary_text.set_line_wrap_mode(owner.Pango.WrapMode.WORD_CHAR)
+        self.summary_text.set_width_chars(58)
+        self.summary_text.set_max_width_chars(58)
+        self.summary_text.set_hexpand(True)
+        self.summary_text.get_style_context().add_class("kobra-detail-text")
+        summary.pack_start(self.summary_text, False, False, 0)
+        root.pack_start(summary, False, False, 0)
+
+        self.listbox = self.Gtk.ListBox()
+        self.listbox.set_name("kobra-history-list")
+        self.listbox.set_selection_mode(self.Gtk.SelectionMode.NONE)
+        self.listbox.set_activate_on_single_click(False)
+        scrolled = self.Gtk.ScrolledWindow()
+        scrolled.set_name("kobra-history-scrolled")
+        scrolled.set_policy(self.Gtk.PolicyType.NEVER, self.Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_shadow_type(self.Gtk.ShadowType.NONE)
+        scrolled.add(self.listbox)
+        root.pack_start(scrolled, True, True, 0)
+
+        actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.clear_button = self.Gtk.Button(label=owner.labels["history_clear"])
+        self.clear_button.get_style_context().add_class("kobra-secondary")
+        self.clear_button.connect("clicked", self._confirm_clear)
+        actions.pack_start(self.clear_button, False, False, 0)
+        root.pack_end(actions, False, False, 0)
+        self.window.add(root)
+        self.refresh()
+        self.window.show_all()
+        self._timer = None
+
+    def present(self) -> None:
+        self.window.present()
+
+    def destroy(self) -> None:
+        self.window.destroy()
+
+    def _destroyed(self, *_args: Any) -> None:
+        self.owner.history_window = None
+        self._timer = None
+
+    def _key_press(self, _widget: Any, event: Any) -> bool:
+        if event.keyval == self.owner.Gdk.KEY_Escape:
+            self.window.destroy()
+            return True
+        return False
+
+    def _format_record(self, record: PrintRecord) -> str:
+        labels = self.owner.labels
+        result = labels[f"history_{record.outcome}"]
+        try:
+            completed = datetime.fromisoformat(record.completed_at).astimezone().strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            completed = record.completed_at
+        usage = record.material_usage
+        progress = f"{record.progress:.0f}%" if record.progress is not None else "—"
+        return "\n".join(
+            (
+                f"{labels['history_job']}: {record.job}",
+                f"{labels['history_result']}: {result} · {completed} · {progress}",
+                f"{labels['history_duration']}: {self.owner._display_duration(record.print_time)}",
+                f"{labels['history_material']}: {record.material} · {labels['history_usage']}: {usage}",
+                f"{labels['history_printer']}: {record.printer}",
+            )
+        )
+
+    def _format_summary(self, record: PrintRecord) -> str:
+        labels = self.owner.labels
+        outcome = labels[f"history_{record.outcome}"]
+        try:
+            completed = datetime.fromisoformat(record.completed_at).astimezone().strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            completed = record.completed_at
+        return f"{record.job}\n{labels['history_result']}: {outcome} · {completed}"
+
+    def refresh(self) -> bool:
+        if self.owner._closing or self.owner.history_window is not self:
+            return False
+        records = self.owner.history_store.records
+        self.clear_button.set_sensitive(bool(records))
+        self.summary_text.set_text(self._format_summary(records[0]) if records else self.owner.labels["history_empty"])
+        for child in self.listbox.get_children():
+            self.listbox.remove(child)
+        for record in records:
+            row = self.Gtk.ListBoxRow()
+            card = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=4)
+            card.get_style_context().add_class("kobra-panel")
+            card.set_border_width(12)
+            label = self.Gtk.Label(label=self._format_record(record), xalign=0, yalign=0)
+            label.set_line_wrap(True)
+            label.set_line_wrap_mode(self.owner.Pango.WrapMode.WORD_CHAR)
+            label.set_width_chars(58)
+            label.set_max_width_chars(58)
+            label.set_hexpand(True)
+            label.get_style_context().add_class("kobra-detail-text")
+            card.pack_start(label, False, False, 0)
+            row.add(card)
+            self.listbox.add(row)
+        self.listbox.show_all()
+        return True
+
+    def _confirm_clear(self, *_args: Any) -> None:
+        dialog = self.Gtk.MessageDialog(
+            transient_for=self.window,
+            modal=True,
+            message_type=self.Gtk.MessageType.QUESTION,
+            buttons=self.Gtk.ButtonsType.NONE,
+            text=self.owner.labels["history_clear_title"],
+        )
+        dialog.format_secondary_text(self.owner.labels["history_clear_confirm"])
+        dialog.add_button(self.owner.labels["history_close"], self.Gtk.ResponseType.CANCEL)
+        dialog.add_button(self.owner.labels["history_clear_yes"], self.Gtk.ResponseType.ACCEPT)
+        response = dialog.run()
+        dialog.destroy()
+        if response == self.Gtk.ResponseType.ACCEPT:
             try:
-                timeout = aiohttp.ClientTimeout(total=10)
-                async with aiohttp.ClientSession(timeout=timeout) as session:
-                    info = await handshake(session, self.ip)
-                client = AnycubicLanClient(info)
-
-                def state_listener(state: Any) -> None:
-                    job = pick(state, "job", "print")
-                    progress = progress_value(pick(job, "progress", "percent", default=pick(state, "progress")))
-                    current_layer = pick(job, "current_layer", "layer", default=pick(state, "current_layer"))
-                    total_layer = pick(job, "total_layers", "layers", default=pick(state, "total_layers"))
-                    raw_status = str(pick(job, "state", default=pick(state, "printer_state", "status", "state", default="Готов")))
-                    status = {
-                        "printing": "Печать",
-                        "busy": "Занят",
-                        "paused": "Пауза",
-                        "finish": "Завершено",
-                        "finished": "Завершено",
-                        "idle": "Готов",
-                    }.get(raw_status.lower(), raw_status)
-                    fan = fan_text(pick(state, "fans.fan_speed_pct", "fan_speed_pct"))
-                    speed_mode = pick(state, "speed_mode")
-                    speed = pick(speed_mode, "name", default=None)
-                    speed = speed.upper() if isinstance(speed, str) else None
-                    self.publish(Snapshot(
-                        connected=True,
-                        status=status,
-                        job=str(pick(job, "name", "file_name", "filename", default="—")),
-                        progress=progress,
-                        remaining=duration(pick(job, "remaining", "remain_time", "time_remaining")),
-                        layers=f"{current_layer}/{total_layer}" if current_layer is not None and total_layer is not None else "—",
-                        nozzle=temp(pick(state, "temperatures.nozzle", "nozzle_temperature", "nozzle")),
-                        nozzle_target=temp(pick(state, "temperatures.nozzle_target", "nozzle_target_temperature")),
-                        bed=temp(pick(state, "temperatures.bed", "bed_temperature", "bed")),
-                        bed_target=temp(pick(state, "temperatures.bed_target", "bed_target_temperature")),
-                        print_time=duration(pick(job, "print_time", "elapsed_time", "time_elapsed")),
-                        supplies_usage=str(pick(job, "supplies_usage", "material_used", default="—")),
-                        fan=fan,
-                        speed=speed or "—",
-                        filament_color=filament_color(
-                            pick(state, "ace_boxes", default=()) or (),
-                            pick(state, "channel_no"),
-                            pick(state, "channel_loaded_slots"),
-                        ),
-                        ace_boxes=ace_data(pick(state, "ace_boxes", default=()) or ()),
-                    ))
-
-                client.add_state_listener(state_listener)
-                client.add_connection_listener(lambda up: self.publish(Snapshot(connected=up, status="Онлайн" if up else "Связь потеряна")))
-                await client.connect()
-                while not self.stop_event.is_set():
-                    await client.query_all()
-                    await self._wait(self.poll)
-            except Exception as exc:  # connection failures must not kill the OSD
-                if self.stop_event.is_set():
-                    break
-                message = str(exc) or exc.__class__.__name__
-                LOGGER.warning("Printer connection failed: %s", message)
-                self.publish(Snapshot(status="Нет связи", error=message[:90]))
-                await self._wait(5)
-            finally:
-                if client is not None:
-                    try:
-                        await client.disconnect()
-                    except Exception:
-                        pass
+                self.owner.history_store.clear()
+            except OSError as exc:
+                LOGGER.warning("Cannot clear print history: %s", exc)
+            self.refresh()
 
 
-class CameraStream:
-    """Decode the printer's local FLV camera stream into Tk-friendly PPM frames."""
+class GtkOSD:
+    """Cinnamon-native GTK3 frontend for the shared printer telemetry backend."""
 
-    def __init__(self, url: str, publish: Callable[[bytes], None], stop_event: threading.Event):
-        self.url = url
-        self.publish = publish
-        self.stop_event = stop_event
-        self.process: subprocess.Popen[bytes] | None = None
-
-    def run(self) -> None:
-        command = [
-            "ffmpeg", "-hide_banner", "-loglevel", "error", "-nostdin",
-            "-i", self.url,
-            "-vf", "fps=5,scale=460:259:force_original_aspect_ratio=decrease,pad=460:259:(ow-iw)/2:(oh-ih)/2:color=black",
-            "-f", "image2pipe", "-vcodec", "ppm", "-",
-        ]
-        while not self.stop_event.is_set():
-            try:
-                self.process = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-                assert self.process.stdout is not None
-                while not self.stop_event.is_set():
-                    if self.process.stdout.readline().strip() != b"P6":
-                        if self.process.poll() is not None:
-                            break
-                        continue
-                    dimensions = self.process.stdout.readline().split()
-                    maximum = self.process.stdout.readline().strip()
-                    if len(dimensions) != 2 or maximum != b"255":
-                        continue
-                    width, height = (int(value) for value in dimensions)
-                    payload = self.process.stdout.read(width * height * 3)
-                    if len(payload) != width * height * 3:
-                        break
-                    self.publish(b"P6\n" + b"%d %d\n255\n" % (width, height) + payload)
-            except (OSError, ValueError) as exc:
-                LOGGER.warning("Camera stream failed: %s", exc)
-            finally:
-                self._terminate_process()
-            self.stop_event.wait(2)
-
-    def _terminate_process(self) -> None:
-        process = self.process
-        self.process = None
-        if process is not None and process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=1)
-            except subprocess.TimeoutExpired:
-                process.kill()
-
-    def stop(self) -> None:
-        self.stop_event.set()
-        self._terminate_process()
-
-
-class OSD:
     WIDTH = 520
     COMPACT_HEIGHT = 470
     CAMERA_HEIGHT = 780
-    BG = "#080a0d"
-    PANEL = "#14171c"
-    CARD = "#1b1f25"
-    TRACK = "#2a2e34"
-    BORDER = "#343941"
-    TEXT = "#e8e8e6"
-    MUTED = "#96999d"
-    ACCENT = "#aeb8c2"
-    GREEN = "#9fd6aa"
-    AMBER = "#d8b27c"
-    RED = "#dc939d"
-    PANEL_RADIUS = 10
-    CARD_RADIUS = 7
-    PILL_RADIUS = 7
+    BG = OSD.BG
+    PANEL = OSD.PANEL
+    CARD = OSD.CARD
+    TRACK = OSD.TRACK
+    BORDER = OSD.BORDER
+    TEXT = OSD.TEXT
+    MUTED = OSD.MUTED
+    ACCENT = OSD.ACCENT
+    GREEN = OSD.GREEN
+    AMBER = OSD.AMBER
+    RED = OSD.RED
+    PANEL_RADIUS = OSD.PANEL_RADIUS
+    CARD_RADIUS = OSD.CARD_RADIUS
+    PILL_RADIUS = OSD.PILL_RADIUS
+    G = OSD.GRID
 
     def __init__(self, args: argparse.Namespace):
+        self.Gtk, self.Gdk, self.GdkPixbuf, self.GLib, self.Pango, self.PangoCairo = load_gtk_modules()
         self.args = args
         self.language = args.language
         self.labels = UI_TEXT[self.language]
-        self.root = tk.Tk()
-        self.root.title("Kobra S1 OSD")
-        self.root.configure(bg=self.BG)
-        self.root.overrideredirect(True)
-        self.root.attributes("-topmost", True)
-        self.root.attributes("-alpha", args.opacity)
-        self.root.resizable(False, False)
-        self.root.minsize(self.WIDTH, self.CAMERA_HEIGHT if args.camera else self.COMPACT_HEIGHT)
+        self._install_css()
+        self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
+        self.window.set_name("kobra-osd")
+        self.window.get_style_context().add_class("kobra-window")
+        self.window.set_title("Kobra S1 OSD")
+        self.window.set_decorated(False)
+        self.window.set_resizable(False)
+        self.window.set_keep_above(True)
+        self.window.set_property("opacity", args.opacity)
+        self.window.set_type_hint(self.Gdk.WindowTypeHint.UTILITY)
+        screen = self.Gdk.Screen.get_default()
+        if screen is not None:
+            visual = screen.get_rgba_visual()
+            if visual is not None:
+                self.window.set_visual(visual)
         self._stop_event = threading.Event()
-        self._monitor: Monitor | None = None
+        self._monitor: Monitor | CloudMonitor | None = None
         self._monitor_thread: threading.Thread | None = None
         self._camera_thread: threading.Thread | None = None
         self.camera: CameraStream | None = None
-        if args.fullscreen:
-            self.root.attributes("-fullscreen", True)
-        else:
-            if args.camera:
-                position = args.geometry[args.geometry.find("+"):] if "+" in args.geometry else "+20+20"
-                self.root.geometry(f"{self.WIDTH}x{self.CAMERA_HEIGHT}{position}")
-            else:
-                self.root.geometry(args.geometry)
-        self.root.bind("<Escape>", lambda _event: self.close())
-        self.root.protocol("WM_DELETE_WINDOW", self.close)
-        self.root.bind("<ButtonPress-1>", self._drag_start)
-        self.root.bind("<B1-Motion>", self._drag_move)
-        self.root.after(1500, self._keep_on_top)
-        self._updates: queue.Queue[Snapshot] = queue.Queue()
+        self._workers: WorkerController | None = None
+        self.settings_window: Any = None
+        self.details_window: Any = None
+        self.history_window: Any = None
+        self._closing = False
+        self._updates: queue.Queue[Snapshot] = queue.Queue(maxsize=1)
+        self._history_updates: queue.SimpleQueue[PrintRecord] = queue.SimpleQueue()
+        self._history_lock = threading.Lock()
         self._camera_frames: queue.Queue[bytes] = queue.Queue(maxsize=2)
-        self._camera_photo: tk.PhotoImage | None = None
-        self.root.after(100, self._drain_updates)
-
-        self.canvas = tk.Canvas(self.root, width=self.WIDTH, height=self.CAMERA_HEIGHT if args.camera else self.COMPACT_HEIGHT, bg=self.BG, highlightthickness=0)
-        self.canvas.pack(fill="both", expand=True)
-        self._draw_ui()
-        self._monitor = Monitor(args.ip, args.poll, self.update, self._stop_event)
-        self._monitor_thread = threading.Thread(target=lambda: asyncio.run(self._monitor.run()), daemon=True)
-        self._monitor_thread.start()
-        if args.camera:
-            self.camera = CameraStream(f"http://{args.ip}:18088/flv", self.update_camera, self._stop_event)
-            self._camera_thread = threading.Thread(target=self.camera.run, daemon=True)
-            self._camera_thread.start()
-            self.root.bind("<Key-v>", self._toggle_camera)
-            self.root.bind("<Key-V>", self._toggle_camera)
-
-    def _draw_ui(self) -> None:
-        # A deliberately plain HUD surface: no decorative blob shape and no
-        # tightly packed cards. The rectangular layout stays legible at any
-        # desktop scaling factor.
-        self._rounded_box(10, 10, 510, 460, fill=self.PANEL, outline=self.BORDER, radius=self.PANEL_RADIUS)
-        self._draw_brand_icon(31, 31)
-        self.canvas.create_text(52, 31, text="KOBRA S1", anchor="w", fill=self.MUTED, font=("DejaVu Sans", 9, "bold"))
-        self.canvas.create_text(487, 31, text="×", tags=("close",), anchor="center", fill=self.MUTED, font=("DejaVu Sans", 14))
-        self.canvas.tag_bind("close", "<Button-1>", lambda _event: self.close())
-        self.status_pill_bg = self._rounded_box(375, 19, 472, 43, fill=self.CARD, outline=self.BORDER, radius=self.PILL_RADIUS)
-        self.status_item = self.canvas.create_text(423, 31, text=self.labels["connecting"], anchor="center", fill=self.TEXT, font=("DejaVu Sans", 8, "bold"))
-
-        self.job_item = self.canvas.create_text(30, 61, text="—", anchor="nw", fill=self.TEXT, font=("DejaVu Sans", 10, "bold"))
-        self.job_meta_item = self.canvas.create_text(30, 89, text="", anchor="nw", fill=self.MUTED, font=("DejaVu Sans", 8))
-        self.progress_item = self.canvas.create_text(30, 130, text="—", anchor="w", fill=self.ACCENT, font=("DejaVu Sans", 25, "bold"))
-        self.canvas.create_rectangle(135, 125, 490, 135, fill=self.TRACK, outline="")
-        self.bar_fill = self.canvas.create_rectangle(135, 125, 135, 135, fill=self.ACCENT, outline="")
-
-        self.metric_items: list[int] = []
-        metric_cards = (
-            (30, 158, 254, 208, self.labels["remaining"]),
-            (266, 158, 490, 208, self.labels["layers"]),
-            (30, 222, 254, 272, self.labels["nozzle_label"]),
-            (266, 222, 490, 272, self.labels["bed_label"]),
+        self._camera_pixbuf: Any = None
+        self._camera_visible = True
+        self._last_snapshot_at: float | None = None
+        self.snapshot = Snapshot()
+        self.history_store = PrintHistoryStore(retention_days=getattr(args, "history_retention_days", 180))
+        self.history_tracker = PrintHistoryTracker()
+        self.area = self.Gtk.DrawingArea()
+        self.area.set_size_request(self.WIDTH, self.CAMERA_HEIGHT if args.camera else self.COMPACT_HEIGHT)
+        self.area.set_can_focus(True)
+        self.area.set_tooltip_text(f"{self.labels['details_hint']} · {self.labels['history_hint']}")
+        self.area.add_events(
+            self.Gdk.EventMask.BUTTON_PRESS_MASK
+            | self.Gdk.EventMask.POINTER_MOTION_MASK
+            | self.Gdk.EventMask.KEY_PRESS_MASK
         )
-        for left, top, right, bottom, label in metric_cards:
-            self._rounded_box(left, top, right, bottom, fill=self.CARD, outline=self.BORDER, radius=self.CARD_RADIUS)
-            self.canvas.create_text(left + 12, top + 13, text=label, anchor="w", fill=self.MUTED, font=("DejaVu Sans", 8, "bold"))
-            item = self.canvas.create_text(left + 12, top + 34, text="—", anchor="w", fill=self.TEXT, font=("DejaVu Sans", 12, "bold"))
-            self.metric_items.append(item)
-        bottom_cards = (
-            (30, 290, 174, 338, self.labels["fan"]),
-            (186, 290, 334, 338, self.labels["speed"]),
-            (346, 290, 490, 338, self.labels["color"]),
-        )
-        for left, top, right, bottom, label in bottom_cards:
-            if label == self.labels["color"]:
-                self.color_card = self._rounded_box(left, top, right, bottom, fill=self.CARD, outline=self.BORDER, radius=self.CARD_RADIUS)
-                self.color_label_item = self.canvas.create_text(left + 12, top + 12, text=label, anchor="w", fill=self.MUTED, font=("DejaVu Sans", 8, "bold"))
-            else:
-                self._rounded_box(left, top, right, bottom, fill=self.CARD, outline=self.BORDER, radius=self.CARD_RADIUS)
-                self.canvas.create_text(left + 12, top + 12, text=label, anchor="w", fill=self.MUTED, font=("DejaVu Sans", 8, "bold"))
-        self.fan_item = self.canvas.create_text(42, 322, text="—", anchor="w", fill=self.TEXT, font=("DejaVu Sans", 10, "bold"))
-        self.speed_item = self.canvas.create_text(198, 322, text="—", anchor="w", fill=self.TEXT, font=("DejaVu Sans", 10, "bold"))
+        self.area.connect("draw", self._draw)
+        self.area.connect("button-press-event", self._button_press)
+        self.area.connect("motion-notify-event", self._motion)
+        self.area.connect("key-press-event", self._key_press)
+        self.window.add(self.area)
+        self.window.connect("delete-event", lambda *_args: self.close())
+        self.window.connect("key-press-event", self._key_press)
+        self._apply_window_geometry()
+        self.window.show_all()
+        self.area.grab_focus()
+        self._install_timers()
+        self._start_workers()
 
-        self._rounded_box(30, 350, 490, 438, fill=self.CARD, outline=self.BORDER, radius=self.CARD_RADIUS)
-        self.canvas.create_text(42, 366, text=self.labels["ace"], anchor="w", fill=self.MUTED, font=("DejaVu Sans", 8, "bold"))
-        self.ace_items: list[tuple[int, list[int], int]] = []
-        for row in range(2):
-            y = 395 + row * 30
-            material_item = self.canvas.create_text(42, y, text="", anchor="w", fill=self.TEXT, font=("DejaVu Sans", 9, "bold"), state="hidden")
-            dots = []
-            for slot in range(4):
-                x = 145 + slot * 24
-                dots.append(self.canvas.create_oval(x - 6, y - 6, x + 6, y + 6, fill=self.PANEL, outline=self.BORDER, width=1, state="hidden"))
-            self.ace_items.append((material_item, dots, y))
+    def _install_css(self) -> None:
+        provider = self.Gtk.CssProvider()
+        provider.load_from_data(GTK_CSS.encode("utf-8"))
+        screen = self.Gdk.Screen.get_default()
+        if screen is not None:
+            self.Gtk.StyleContext.add_provider_for_screen(
+                screen, provider, self.Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
+            )
 
-        self.error_item = self.canvas.create_text(30, 447, text="", anchor="nw", fill=self.RED, width=460, font=("DejaVu Sans", 8))
-        self.camera_item = None
-        self.camera_frame = None
-        self.camera_hint = None
-        if self.args.camera:
-            self.canvas.create_line(30, 464, 490, 464, fill=self.BORDER)
-            self.camera_hint = self.canvas.create_text(30, 482, text=self.labels["camera_connecting"], anchor="w", fill=self.MUTED, font=("DejaVu Sans", 8, "bold"))
-            self.camera_frame = self._rounded_box(30, 500, 490, 759, fill="#000000", outline=self.BORDER, radius=self.CARD_RADIUS)
-            self.camera_item = self.canvas.create_image(260, 629.5, anchor="center", state="normal")
+    def _install_timers(self) -> None:
+        # Camera frames are produced at 10 FPS; poll the bounded queue twice
+        # as often so a newly decoded frame is shown with minimal latency.
+        self.GLib.timeout_add(50 if self.args.camera else 100, self._drain_updates)
+        self.GLib.timeout_add(1000, self._tick_draw)
+        self.GLib.timeout_add(1500, self._keep_on_top)
 
-    def _rounded_box(self, left: int, top: int, right: int, bottom: int, *, fill: str, outline: str, radius: int, width: int = 1) -> list[int]:
-        """Draw a consistently rounded Canvas box without a Tk extension."""
-        radius = max(1, min(radius, (right - left) // 2, (bottom - top) // 2))
-        items = [
-            self.canvas.create_rectangle(left + radius, top, right - radius, bottom, fill=fill, outline=""),
-            self.canvas.create_rectangle(left, top + radius, right, bottom - radius, fill=fill, outline=""),
-            self.canvas.create_oval(left, top, left + 2 * radius, top + 2 * radius, fill=fill, outline=""),
-            self.canvas.create_oval(right - 2 * radius, top, right, top + 2 * radius, fill=fill, outline=""),
-            self.canvas.create_oval(left, bottom - 2 * radius, left + 2 * radius, bottom, fill=fill, outline=""),
-            self.canvas.create_oval(right - 2 * radius, bottom - 2 * radius, right, bottom, fill=fill, outline=""),
-        ]
-        if outline:
-            items.extend([
-                self.canvas.create_line(left + radius, top, right - radius, top, fill=outline, width=width),
-                self.canvas.create_line(right, top + radius, right, bottom - radius, fill=outline, width=width),
-                self.canvas.create_line(right - radius, bottom, left + radius, bottom, fill=outline, width=width),
-                self.canvas.create_line(left, bottom - radius, left, top + radius, fill=outline, width=width),
-                self.canvas.create_arc(left, top, left + 2 * radius, top + 2 * radius, start=90, extent=90, style="arc", outline=outline, width=width),
-                self.canvas.create_arc(right - 2 * radius, top, right, top + 2 * radius, start=0, extent=90, style="arc", outline=outline, width=width),
-                self.canvas.create_arc(right - 2 * radius, bottom - 2 * radius, right, bottom, start=270, extent=90, style="arc", outline=outline, width=width),
-                self.canvas.create_arc(left, bottom - 2 * radius, left + 2 * radius, bottom, start=180, extent=90, style="arc", outline=outline, width=width),
-            ])
-        return items
+    def _tick_draw(self) -> bool:
+        if self._closing:
+            return False
+        self.area.queue_draw()
+        return True
 
-    def _update_rounded_box(self, items: list[int], *, fill: str, outline: str) -> None:
-        for item in items[:6]:
-            self.canvas.itemconfigure(item, fill=fill)
-        for item in items[6:10]:
-            self.canvas.itemconfigure(item, fill=outline)
-        for item in items[10:]:
-            self.canvas.itemconfigure(item, outline=outline)
-
-    @staticmethod
-    def _filament_surface(color: tuple[int, int, int] | None) -> str:
-        if color is None:
-            return OSD.CARD
-        # Keep the actual hue visible while retaining enough dark contrast for
-        # the compact HUD label and the border.
-        mixed = tuple(round(channel * 0.62 + base * 0.38) for channel, base in zip(color, (27, 31, 37)))
-        return "#%02x%02x%02x" % mixed
-
-    @staticmethod
-    def _surface_text(surface: str) -> str:
-        red = int(surface[1:3], 16)
-        green = int(surface[3:5], 16)
-        blue = int(surface[5:7], 16)
-        luminance = (0.299 * red) + (0.587 * green) + (0.114 * blue)
-        return OSD.PANEL if luminance > 125 else OSD.TEXT
-
-    def _draw_brand_icon(self, center_x: int, center_y: int) -> None:
-        """Draw the small printer mark used in the OSD header."""
-        self.canvas.create_oval(center_x - 10, center_y - 10, center_x + 10, center_y + 10, fill=self.CARD, outline=self.BORDER)
-        self.canvas.create_rectangle(center_x - 6, center_y - 3, center_x + 6, center_y + 6, fill=self.ACCENT, outline="")
-        self.canvas.create_rectangle(center_x - 4, center_y - 7, center_x + 4, center_y - 2, fill=self.PANEL, outline=self.ACCENT, width=1)
-        self.canvas.create_line(center_x - 3, center_y + 2, center_x + 3, center_y + 2, fill=self.PANEL, width=1)
-        self.canvas.create_oval(center_x + 3, center_y + 4, center_x + 5, center_y + 6, fill=self.GREEN, outline="")
-
-    def _draw_fan_icon(self, center_x: int, center_y: int) -> None:
-        radius = 11
-        self.canvas.create_oval(center_x - radius, center_y - radius, center_x + radius, center_y + radius, outline=self.MUTED, width=1)
-        for angle in (0, 120, 240):
-            points = []
-            for x, y in ((0, -2), (8, -5), (5, 2), (2, 5)):
-                radians = math.radians(angle)
-                points.extend((center_x + x * math.cos(radians) - y * math.sin(radians), center_y + x * math.sin(radians) + y * math.cos(radians)))
-            self.canvas.create_polygon(points, fill=self.ACCENT, outline="")
-        self.canvas.create_oval(center_x - 2, center_y - 2, center_x + 2, center_y + 2, fill=self.PANEL, outline=self.ACCENT, width=1)
-
-    def _draw_speed_icon(self, center_x: int, center_y: int) -> None:
-        self.canvas.create_arc(center_x - 12, center_y - 12, center_x + 12, center_y + 12, start=200, extent=140, style="arc", outline=self.MUTED, width=2)
-        radians = math.radians(320)
-        self.canvas.create_line(center_x, center_y, center_x + 9 * math.cos(radians), center_y + 9 * math.sin(radians), fill=self.ACCENT, width=2)
-        self.canvas.create_oval(center_x - 2, center_y - 2, center_x + 2, center_y + 2, fill=self.ACCENT, outline="")
-
-    def _draw_metric_icon(self, kind: str, center_x: int, center_y: int) -> None:
-        if kind == "eta":
-            self.canvas.create_oval(center_x - 10, center_y - 10, center_x + 10, center_y + 10, outline=self.MUTED, width=1)
-            self.canvas.create_line(center_x, center_y, center_x, center_y - 6, fill=self.ACCENT, width=2)
-            self.canvas.create_line(center_x, center_y, center_x + 5, center_y + 3, fill=self.ACCENT, width=2)
-        elif kind == "layer":
-            for offset in (-5, 0, 5):
-                self.canvas.create_line(center_x - 10, center_y + offset, center_x + 10, center_y + offset, fill=self.ACCENT, width=2)
-        elif kind == "nozzle":
-            self.canvas.create_polygon(center_x - 7, center_y - 9, center_x + 7, center_y - 9, center_x + 4, center_y + 2, center_x + 1, center_y + 8, center_x - 1, center_y + 8, center_x - 4, center_y + 2, fill=self.ACCENT, outline=self.MUTED)
-            self.canvas.create_line(center_x - 3, center_y - 5, center_x + 3, center_y - 5, fill=self.PANEL, width=1)
-        elif kind == "bed":
-            self.canvas.create_rectangle(center_x - 11, center_y + 3, center_x + 11, center_y + 7, fill=self.ACCENT, outline=self.MUTED)
-            for x in (-6, 0, 6):
-                self.canvas.create_arc(x + center_x - 3, center_y - 8, x + center_x + 3, center_y, start=180, extent=180, style="arc", outline=self.ACCENT, width=1)
-
-    def _set_metric(self, index: int, value: str) -> None:
-        self.canvas.itemconfigure(self.metric_items[index], text=value)
-
-    def _drag_start(self, event: tk.Event) -> None:
-        self._drag_x = event.x_root - self.root.winfo_x()
-        self._drag_y = event.y_root - self.root.winfo_y()
-
-    def _drag_move(self, event: tk.Event) -> None:
-        self.root.geometry(f"+{event.x_root - self._drag_x}+{event.y_root - self._drag_y}")
-
-    def _keep_on_top(self) -> None:
-        """Reassert the WM hint so fullscreen games/video players do not lower the OSD."""
-        try:
-            self.root.attributes("-topmost", True)
-            self.root.lift()
-            self.root.after(1500, self._keep_on_top)
-        except tk.TclError:
-            pass
-
-    def close(self) -> None:
-        if self._stop_event.is_set():
+    def _apply_window_geometry(self) -> None:
+        if self.args.fullscreen:
+            self.window.fullscreen()
             return
-        self._stop_event.set()
-        if self.camera is not None:
-            self.camera.stop()
-        for thread in (self._monitor_thread, self._camera_thread):
-            if thread is not None and thread is not threading.current_thread():
-                thread.join(timeout=1)
+        geometry = self.args.geometry
         try:
-            self.root.destroy()
-        except tk.TclError:
-            pass
+            match = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geometry)
+            if match:
+                width, height, x, y = match.groups()
+                if self.args.camera:
+                    height = str(self.CAMERA_HEIGHT)
+                self.window.set_default_size(int(width), int(height))
+                self.window.resize(int(width), int(height))
+                self.window.move(int(x), int(y))
+                return
+        except (TypeError, ValueError):
+            LOGGER.warning("Invalid window geometry: %s", geometry)
+        self.window.set_default_size(self.WIDTH, self.CAMERA_HEIGHT if self.args.camera else self.COMPACT_HEIGHT)
+        self.window.move(20, 20)
+
+    def _start_workers(self) -> None:
+        def monitor_factory(stop_event: threading.Event, publish: Callable[[Snapshot], None]) -> Monitor | CloudMonitor:
+            if self.args.mode == "cloud":
+                return CloudMonitor(
+                    token=self.args.cloud_token,
+                    auth_mode=self.args.cloud_auth_mode,
+                    region=self.args.cloud_region,
+                    printer_id=self.args.cloud_printer_id,
+                    printer_name=self.args.cloud_printer_name,
+                    poll=self.args.poll,
+                    publish=publish,
+                    stop_event=stop_event,
+                )
+            return Monitor(self.args.ip, self.args.poll, publish, stop_event)
+
+        def camera_factory(stop_event: threading.Event, publish: Callable[[bytes], None]) -> CameraStream:
+            url = getattr(self.args, "camera_url", "") or f"http://{self.args.ip}:18088/flv"
+            return CameraStream(url, publish, stop_event)
+
+        self._workers = WorkerController(
+            self.args,
+            monitor_factory,
+            camera_factory,
+            self.update,
+            self.update_camera,
+            lambda error: Snapshot(status="Нет связи", error=error),
+        )
+        self._workers.start()
+        self.camera = self._workers.camera
+
+    def _stop_workers(self) -> None:
+        if self._workers is not None:
+            self._workers.stop()
+            self._workers = None
+        self.camera = None
 
     def update(self, snapshot: Snapshot) -> None:
-        # MQTT callbacks run outside Tk's main thread.  Queue the snapshot and
-        # let Tk consume it from its own event loop instead of calling Tk from
-        # the worker thread.
-        self._updates.put(snapshot)
+        with self._history_lock:
+            completed_print = self.history_tracker.observe(snapshot)
+        if completed_print is not None:
+            self._history_updates.put(completed_print)
+        put_latest(self._updates, snapshot)
 
-    def _drain_updates(self) -> None:
+    def update_camera(self, frame: bytes) -> None:
+        try:
+            self._camera_frames.put_nowait(frame)
+        except queue.Full:
+            if self._workers is not None:
+                self._workers.metrics.record_camera_drop()
+            try:
+                self._camera_frames.get_nowait()
+                self._camera_frames.put_nowait(frame)
+            except queue.Empty:
+                pass
+
+    def _drain_updates(self) -> bool:
+        changed = False
+        history_changed = False
+        while True:
+            try:
+                completed_print = self._history_updates.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                self.history_store.add(completed_print)
+                history_changed = True
+            except OSError as exc:
+                LOGGER.warning("Cannot save print history: %s", exc)
         latest = None
         try:
             while True:
@@ -637,44 +1214,195 @@ class OSD:
         except queue.Empty:
             pass
         if latest is not None:
-            self._apply(latest)
+            changed = True
+            self.snapshot = latest
+            if latest.connected and (
+                latest.job != "—" or latest.nozzle != "—" or latest.bed != "—" or latest.ace_boxes
+            ):
+                self._last_snapshot_at = time.monotonic()
+        if history_changed and self.history_window is not None:
+            self.history_window.refresh()
         latest_frame = None
         try:
             while True:
                 latest_frame = self._camera_frames.get_nowait()
         except queue.Empty:
             pass
-        if latest_frame is not None and self.camera_item is not None:
-            self._camera_photo = tk.PhotoImage(data=latest_frame, format="PPM")
-            self.canvas.itemconfigure(self.camera_item, image=self._camera_photo, state="normal")
-            if self.camera_hint is not None:
-                self.canvas.itemconfigure(self.camera_hint, text=self.labels["camera_hide"])
-        try:
-            self.root.after(100, self._drain_updates)
-        except tk.TclError:
-            pass
-
-    def update_camera(self, frame: bytes) -> None:
-        try:
-            self._camera_frames.put_nowait(frame)
-        except queue.Full:
+        if latest_frame is not None:
+            changed = True
             try:
-                self._camera_frames.get_nowait()
-                self._camera_frames.put_nowait(frame)
-            except queue.Empty:
-                pass
+                loader = self.GdkPixbuf.PixbufLoader.new_with_type("pnm")
+                loader.write(latest_frame)
+                loader.close()
+                pixbuf = loader.get_pixbuf()
+                self._camera_pixbuf = pixbuf.copy() if pixbuf is not None else None
+            except Exception as exc:
+                LOGGER.debug("Cannot decode camera frame: %s", exc)
+        if changed:
+            self.area.queue_draw()
+        return not self._closing
 
-    def _toggle_camera(self, _event: tk.Event) -> None:
-        if self.camera_item is not None:
-            state = self.canvas.itemcget(self.camera_item, "state")
-            new_state = "hidden" if state == "normal" else "normal"
-            self.canvas.itemconfigure(self.camera_item, state=new_state)
-            if self.camera_frame is not None:
-                for item in self.camera_frame:
-                    self.canvas.itemconfigure(item, state=new_state)
-            if self.camera_hint is not None:
-                hint = "camera_show" if new_state == "hidden" else "camera_hide"
-                self.canvas.itemconfigure(self.camera_hint, text=self.labels[hint])
+    def _keep_on_top(self) -> bool:
+        if self._closing:
+            return False
+        try:
+            if self.settings_window is not None:
+                self.window.set_keep_above(False)
+                self.settings_window.set_keep_above(True)
+                self.settings_window.present()
+            elif self.history_window is not None:
+                self.window.set_keep_above(False)
+                self.history_window.window.set_keep_above(True)
+                self.history_window.present()
+            else:
+                self.window.set_keep_above(True)
+                self.window.present()
+        except Exception:
+            pass
+        return True
+
+    @staticmethod
+    def _hex_rgba(color: str) -> tuple[float, float, float, float]:
+        color = color.lstrip("#")
+        return tuple(int(color[index : index + 2], 16) / 255 for index in (0, 2, 4)) + (1.0,)  # type: ignore[return-value]
+
+    @classmethod
+    def _set_source(cls, cr: Any, color: str) -> None:
+        cr.set_source_rgba(*cls._hex_rgba(color))
+
+    @staticmethod
+    def _rounded_path(cr: Any, x: float, y: float, width: float, height: float, radius: float) -> None:
+        radius = min(radius, width / 2, height / 2)
+        cr.new_sub_path()
+        cr.arc(x + width - radius, y + radius, radius, -math.pi / 2, 0)
+        cr.arc(x + width - radius, y + height - radius, radius, 0, math.pi / 2)
+        cr.arc(x + radius, y + height - radius, radius, math.pi / 2, math.pi)
+        cr.arc(x + radius, y + radius, radius, math.pi, 3 * math.pi / 2)
+        cr.close_path()
+
+    def _rounded_box(
+        self,
+        cr: Any,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        fill: str,
+        outline: str | None = None,
+        radius: float = 7,
+        outline_width: float = 1,
+    ) -> None:
+        self._rounded_path(cr, x, y, width, height, radius)
+        self._set_source(cr, fill)
+        cr.fill_preserve()
+        if outline:
+            self._set_source(cr, outline)
+            cr.set_line_width(outline_width)
+            cr.stroke()
+        else:
+            cr.new_path()
+
+    def _text(
+        self,
+        cr: Any,
+        text: str,
+        x: float,
+        y: float,
+        size: int,
+        color: str,
+        *,
+        bold: bool = False,
+        anchor: str = "nw",
+        width: int | None = None,
+    ) -> None:
+        layout = self.area.create_pango_layout(str(text))
+        description = layout.get_font_description()
+        if description is None:
+            description = self.Pango.FontDescription()
+        else:
+            description = description.copy()
+        description.set_size(size * self.Pango.SCALE)
+        description.set_weight(self.Pango.Weight.BOLD if bold else self.Pango.Weight.NORMAL)
+        layout.set_font_description(description)
+        if width is not None:
+            layout.set_width(width * self.Pango.SCALE)
+            layout.set_ellipsize(self.Pango.EllipsizeMode.END)
+        pixel_width, pixel_height = layout.get_pixel_size()
+        if anchor in ("center", "e", "ne"):
+            x -= pixel_width / (2 if anchor == "center" else 1)
+        if anchor in ("center", "e"):
+            y -= pixel_height / 2
+        elif anchor == "s":
+            y -= pixel_height
+        self._set_source(cr, color)
+        cr.move_to(x, y)
+        self.PangoCairo.show_layout(cr, layout)
+
+    def _draw_printer_icon(self, cr: Any, x: float, y: float) -> None:
+        self._rounded_box(cr, x - 10, y - 10, 20, 20, self.CARD, self.BORDER, 10)
+        self._set_source(cr, self.ACCENT)
+        cr.rectangle(x - 6, y - 3, 12, 9)
+        cr.fill()
+        self._set_source(cr, self.PANEL)
+        cr.rectangle(x - 4, y - 7, 8, 5)
+        cr.fill_preserve()
+        self._set_source(cr, self.ACCENT)
+        cr.set_line_width(1)
+        cr.stroke()
+        self._set_source(cr, self.PANEL)
+        cr.rectangle(x - 3, y + 1, 6, 1)
+        cr.fill()
+        self._set_source(cr, self.GREEN)
+        cr.arc(x + 4, y + 5, 1.5, 0, math.tau)
+        cr.fill()
+
+    def _draw_history_icon(self, cr: Any, x: float, y: float) -> None:
+        """Draw a clock face for the print-history action."""
+        self._set_source(cr, self.MUTED)
+        cr.set_line_width(1.4)
+        cr.new_path()
+        cr.arc(x, y, 6, 0, math.tau)
+        cr.stroke()
+        cr.new_path()
+        cr.move_to(x, y - 3)
+        cr.line_to(x, y)
+        cr.line_to(x + 2.5, y + 1.5)
+        cr.stroke()
+
+    def _draw_speed_icon(self, cr: Any, x: float, y: float) -> None:
+        """Draw a compact speedometer that remains legible at HUD scale."""
+        self._set_source(cr, self.MUTED)
+        cr.set_line_width(1.4)
+        cr.new_path()
+        cr.arc(x, y + 2, 7, math.pi, math.tau)
+        cr.move_to(x - 7, y + 2)
+        cr.line_to(x + 7, y + 2)
+        cr.stroke()
+        for angle in (math.pi + 0.45, 1.5 * math.pi, math.tau - 0.45):
+            inner_x = x + 5.4 * math.cos(angle)
+            inner_y = y + 2 + 5.4 * math.sin(angle)
+            outer_x = x + 7.0 * math.cos(angle)
+            outer_y = y + 2 + 7.0 * math.sin(angle)
+            cr.move_to(inner_x, inner_y)
+            cr.line_to(outer_x, outer_y)
+        cr.stroke()
+        self._set_source(cr, self.ACCENT)
+        cr.set_line_width(1.6)
+        cr.move_to(x, y + 2)
+        cr.line_to(x + 4.5, y - 2.5)
+        cr.stroke()
+        cr.arc(x, y + 2, 1.3, 0, math.tau)
+        cr.fill()
+
+    def _status_color(self, status: str) -> str:
+        lowered = status.lower()
+        if "печать" in lowered or "онлайн" in lowered or "готов" in lowered:
+            return self.GREEN
+        if "пауз" in lowered or "занят" in lowered:
+            return self.AMBER
+        if "связ" in lowered or "нет" in lowered or "офлайн" in lowered or "ошиб" in lowered or "отмен" in lowered:
+            return self.RED
+        return self.ACCENT
 
     def _display_status(self, status: str) -> str:
         labels = {
@@ -684,98 +1412,468 @@ class OSD:
             "Нет связи": "no_connection",
             "Печать": "printing",
             "Завершено": "finished",
+            "Отменено": "cancelled",
             "Пауза": "paused",
             "Занят": "busy",
+            "Ошибка": "error",
+            "Офлайн": "offline",
             "Готов": "ready",
         }
         return self.labels[labels[status]] if status in labels else self.labels["busy"]
+
+    def _display_phase(self, phase: str) -> str:
+        """Translate a normalized telemetry phase without leaking raw English."""
+        return self.labels.get(f"phase_{phase}", "") if phase else ""
+
+    def _display_ace_status(self, status: Any) -> str:
+        """Build a compact localized ACE state line for one box."""
+        state = getattr(status, "state", "ready")
+        label = self.labels.get(f"ace_{state}", self.labels.get(f"phase_{state}", ""))
+        if not label:
+            return ""
+        if state == "ready":
+            return label
+        parts = [label]
+        target = getattr(status, "target", "—")
+        remaining = getattr(status, "remaining", "—")
+        humidity = getattr(status, "humidity", "—")
+        if target != "—":
+            parts.append(target)
+        if remaining != "—":
+            parts.append(self._display_duration(remaining))
+        if state == "drying" and humidity != "—":
+            parts.append(humidity)
+        return " · ".join(parts)
 
     def _display_speed(self, speed: str) -> str:
         labels = {"SILENT": "silent", "STANDARD": "standard", "SPORT": "sport"}
         return self.labels[labels[speed]] if speed in labels else "—"
 
-    def _apply(self, snapshot: Snapshot) -> None:
-        progress_text = f"{snapshot.progress:.0f}%" if snapshot.progress is not None else "—"
-        self.canvas.itemconfigure(self.status_item, text=self._display_status(snapshot.status))
-        self.canvas.itemconfigure(self.job_item, text=self._fit_job(snapshot.job))
-        meta = ""
-        if snapshot.print_time != "—":
-            meta = f"{self.labels['print_time']}:  {snapshot.print_time}"
-        self.canvas.itemconfigure(self.job_meta_item, text=meta)
-        self.canvas.itemconfigure(self.progress_item, text=progress_text)
-        self._set_metric(0, snapshot.remaining)
-        self._set_metric(1, snapshot.layers)
-        self._set_metric(2, temp_pair(snapshot.nozzle, snapshot.nozzle_target))
-        self._set_metric(3, temp_pair(snapshot.bed, snapshot.bed_target))
-        self.canvas.itemconfigure(self.fan_item, text=snapshot.fan)
-        self.canvas.itemconfigure(self.speed_item, text=self._display_speed(snapshot.speed))
-        color = snapshot.filament_color
-        color_surface = self._filament_surface(color)
-        self._update_rounded_box(self.color_card, fill=color_surface, outline=self.BORDER)
-        self.canvas.itemconfigure(self.color_label_item, fill=self._surface_text(color_surface))
-        for row, (material_item, dots, _y) in enumerate(self.ace_items):
-            if row >= len(snapshot.ace_boxes):
-                self.canvas.itemconfigure(material_item, state="hidden")
-                for dot in dots:
-                    self.canvas.itemconfigure(dot, state="hidden")
-                continue
-            box_name, material, colors, loaded_slot = snapshot.ace_boxes[row]
-            self.canvas.itemconfigure(material_item, state="normal", text=f"{box_name}  {material}")
-            for slot, dot in enumerate(dots):
-                slot_color = colors[slot] if slot < len(colors) else None
-                fill = "#%02x%02x%02x" % slot_color if slot_color is not None else self.PANEL
-                outline = self.GREEN if slot == loaded_slot else self.BORDER
-                self.canvas.itemconfigure(dot, state="normal", fill=fill, outline=outline, width=2 if slot == loaded_slot else 1)
-        error = self.labels["connection_error"] if snapshot.status in ("Нет связи", "Связь потеряна") else ""
-        self.canvas.itemconfigure(self.error_item, text=error)
-        progress = max(0, min(100, snapshot.progress or 0)) / 100
-        self.canvas.coords(self.bar_fill, 135, 125, 135 + 355 * progress, 135)
-        status = snapshot.status.lower()
-        color = self.GREEN if "печать" in status or "онлайн" in status else self.AMBER if "пауз" in status or "занят" in status else self.RED if "связ" in status or "нет" in status else self.ACCENT
-        self.canvas.itemconfigure(self.status_item, fill=color)
-        surface = self._status_surface(color)
-        for item in self.status_pill_bg[:6]:
-            self.canvas.itemconfigure(item, fill=surface)
-        for item in self.status_pill_bg[6:10]:
-            self.canvas.itemconfigure(item, fill=color)
-        for item in self.status_pill_bg[10:]:
-            self.canvas.itemconfigure(item, outline=color)
+    def _display_duration(self, value: str) -> str:
+        """Use a language-neutral compact day suffix in the HUD."""
+        if self.language == "en":
+            return value.replace("д ", "d ").replace(" days, ", "d ")
+        return value.replace(" days, ", "д ")
 
-    @staticmethod
-    def _status_surface(color: str) -> str:
-        surfaces = {
-            "#9fd6aa": "#1b3024",
-            "#d8b27c": "#33291b",
-            "#dc939d": "#351e25",
-            "#aeb8c2": "#252b32",
-        }
-        return surfaces.get(color, "#252b32")
+    def _display_error(self, snapshot: Snapshot) -> str:
+        if snapshot.status in ("Нет связи", "Связь потеряна"):
+            error_keys = {
+                "missing_ip": "missing_ip",
+                "missing_cloud_token": "missing_cloud_token",
+            }
+            key = error_keys.get(snapshot.error or "")
+            return self.labels[key] if key else self.labels["connection_error"]
+        if snapshot.error_message or snapshot.error_code is not None:
+            code = f" [{snapshot.error_code}]" if snapshot.error_code is not None else ""
+            return f"{self.labels['error']}{code}: {snapshot.error_message or '—'}"
+        return ""
 
-    @staticmethod
-    def _fit_job(job: str) -> str:
-        if len(job) <= 44:
-            return job
-        # Preserve the beginning and the extension-like ending while keeping
-        # the title inside the fixed OSD height.
-        return f"{job[:27]}…{job[-16:]}"
+    def _update_freshness(self) -> tuple[str, str]:
+        reason = ""
+        if self.snapshot.status in ("Нет связи", "Связь потеряна"):
+            reason = self.labels["stale_connection"]
+        elif self.snapshot.error_message or self.snapshot.error_code is not None:
+            reason = self.labels["stale_printer"]
+        elif self.snapshot.status == "Подключение…":
+            reason = self.labels["stale_waiting"]
+        if self._last_snapshot_at is None:
+            suffix = f" · {reason}" if reason else ""
+            return f"{self.labels['freshness']}: —{suffix}", self.MUTED
+        age = max(0, int(time.monotonic() - self._last_snapshot_at))
+        suffix = "с" if self.language == "ru" else "s"
+        fresh_limit = max(5, self.args.poll)
+        stale_limit = max(10, self.args.poll * 2)
+        color = self.GREEN if age <= fresh_limit else self.AMBER if age <= stale_limit else self.RED
+        reason_suffix = f" · {reason}" if reason and color != self.GREEN else ""
+        return f"{self.labels['freshness']}: {age}{suffix}{reason_suffix}", color
+
+    def _filament_surface(self, color: tuple[int, int, int] | None) -> str:
+        return OSD._filament_surface(color)
+
+    def _surface_text(self, surface: str) -> str:
+        return OSD._surface_text(surface)
+
+    def _slot_outline(self, color: tuple[int, int, int] | None) -> str:
+        return OSD._slot_outline(color)
+
+    def _draw(self, _area: Any, cr: Any) -> bool:
+        width = self.WIDTH
+        height = self.CAMERA_HEIGHT if self.args.camera else self.COMPACT_HEIGHT
+        self._set_source(cr, self.BG)
+        cr.rectangle(0, 0, width, height)
+        cr.fill()
+        panel = self.G.PANEL
+        self._rounded_box(cr, panel.x, panel.y, panel.width, panel.height, self.PANEL, self.BORDER, self.PANEL_RADIUS)
+        self._draw_printer_icon(cr, 30, self.G.HEADER_CENTER_Y)
+        self._text(cr, "KOBRA S1", self.G.HEADER_BRAND_X, 24, 9, self.MUTED, bold=True)
+        self._draw_history_icon(cr, 306, self.G.HEADER_CENTER_Y)
+        self._text(cr, "⚙", 350, self.G.HEADER_CENTER_Y, 12, self.MUTED, anchor="center")
+        self._text(cr, "×", 490, self.G.HEADER_CENTER_Y, 14, self.MUTED, anchor="center")
+
+        snapshot = self.snapshot
+        status_text = self._display_status(snapshot.status)
+        status_color = self._status_color(snapshot.status)
+        status_surface = OSD._status_surface(status_color)
+        status = self.G.STATUS
+        self._rounded_box(
+            cr, status.x, status.y, status.width, status.height, status_surface, status_color, self.PILL_RADIUS
+        )
+        self._text(cr, status_text, *self.G.STATUS_CENTER, 8, status_color, bold=True, anchor="center")
+        self._text(cr, OSD._fit_job(snapshot.job), *self.G.JOB, 10, self.TEXT, bold=True, width=420)
+        print_time = self._display_duration(snapshot.print_time)
+        meta_parts = []
+        phase_text = self._display_phase(snapshot.phase)
+        if phase_text:
+            meta_parts.append(phase_text)
+        if print_time != "—":
+            meta_parts.append(f"{self.labels['print_time']}:  {print_time}")
+        meta = " · ".join(meta_parts)
+        self._text(cr, meta, *self.G.META, 8, self.MUTED)
+        freshness, freshness_color = self._update_freshness()
+        self._text(cr, freshness, *self.G.FRESHNESS, 8, freshness_color, anchor="ne")
+
+        show_progress = snapshot.status in ("Печать", "Пауза", "Занят", "Завершено", "Отменено")
+        progress_text = f"{snapshot.progress:.0f}%" if show_progress and snapshot.progress is not None else "—"
+        self._text(cr, progress_text, *self.G.PROGRESS_TEXT, 25, self.ACCENT, bold=True)
+        self._set_source(cr, self.TRACK)
+        track = self.G.PROGRESS_TRACK
+        cr.rectangle(track.x, track.y, track.width, track.height)
+        cr.fill()
+        if show_progress and snapshot.progress is not None:
+            progress = max(0, min(100, snapshot.progress)) / 100
+            self._set_source(cr, self.ACCENT)
+            cr.rectangle(track.x, track.y, track.width * progress, track.height)
+            cr.fill()
+
+        metric_cards = (
+            (self.G.METRIC_CARDS[0], self.labels["remaining"], self._display_duration(snapshot.remaining)),
+            (self.G.METRIC_CARDS[1], self.labels["layers"], snapshot.layers),
+            (self.G.METRIC_CARDS[2], self.labels["nozzle_label"], temp_pair(snapshot.nozzle, snapshot.nozzle_target)),
+            (self.G.METRIC_CARDS[3], self.labels["bed_label"], temp_pair(snapshot.bed, snapshot.bed_target)),
+        )
+        for rect, label, value in metric_cards:
+            self._rounded_box(cr, rect.x, rect.y, rect.width, rect.height, self.CARD, self.BORDER, self.CARD_RADIUS)
+            self._text(
+                cr,
+                label,
+                rect.x + self.G.CARD_LABEL_OFFSET[0],
+                rect.y + self.G.CARD_LABEL_OFFSET[1],
+                8,
+                self.MUTED,
+                bold=True,
+            )
+            self._text(
+                cr,
+                value,
+                rect.x + self.G.CARD_VALUE_OFFSET[0],
+                rect.y + self.G.CARD_VALUE_OFFSET[1],
+                12,
+                self.TEXT,
+                bold=True,
+            )
+
+        color_surface = self._filament_surface(snapshot.filament_color)
+        color_text = self._surface_text(color_surface)
+        bottom_cards = (
+            (self.G.BOTTOM_CARDS[0], self.labels["fan"], snapshot.fan),
+            (self.G.BOTTOM_CARDS[1], self.labels["speed"], self._display_speed(snapshot.speed)),
+        )
+        for rect, label, value in bottom_cards:
+            self._rounded_box(cr, rect.x, rect.y, rect.width, rect.height, self.CARD, self.BORDER, self.CARD_RADIUS)
+            self._text(cr, label, rect.x + 12, self.G.BOTTOM_LABEL_Y, 8, self.MUTED, bold=True)
+            self._text(cr, value, rect.x + 12, self.G.BOTTOM_VALUE_Y, 10, self.TEXT, bold=True)
+        speed_card = self.G.BOTTOM_CARDS[1]
+        self._draw_speed_icon(cr, speed_card.right - 15, speed_card.y + 27)
+        color_card = self.G.BOTTOM_CARDS[2]
+        self._rounded_box(
+            cr,
+            color_card.x,
+            color_card.y,
+            color_card.width,
+            color_card.height,
+            color_surface,
+            self.BORDER,
+            self.CARD_RADIUS,
+        )
+        self._text(cr, self.labels["color"], color_card.x + 12, self.G.BOTTOM_LABEL_Y, 8, color_text, bold=True)
+        self._text(
+            cr,
+            snapshot.filament_material,
+            color_card.right - 12,
+            self.G.BOTTOM_VALUE_Y - 7,
+            10,
+            color_text,
+            bold=True,
+            anchor="ne",
+        )
+
+        ace = self.G.ACE
+        self._rounded_box(cr, ace.x, ace.y, ace.width, ace.height, self.CARD, self.BORDER, self.CARD_RADIUS)
+        self._text(cr, self.labels["ace"], *self.G.ACE_TITLE, 8, self.MUTED, bold=True)
+        ace_temp_text = (
+            " · ".join(f"A{index} {value}" for index, value in enumerate(snapshot.ace_temperatures, 1)) or "—"
+        )
+        self._text(cr, ace_temp_text, *self.G.ACE_TEMP, 8, self.MUTED, anchor="ne")
+        for slot in range(4):
+            self._text(
+                cr,
+                str(slot + 1),
+                self.G.ACE_SLOT_X + slot * self.G.ACE_SLOT_STEP,
+                self.G.ACE_SLOT_LABEL_Y,
+                7,
+                self.MUTED,
+                bold=True,
+                anchor="center",
+            )
+        for row, (box_name, _material, colors, loaded_slot_index) in enumerate(snapshot.ace_boxes[:2]):
+            box_y = self.G.ACE_ROW_BOX_Y[row]
+            self._text(cr, box_name, self.G.ACE_ROW_NAMES[0], box_y, 9, self.TEXT, bold=True)
+            for slot in range(4):
+                color = colors[slot] if slot < len(colors) else None
+                fill = "#%02x%02x%02x" % color if color is not None else self.PANEL
+                outline = self.GREEN if slot == loaded_slot_index else self._slot_outline(color)
+                self._rounded_box(
+                    cr,
+                    self.G.ACE_ROW_BOX_X + slot * self.G.ACE_SLOT_STEP,
+                    box_y,
+                    12,
+                    12,
+                    fill,
+                    outline,
+                    6,
+                    outline_width=2 if slot == loaded_slot_index else 1,
+                )
+            if row < len(snapshot.ace_statuses):
+                ace_status = snapshot.ace_statuses[row]
+                ace_status_text = self._display_ace_status(ace_status)
+                if ace_status_text:
+                    status_color = self.AMBER if ace_status.state != "ready" else self.MUTED
+                    self._text(
+                        cr,
+                        ace_status_text,
+                        self.G.CONTENT_RIGHT,
+                        box_y,
+                        8,
+                        status_color,
+                        bold=True,
+                        anchor="ne",
+                        width=246,
+                    )
+        error = self._display_error(snapshot)
+        self._text(cr, error, *self.G.ERROR, 8, self.RED, width=self.G.CONTENT_WIDTH)
+
+        if self.args.camera:
+            self._set_source(cr, self.BORDER)
+            cr.rectangle(self.G.CONTENT_X, self.G.CAMERA_DIVIDER_Y, self.G.CONTENT_WIDTH, 1)
+            cr.fill()
+            camera_error = bool(self.camera is not None and self.camera.last_error is not None)
+            hint = (
+                self.labels["camera_error"]
+                if camera_error
+                else (
+                    self.labels["camera_hide"] if self._camera_pixbuf is not None else self.labels["camera_connecting"]
+                )
+            )
+            hint_color = self.RED if camera_error else self.MUTED
+            if not self._camera_visible:
+                hint = self.labels["camera_show"]
+                hint_color = self.MUTED
+            self._text(cr, hint, self.G.CONTENT_X, self.G.CAMERA_HINT_Y, 8, hint_color, bold=True)
+            camera = self.G.CAMERA
+            self._rounded_box(
+                cr, camera.x, camera.y, camera.width, camera.height, "#000000", self.BORDER, self.CARD_RADIUS
+            )
+            if self._camera_visible and self._camera_pixbuf is not None:
+                self.Gdk.cairo_set_source_pixbuf(cr, self._camera_pixbuf, camera.x, camera.y)
+                cr.paint()
+        return False
+
+    def _button_press(self, _widget: Any, event: Any) -> bool:
+        if event.button != 1:
+            return False
+        if self.G.SETTINGS_HIT.contains(event.x, event.y):
+            self.open_settings()
+            return True
+        if self.G.HISTORY_HIT.contains(event.x, event.y):
+            self.open_history()
+            return True
+        if self.G.CLOSE_HIT.contains(event.x, event.y):
+            self.close()
+            return True
+        if self.G.STATUS.contains(event.x, event.y):
+            self.open_details()
+            return True
+        if event.y < 55:
+            self.window.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
+            return True
+        return False
+
+    def _motion(self, _widget: Any, event: Any) -> bool:
+        hand = (
+            self.G.SETTINGS_HIT.contains(event.x, event.y)
+            or self.G.HISTORY_HIT.contains(event.x, event.y)
+            or self.G.CLOSE_HIT.contains(event.x, event.y)
+            or self.G.STATUS.contains(event.x, event.y)
+        )
+        cursor_name = "hand2" if hand else "default"
+        cursor = self.Gdk.Cursor.new_from_name(self.Gdk.Display.get_default(), cursor_name)
+        self.area.get_window().set_cursor(cursor)
+        return False
+
+    def _key_press(self, _widget: Any, event: Any) -> bool:
+        if event.keyval == self.Gdk.KEY_Escape:
+            self.close()
+            return True
+        if event.keyval in (self.Gdk.KEY_v, self.Gdk.KEY_V) and self.args.camera:
+            self._camera_visible = not self._camera_visible
+            self.area.queue_draw()
+            return True
+        if event.keyval in (self.Gdk.KEY_d, self.Gdk.KEY_D):
+            self.open_details()
+            return True
+        if event.keyval in (self.Gdk.KEY_h, self.Gdk.KEY_H):
+            self.open_history()
+            return True
+        return False
+
+    def open_settings(self, *_args: Any) -> None:
+        if self.settings_window is not None:
+            self.settings_window.present()
+            return
+        GtkSettingsDialog(self)
+
+    def open_details(self, *_args: Any) -> None:
+        if self.details_window is not None:
+            self.details_window.present()
+            return
+        GtkTelemetryDetails(self)
+
+    def open_history(self, *_args: Any) -> None:
+        if self.history_window is not None:
+            self.history_window.present()
+            return
+        GtkPrintHistory(self)
+
+    def apply_settings(self, values: dict[str, Any]) -> None:
+        self._stop_workers()
+        for key, value in values.items():
+            setattr(self.args, key, value)
+        self.language = self.args.language
+        self.labels = UI_TEXT[self.language]
+        logging.getLogger().setLevel(getattr(logging, self.args.log_level))
+        save_settings({key: getattr(self.args, key, None) for key in CONFIG_KEYS})
+        self.history_store.set_retention(self.args.history_retention_days)
+        self.window.set_property("opacity", self.args.opacity)
+        self.area.set_size_request(self.WIDTH, self.CAMERA_HEIGHT if self.args.camera else self.COMPACT_HEIGHT)
+        if self.args.fullscreen:
+            self.window.fullscreen()
+        else:
+            self.window.unfullscreen()
+            self._apply_window_geometry()
+        self._last_snapshot_at = None
+        self._start_workers()
+        self.area.queue_draw()
+
+    def close(self) -> None:
+        if self._closing:
+            return
+        self._closing = True
+        if self.settings_window is not None:
+            self.settings_window.destroy()
+            self.settings_window = None
+        if self.details_window is not None:
+            self.details_window.destroy()
+            self.details_window = None
+        if self.history_window is not None:
+            self.history_window.destroy()
+            self.history_window = None
+        self._stop_workers()
+        self.window.destroy()
+        main_level = getattr(self.Gtk, "main_level", lambda: 0)
+        if main_level() > 0:
+            self.Gtk.main_quit()
+
+
+def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParser:
+    """Build the CLI parser with environment and saved-profile defaults."""
+    if stored is None:
+        stored = load_settings()
+
+    def default(key: str, fallback: Any) -> Any:
+        return setting_default(key, stored) if key in CONFIG_KEYS else fallback
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="version", version=f"%(prog)s {APP_VERSION}")
+    parser.add_argument("--mode", choices=("lan", "cloud"), default=default("mode", "lan"), help="источник данных")
+    parser.add_argument("--ip", default=default("ip", ""), help="IP принтера для LAN-режима")
+    parser.add_argument(
+        "--cloud-auth-mode",
+        choices=("web", "slicer", "android"),
+        default=default("cloud_auth_mode", "web"),
+        help="тип токена Anycubic Cloud",
+    )
+    parser.add_argument(
+        "--cloud-region",
+        choices=("international", "china"),
+        default=default("cloud_region", "international"),
+        help="регион Anycubic Cloud",
+    )
+    parser.add_argument(
+        "--cloud-printer-id", type=int, default=default("cloud_printer_id", None), help="ID принтера в облаке"
+    )
+    parser.add_argument(
+        "--cloud-printer-name", default=default("cloud_printer_name", None), help="имя принтера в облаке"
+    )
+    parser.add_argument("--geometry", default=default("geometry", "520x470+20+20"))
+    parser.add_argument("--camera-url", default=default("camera_url", ""), help="URL локального видеопотока")
+    parser.add_argument("--opacity", type=float, default=default("opacity", 0.84))
+    parser.add_argument("--poll", type=int, default=default("poll", 15))
+    fullscreen = parser.add_mutually_exclusive_group()
+    fullscreen.add_argument("--fullscreen", dest="fullscreen", action="store_true")
+    fullscreen.add_argument("--no-fullscreen", dest="fullscreen", action="store_false")
+    parser.set_defaults(fullscreen=bool(default("fullscreen", False)))
+    camera = parser.add_mutually_exclusive_group()
+    camera.add_argument(
+        "--camera", dest="camera", action="store_true", help="показать локальное превью камеры; нужен ffmpeg"
+    )
+    camera.add_argument("--no-camera", dest="camera", action="store_false")
+    parser.set_defaults(camera=bool(default("camera", False)))
+    parser.set_defaults(history_retention_days=default("history_retention_days", 180))
+    parser.add_argument(
+        "--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default=default("log_level", "INFO")
+    )
+    parser.add_argument("--language", choices=("ru", "en"), default=default("language", "ru"), help="язык интерфейса")
+    # The token is deliberately not a CLI option: it is loaded from Secret
+    # Service/environment by the configuration layer.  Keep it on the
+    # namespace so main() can pass the complete CONFIG_KEYS mapping through
+    # config_from_mapping().
+    parser.set_defaults(cloud_token=default("cloud_token", ""))
+    return parser
+
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--ip", default=os.getenv("KOBRA_IP"), required=not os.getenv("KOBRA_IP"))
-    parser.add_argument("--geometry", default="520x470+20+20")
-    parser.add_argument("--opacity", type=float, default=0.84)
-    parser.add_argument("--poll", type=int, default=15)
-    parser.add_argument("--fullscreen", action="store_true")
-    parser.add_argument("--camera", action="store_true", help="показать локальное превью камеры; нужен ffmpeg")
-    parser.add_argument("--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default="INFO")
-    parser.add_argument("--language", choices=("ru", "en"), default=os.getenv("KOBRA_LANGUAGE", "ru"), help="язык интерфейса")
+    parser = build_parser()
     args = parser.parse_args()
+    try:
+        config = config_from_mapping({key: getattr(args, key) for key in CONFIG_KEYS})
+        for key in CONFIG_KEYS:
+            setattr(args, key, getattr(config, key))
+    except (AttributeError, TypeError, ValueError) as exc:
+        parser.error(str(exc))
     logging.basicConfig(level=getattr(logging, args.log_level), format="%(asctime)s %(levelname)s %(message)s")
     if not 0.25 <= args.opacity <= 1:
         parser.error("--opacity должен быть от 0.25 до 1.0")
     if args.poll < 1:
         parser.error("--poll должен быть не меньше 1 секунды")
-    OSD(args).root.mainloop()
+    if args.mode == "cloud" and args.camera:
+        parser.error("--camera сейчас доступна только в LAN-режиме")
+    app = GtkOSD(args)
+    try:
+        app.Gtk.main()
+    except KeyboardInterrupt:
+        # systemd's user unit intentionally uses SIGINT so workers have a
+        # chance to stop their network and ffmpeg loops before exit.
+        app.close()
 
 
 if __name__ == "__main__":
