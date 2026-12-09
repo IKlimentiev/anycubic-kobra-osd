@@ -252,6 +252,10 @@ IP разрешается указать несколько раз; для ка�
 .venv/bin/kobra-osd --spool-assign-prompt 1 2 --ip 192.168.1.50
 ```
 
+Тот же каталог доступен в GTK: откройте историю печати и нажмите «Катушки».
+В окне можно добавить запись, сканировать ID в поле, выбрать слот ACE,
+назначить внешнюю подачу и сохранить этикетку для печати.
+
 Можно также передать код прямо в команде. Снятие катушки со слота:
 
 ```bash
@@ -664,6 +668,10 @@ interactive scan, run:
 ```bash
 .venv/bin/kobra-osd --spool-assign-prompt 1 2 --ip 192.168.1.50
 ```
+
+The GTK catalogue is also available from the print-history window with the
+“Spools” button. It can add records, receive a scanned ID, assign an ACE slot
+or the external holder, and save a label for printing.
 
 You can also pass the code directly. Remove a spool from an ACE slot with:
 

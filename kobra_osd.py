@@ -953,6 +953,10 @@ class GtkPrintHistory:
         root.pack_start(scrolled, True, True, 0)
 
         actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.manage_spools_button = self.Gtk.Button(label=owner.labels["spool_manage"])
+        self.manage_spools_button.get_style_context().add_class("kobra-secondary")
+        self.manage_spools_button.connect("clicked", owner.open_spools)
+        actions.pack_start(self.manage_spools_button, False, False, 0)
         self.clear_button = self.Gtk.Button(label=owner.labels["history_clear"])
         self.clear_button.get_style_context().add_class("kobra-secondary")
         self.clear_button.connect("clicked", self._confirm_clear)
@@ -1085,6 +1089,307 @@ class GtkPrintHistory:
             self.refresh()
 
 
+class GtkSpoolCatalog:
+    """Local spool catalogue, assignment controls, scanner prompt, and labels."""
+
+    def __init__(self, owner: "GtkOSD"):
+        self.owner = owner
+        self.Gtk = owner.Gtk
+        self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
+        self.window.set_name("kobra-spool-catalog")
+        self.window.get_style_context().add_class("kobra-window")
+        self.window.set_title(owner.labels["spool_title"])
+        self.window.set_default_size(780, 640)
+        self.window.set_resizable(True)
+        self.window.set_transient_for(owner.window)
+        owner._set_keep_above(self.window, True)
+        self.window.connect("destroy", self._destroyed)
+        self.window.connect("key-press-event", self._key_press)
+        owner.spools_window = self
+
+        root = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=10)
+        root.set_border_width(16)
+        header = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        title = self.Gtk.Label(label=owner.labels["spool_title"], xalign=0)
+        title.get_style_context().add_class("kobra-title")
+        header.pack_start(title, True, True, 0)
+        close = self.Gtk.Button(label=owner.labels["history_close"])
+        close.get_style_context().add_class("kobra-link")
+        close.connect("clicked", lambda *_args: self.window.destroy())
+        header.pack_end(close, False, False, 0)
+        root.pack_start(header, False, False, 0)
+
+        intro = self.Gtk.Label(label=owner.labels["spool_intro"], xalign=0)
+        intro.set_line_wrap(True)
+        intro.get_style_context().add_class("kobra-muted")
+        root.pack_start(intro, False, False, 0)
+
+        scan_row = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.id_entry = self.Gtk.Entry()
+        self.id_entry.set_placeholder_text(owner.labels["spool_scan"])
+        self.id_entry.set_hexpand(True)
+        self.id_entry.connect("activate", self._assign_ace)
+        scan_row.pack_start(self.id_entry, True, True, 0)
+        self.slot_combo = self.Gtk.ComboBoxText()
+        for unit in range(1, 9):
+            for slot in range(1, 5):
+                location = f"{unit}:{slot}"
+                self.slot_combo.append(location, owner.labels["spool_location_ace"].format(unit=unit, slot=slot))
+        self.slot_combo.set_active_id("1:1")
+        scan_row.pack_start(self.slot_combo, False, False, 0)
+        root.pack_start(scan_row, False, False, 0)
+
+        actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._button(actions, "spool_assign", self._assign_ace)
+        self._button(actions, "spool_unassign", self._unassign_ace)
+        self._button(actions, "spool_assign_external", self._assign_external)
+        self._button(actions, "spool_unassign_external", self._unassign_external)
+        root.pack_start(actions, False, False, 0)
+
+        catalogue_actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._button(catalogue_actions, "spool_add", self._add_dialog)
+        self._button(catalogue_actions, "spool_label", self._print_label)
+        root.pack_start(catalogue_actions, False, False, 0)
+
+        self.listbox = self.Gtk.ListBox()
+        self.listbox.set_name("kobra-spool-list")
+        self.listbox.set_selection_mode(self.Gtk.SelectionMode.NONE)
+        scrolled = self.Gtk.ScrolledWindow()
+        scrolled.set_policy(self.Gtk.PolicyType.NEVER, self.Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_shadow_type(self.Gtk.ShadowType.NONE)
+        scrolled.add(self.listbox)
+        root.pack_start(scrolled, True, True, 0)
+
+        self.window.add(root)
+        self.refresh()
+        self.window.show_all()
+        self._timer = owner.GLib.timeout_add(3000, self.refresh)
+
+    def _button(self, parent: Any, label_key: str, callback: Callable[..., Any]) -> Any:
+        button = self.Gtk.Button(label=self.owner.labels[label_key])
+        button.get_style_context().add_class("kobra-secondary")
+        button.connect("clicked", callback)
+        parent.pack_start(button, False, False, 0)
+        return button
+
+    def _destroyed(self, *_args: Any) -> None:
+        self.owner.spools_window = None
+        self._timer = None
+
+    def _key_press(self, _widget: Any, event: Any) -> bool:
+        if event.keyval == self.owner.Gdk.KEY_Escape:
+            self.window.destroy()
+            return True
+        return False
+
+    def present(self) -> None:
+        self.window.present()
+
+    def destroy(self) -> None:
+        self.window.destroy()
+
+    def _selected_location(self) -> tuple[int, int]:
+        active = self.slot_combo.get_active_id()
+        if not active:
+            raise ValueError(self.owner.labels["spool_choose_slot"])
+        return tuple(map(int, active.split(":")))  # type: ignore[return-value]
+
+    def _records(self) -> tuple[PrintRecord, ...]:
+        return self.owner.history_store.records
+
+    def _notify(self, message: str, *, error: bool = False) -> None:
+        dialog = self.Gtk.MessageDialog(
+            transient_for=self.window,
+            modal=True,
+            message_type=self.Gtk.MessageType.ERROR if error else self.Gtk.MessageType.INFO,
+            buttons=self.Gtk.ButtonsType.OK,
+            text=message,
+        )
+        dialog.run()
+        dialog.destroy()
+
+    def _run_action(self, action: Callable[[], Any]) -> None:
+        try:
+            action()
+        except (OSError, ValueError, TypeError) as exc:
+            LOGGER.warning("%s: %s", self.owner.labels["spool_error"], type(exc).__name__)
+            self._notify(f"{self.owner.labels['spool_error']}: {exc}", error=True)
+        self.refresh()
+
+    def _assign_ace(self, *_args: Any) -> None:
+        def action() -> None:
+            unit, slot = self._selected_location()
+            assign_spool(
+                self.id_entry.get_text(),
+                unit,
+                slot,
+                self._records(),
+                printer_key=self.owner.args.ip,
+            )
+
+        self._run_action(action)
+
+    def _unassign_ace(self, *_args: Any) -> None:
+        def action() -> None:
+            unit, slot = self._selected_location()
+            unassign_spool(unit, slot, self._records(), printer_key=self.owner.args.ip)
+
+        self._run_action(action)
+
+    def _assign_external(self, *_args: Any) -> None:
+        self._run_action(
+            lambda: assign_external_spool(
+                self.id_entry.get_text(), self._records(), printer_key=self.owner.args.ip
+            )
+        )
+
+    def _unassign_external(self, *_args: Any) -> None:
+        self._run_action(lambda: unassign_external_spool(printer_key=self.owner.args.ip))
+
+    def _add_dialog(self, *_args: Any) -> None:
+        labels = self.owner.labels
+        dialog = self.Gtk.Dialog(title=labels["spool_add"], transient_for=self.window, modal=True)
+        dialog.add_button(labels["history_close"], self.Gtk.ResponseType.CANCEL)
+        dialog.add_button(labels["spool_add"], self.Gtk.ResponseType.ACCEPT)
+        content = dialog.get_content_area()
+        grid = self.Gtk.Grid()
+        grid.set_column_spacing(12)
+        grid.set_row_spacing(8)
+        grid.set_margin_top(16)
+        grid.set_margin_bottom(16)
+        grid.set_margin_start(16)
+        grid.set_margin_end(16)
+        content.pack_start(grid, True, True, 0)
+        fields = (
+            ("spool_material", "PLA"),
+            ("spool_color", ""),
+            ("spool_remaining", "1000"),
+            ("spool_full", ""),
+            ("spool_empty", ""),
+            ("spool_density", ""),
+            ("spool_diameter", "1.75"),
+            ("spool_brand", ""),
+            ("spool_sku", ""),
+            ("spool_notes", ""),
+        )
+        entries = {}
+        for row, (key, default) in enumerate(fields):
+            label = self.Gtk.Label(label=labels[key], xalign=0)
+            entry = self.Gtk.Entry()
+            entry.set_text(default)
+            entry.set_hexpand(True)
+            grid.attach(label, 0, row, 1, 1)
+            grid.attach(entry, 1, row, 1, 1)
+            entries[key] = entry
+        dialog.show_all()
+        response = dialog.run()
+        values = {key: entry.get_text().strip() for key, entry in entries.items()}
+        dialog.destroy()
+        if response != self.Gtk.ResponseType.ACCEPT:
+            return
+
+        def optional_float(key: str) -> float | None:
+            return float(values[key].replace(",", ".")) if values[key] else None
+
+        def action() -> None:
+            spool = add_spool(
+                values["spool_material"],
+                values["spool_color"],
+                remaining_grams=float(values["spool_remaining"].replace(",", ".")),
+                full_filament_grams=optional_float("spool_full"),
+                empty_spool_grams=optional_float("spool_empty"),
+                density_g_cm3=optional_float("spool_density"),
+                diameter_mm=optional_float("spool_diameter") or 1.75,
+                manufacturer=values["spool_brand"],
+                sku=values["spool_sku"],
+                notes=values["spool_notes"],
+            )
+            self.id_entry.set_text(spool["label_code"])
+
+        self._run_action(action)
+
+    def _print_label(self, *_args: Any) -> None:
+        identifier = self.id_entry.get_text().strip()
+        if not identifier:
+            self._notify(self.owner.labels["spool_scan"], error=True)
+            return
+        chooser = self.Gtk.FileChooserDialog(
+            title=self.owner.labels["spool_label"],
+            transient_for=self.window,
+            action=self.Gtk.FileChooserAction.SAVE,
+            buttons=(),
+        )
+        chooser.add_button(self.owner.labels["history_close"], self.Gtk.ResponseType.CANCEL)
+        chooser.add_button(self.owner.labels["spool_label"], self.Gtk.ResponseType.ACCEPT)
+        chooser.set_current_name("spool-label.html")
+        response = chooser.run()
+        filename = chooser.get_filename() if response == self.Gtk.ResponseType.ACCEPT else None
+        chooser.destroy()
+        if not filename:
+            return
+
+        def action() -> None:
+            destination = Path(filename)
+            write_labels_html((identifier,), destination)
+            webbrowser.open(destination.as_uri())
+            self._notify(self.owner.labels["spool_saved_label"])
+
+        self._run_action(action)
+
+    def refresh(self) -> bool:
+        if self.owner._closing or self.owner.spools_window is not self:
+            return False
+        for child in self.listbox.get_children():
+            self.listbox.remove(child)
+        spools = list_spools(records=self._records(), printer_key=self.owner.args.ip)
+        if not spools:
+            empty = self.Gtk.Label(label=self.owner.labels["spool_empty_catalog"], xalign=0)
+            empty.set_margin_top(12)
+            empty.set_margin_start(12)
+            self.listbox.add(empty)
+        for item in spools:
+            row = self.Gtk.ListBoxRow()
+            card = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+            card.get_style_context().add_class("kobra-panel")
+            card.set_border_width(10)
+            label = self.Gtk.Label(xalign=0, yalign=0)
+            location = item.get("location") or {}
+            if location.get("feeder") == "external":
+                location_text = self.owner.labels["spool_location_external"]
+                remaining_text = self.owner.labels["spool_manual"]
+            elif location.get("unit") and location.get("slot"):
+                location_text = self.owner.labels["spool_location_ace"].format(
+                    unit=location["unit"], slot=location["slot"]
+                )
+                remaining_text = (
+                    self.owner.labels["spool_estimated"]
+                    if item.get("remaining_source") == "estimate"
+                    else self.owner.labels["spool_last_saved"]
+                    if item.get("remaining_source") == "last_saved"
+                    else self.owner.labels["spool_manual"]
+                )
+            else:
+                location_text = self.owner.labels["spool_location_unassigned"]
+                remaining_text = self.owner.labels["spool_manual"]
+            text = (
+                f"{item['label_code']} · {item.get('material') or '—'} · {item.get('color') or '—'}\n"
+                f"{item.get('remaining_grams', 0):.1f} g · {remaining_text} · {location_text}"
+            )
+            label.set_text(text)
+            label.set_line_wrap(True)
+            label.set_hexpand(True)
+            label.get_style_context().add_class("kobra-detail-text")
+            card.pack_start(label, True, True, 0)
+            use_id = self.Gtk.Button(label="ID")
+            use_id.get_style_context().add_class("kobra-link")
+            use_id.connect("clicked", lambda _button, code=item["label_code"]: self.id_entry.set_text(code))
+            card.pack_end(use_id, False, False, 0)
+            row.add(card)
+            self.listbox.add(row)
+        self.listbox.show_all()
+        return True
+
+
 class GtkOSD:
     """GTK3 frontend for the shared printer telemetry backend."""
 
@@ -1139,6 +1444,7 @@ class GtkOSD:
         self.settings_window: Any = None
         self.details_window: Any = None
         self.history_window: Any = None
+        self.spools_window: Any = None
         self._closing = False
         self._updates: queue.Queue[Snapshot] = queue.Queue(maxsize=1)
         self._history_updates: queue.SimpleQueue[PrintRecord] = queue.SimpleQueue()
@@ -1888,6 +2194,12 @@ class GtkOSD:
             return
         GtkPrintHistory(self)
 
+    def open_spools(self, *_args: Any) -> None:
+        if self.spools_window is not None:
+            self.spools_window.present()
+            return
+        GtkSpoolCatalog(self)
+
     def apply_settings(self, values: dict[str, Any]) -> None:
         self._stop_workers()
         for key, value in values.items():
@@ -1921,6 +2233,9 @@ class GtkOSD:
         if self.history_window is not None:
             self.history_window.destroy()
             self.history_window = None
+        if self.spools_window is not None:
+            self.spools_window.destroy()
+            self.spools_window = None
         self._stop_workers()
         self.window.destroy()
         type(self)._instances = max(0, type(self)._instances - 1)
