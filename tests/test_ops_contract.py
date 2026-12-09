@@ -30,7 +30,17 @@ class OperationsContractTests(unittest.TestCase):
             project = tomllib.load(stream)
         self.assertEqual(project["project"]["scripts"]["kobra-osd"], "kobra_osd:main")
         modules = set(project["tool"]["setuptools"]["py-modules"])
-        for module in ("camera", "config", "domain", "errors", "legacy_tk", "kobra_osd", "telemetry"):
+        for module in (
+            "camera",
+            "config",
+            "domain",
+            "errors",
+            "legacy_tk",
+            "kobra_osd",
+            "printer_files",
+            "spool_inventory",
+            "telemetry",
+        ):
             self.assertIn(module, modules)
         self.assertNotIn("exclude-package-data", project["tool"].get("setuptools", {}))
 

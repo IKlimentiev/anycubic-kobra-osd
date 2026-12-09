@@ -6,7 +6,10 @@ import logging
 import os
 import signal
 import subprocess
+import tempfile
 import threading
+from pathlib import Path
+from urllib.parse import urlparse
 from typing import Any, Callable
 
 from errors import CameraError
@@ -20,6 +23,65 @@ CAMERA_FPS = 10
 MAX_CAMERA_PIXELS = 1920 * 1080
 MAX_PPM_TOKEN_BYTES = 64
 MAX_PPM_COMMENT_BYTES = 1024
+MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
+
+
+def capture_camera_snapshot(url: str, destination: Path, *, timeout: float = 15.0) -> None:
+    """Save one bounded PNG frame from the configured local camera stream."""
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https", "rtsp", "rtmp"} or not parsed.netloc:
+        raise ValueError("camera URL must use HTTP, HTTPS, RTSP, or RTMP")
+    if timeout <= 0:
+        raise ValueError("snapshot timeout must be positive")
+    destination = destination.expanduser()
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=destination.parent, prefix=f".{destination.stem}-", suffix=".png", delete=False
+        ) as stream:
+            temp_path = Path(stream.name)
+        command = [
+            "ffmpeg",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-nostdin",
+            "-y",
+            "-i",
+            url,
+            "-frames:v",
+            "1",
+            "-vf",
+            f"scale={CAMERA_WIDTH}:{CAMERA_HEIGHT}:force_original_aspect_ratio=decrease,pad={CAMERA_WIDTH}:{CAMERA_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black",
+            "-fs",
+            str(MAX_SNAPSHOT_BYTES),
+            "-f",
+            "image2",
+            "-vcodec",
+            "png",
+            str(temp_path),
+        ]
+        subprocess.run(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=True,
+        )
+        data_size = temp_path.stat().st_size
+        if not 8 <= data_size <= MAX_SNAPSHOT_BYTES or temp_path.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
+            raise RuntimeError("ffmpeg did not produce a valid bounded PNG frame")
+        try:
+            temp_path.chmod(0o600)
+        except OSError:
+            pass
+        temp_path.replace(destination)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
 
 
 def build_camera_command(url: str) -> list[str]:

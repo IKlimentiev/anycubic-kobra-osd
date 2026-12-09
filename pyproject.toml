@@ -52,6 +52,8 @@ py-modules = [
     "localization",
     "observability",
     "print_history",
+    "printer_files",
+    "spool_inventory",
     "telemetry",
     "ui_tokens",
     "worker_runtime",

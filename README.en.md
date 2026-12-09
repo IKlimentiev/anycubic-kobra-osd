@@ -85,8 +85,10 @@ History is stored locally in `~/.local/share/kobra-osd/print-history.json` on
 Linux. It records a job only when the OSD observes both an active print and its
 terminal state, so jobs completed while the app is closed are not added. The
 history window can clear saved entries, and retention can be configured in
-Settings. Printer IPs, tokens, and raw network payloads are not stored in the
-history file.
+Settings. Print lifecycle events appear as desktop notifications when
+`notify-send` is available in the Cinnamon session. Disable them in Advanced
+Settings or with `--no-notifications`. Printer IPs, tokens, and raw network
+payloads are not stored in the history file.
 
 Export the records to CSV without opening the OSD window:
 
@@ -106,8 +108,53 @@ For machine-readable outcome and duration counts, print a JSON summary:
 ```
 
 Durations are totaled only when they use a recognized format; unknown values
-are counted separately. Material usage is not totaled because printers may
-report it in different units.
+are counted separately. Usage is grouped only when its unit is known. The LAN
+protocol reports extruded filament length in millimetres, not grams. If a
+filament-feed event names an ACE and slot, history records that slot. This
+tracks reported usage by slot, not the physical weight of a spool.
+
+Stop the OSD before listing files in the printer's local storage:
+
+```bash
+.venv/bin/kobra-osd --list-files --ip 192.168.1.50
+```
+
+The printer accepts one LAN MQTT client at a time, so do not run the catalog
+query beside the OSD window. A sliced `.3mf` file already on this computer can
+have its embedded preview extracted to PNG:
+
+```bash
+.venv/bin/kobra-osd --extract-preview model.gcode.3mf
+```
+
+Save one frame from the local camera using its configured URL (requires
+`ffmpeg`):
+
+```bash
+.venv/bin/kobra-osd --camera-snapshot snapshot.png --camera-url 'http://192.168.1.50:18088/?action=stream'
+```
+
+Monitor multiple LAN printers in separate windows. Repeat `--additional-ip` for
+each extra device; each printer gets a separate history file:
+
+```bash
+.venv/bin/kobra-osd --ip 192.168.1.50 --additional-ip 192.168.1.51
+```
+
+Enter the remaining filament weight without the empty spool. For LAN prints,
+provide the material density from its packaging or data sheet; the OSD converts
+the reported millimetres to an estimated weight. Without density it preserves
+the length reading but does not reduce the estimate. Explicit gram readings do
+not need density:
+
+```bash
+.venv/bin/kobra-osd --spool-set 1 2 640 --ip 192.168.1.50 --spool-density 1.24
+.venv/bin/kobra-osd --spool-summary --ip 192.168.1.50
+```
+
+Reset the baseline after replacing a spool. Prints without a reported feed slot
+or recognized usage unit do not change the estimate. Conversion uses 1.75 mm
+filament by default; override it with `--filament-diameter` if needed.
 
 Cloud tokens are kept in Secret Service when available, otherwise in the
 protected settings file. Camera streaming is local to the printer LAN.

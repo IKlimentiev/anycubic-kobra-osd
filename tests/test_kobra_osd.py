@@ -397,7 +397,7 @@ class FormattingTests(unittest.TestCase):
                 model="Kobra S1",
                 firmware_version="1.2.3",
                 ip="192.168.1.20",
-                job=SimpleNamespace(state="cancelled", print_status_raw=3, filename="x.gcode"),
+                job=SimpleNamespace(state="cancelled", print_status_raw=3, filename="x.gcode", supplies_usage=120),
                 temperatures=SimpleNamespace(
                     nozzle=220, nozzle_target=230, bed=60, bed_target=65, chamber=31, chamber_target=35
                 ),
@@ -415,6 +415,8 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(snapshot.position, "X4.0 · Y5.0 · Z6.0")
         self.assertEqual(snapshot.error_code, 501)
         self.assertEqual(snapshot.error_message, "bad flow")
+        self.assertEqual(snapshot.supplies_usage, "120")
+        self.assertEqual(snapshot.supplies_usage_unit, "mm")
 
     def test_lan_print_status_exposes_documented_preparation_phase(self):
         snapshot = lan_snapshot(

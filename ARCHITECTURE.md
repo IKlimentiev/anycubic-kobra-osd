@@ -7,9 +7,11 @@ GtkOSD
   └── WorkerController
         ├── telemetry.Monitor / telemetry.CloudMonitor
         │     └── domain.Snapshot → очередь GTK
-        └── CameraStream
+  └── CameraStream
               └── PPM-кадр → очередь GTK
   └── PrintHistoryTracker → PrintHistoryStore (локальный JSON)
+  └── spool_inventory.py (локальные оценки катушек по ACE-слоту)
+  └── printer_files.py (разовый read-only LAN-каталог и локальные 3MF превью)
 ```
 
 GTK является активным frontend. `legacy_tk.py` оставлен только для обратной
@@ -20,7 +22,12 @@ GTK является активным frontend. `legacy_tk.py` оставлен 
 - `config.py` отвечает за нормализацию, приоритеты и безопасное сохранение;
 - `print_history.py` записывает только наблюдаемые переходы активной печати в
   отдельный owner-only файл истории с ограничением срока хранения и числа
-  записей; адреса, токены и сырые сетевые payload не сохраняются;
+  записей; хранит явные единицы расхода и последний наблюдавшийся ACE-слот;
+  адреса, токены и сырые сетевые payload не сохраняются;
+- `spool_inventory.py` хранит введённый владельцем остаток филамента отдельно
+  от истории и списывает расход только при известном слоте и единице;
+- `printer_files.py` выполняет отдельный read-only LAN-запрос локального
+  каталога и извлекает миниатюры только из локально доступного sliced `.3mf`;
 - `domain.py` содержит Snapshot и чистые LAN/Cloud payload normalizers;
 - `domain.py` сохраняет детальную фазу печати и нормализует ACE Pro drying/feed
   telemetry в локализуемые состояния для обоих frontends;
@@ -30,6 +37,7 @@ GTK является активным frontend. `legacy_tk.py` оставлен 
 - `localization.py` содержит отдельные словари RU/EN для HUD и настроек;
 - `ui_tokens.py` содержит визуальные токены и аудит сетки;
 - `camera.py` изолирует ffmpeg lifecycle и bounded PPM decoder;
+- `camera.py` также может сохранить один ограниченный PNG-кадр по запросу;
 - `telemetry.py` изолирует LAN/Cloud transport, reconnect backoff и не знает о
   GTK/Tk; ошибки наружу выходят как `NetworkError`, `AuthenticationError`,
   `DependencyError` или `PayloadError`, а последний сбой доступен через

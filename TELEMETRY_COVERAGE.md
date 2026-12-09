@@ -165,3 +165,29 @@ axis request, and raw local MQTT envelopes.
 - Active calibration/drying operations are not started automatically during
   tests. They require a deliberate live-printer test because they change
   printer state.
+
+## Add-on data functions
+
+- LAN file metadata is queried with the observed `file/listLocal` request. It
+  is available as `--list-files`; the printer must be in LAN Mode. This uses a
+  separate MQTT connection, so close the OSD before querying because only one
+  LAN client is accepted at a time.
+- The file-list reply contains names, sizes, timestamps and plate numbers. The
+  protocol evidence does not establish a safe file-download operation, so the
+  OSD does not fetch files or remote previews. It can extract an embedded PNG
+  preview from a sliced `.3mf` already on the computer.
+- Captured reason codes are mapped only for 10401 (user pause), 10601 (user
+  stop), and 11518 (filament stuck). The last was observed on a Kobra 3 in
+  community hardware reports and is not yet revalidated on this Kobra S1.
+  Other codes and printer messages remain visible as received.
+- Print history stores the last observed ACE unit/slot feeding event. The LAN
+  protocol reports `supplies_usage` in millimetres; it is converted to grams
+  only for a spool with user-entered material density and filament diameter.
+  Explicit gram values can be used without conversion. Cloud values without a
+  unit suffix remain unknown. User-entered spool baselines are local, keyed to
+  a one-way printer-IP hash, and must be reset after replacing a spool.
+- `--camera-snapshot` requests one frame from the configured local stream and
+  writes a bounded PNG. It does not record continuous video.
+- `--additional-ip` starts a GTK window and telemetry worker for each extra
+  LAN printer. Additional-device histories are separate; the primary device
+  retains the existing default history file.

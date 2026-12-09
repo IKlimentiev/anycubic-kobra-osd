@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
 import json
 import logging
@@ -48,6 +49,23 @@ TERMINAL_OUTCOMES = {
 }
 MISSING = {"", "—", "-", "none", "null"}
 DURATION_PATTERN = re.compile(r"(?:(\d+)\s+(?:days?|д)\s*,?\s*)?(\d+):([0-5]\d):([0-5]\d)$", re.IGNORECASE)
+GRAMS_PATTERN = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*(?:g|grams?|г|гр)\s*$", re.IGNORECASE)
+NUMBER_PATTERN = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*$")
+
+
+def usage_grams(
+    value: str, unit: str = "", *, density_g_cm3: float | None = None, diameter_mm: float = 1.75
+) -> float | None:
+    """Parse grams or convert a millimetre reading using entered filament density."""
+    match = GRAMS_PATTERN.fullmatch(value)
+    if match:
+        return float(match.group(1).replace(",", "."))
+    if unit.lower() in {"g", "gram", "grams", "г", "гр"} and (match := NUMBER_PATTERN.fullmatch(value)):
+        return float(match.group(1).replace(",", "."))
+    if unit.lower() in {"mm", "мм"} and density_g_cm3 is not None and (match := NUMBER_PATTERN.fullmatch(value)):
+        length_mm = float(match.group(1).replace(",", "."))
+        return length_mm * math.pi * (diameter_mm / 2) ** 2 * density_g_cm3 / 1000
+    return None
 
 
 def history_path() -> Path:
@@ -59,6 +77,12 @@ def history_path() -> Path:
     else:
         base = Path(os.getenv("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
     return base / "kobra-osd" / "print-history.json"
+
+
+def printer_history_path(printer_key: str) -> Path:
+    """Return a stable private history file name without exposing the IP."""
+    digest = hashlib.sha256(printer_key.strip().encode("utf-8")).hexdigest()[:12]
+    return history_path().with_name(f"print-history-{digest}.json")
 
 
 def _clean(value: Any, limit: int = 240) -> str:
@@ -93,7 +117,19 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
     """Write portable UTF-8 CSV without internal IDs or connection details."""
     writer = csv.writer(stream, lineterminator="\n")
     writer.writerow(
-        ("completed_at_utc", "outcome", "job", "print_time", "material", "material_usage", "printer", "progress")
+        (
+            "completed_at_utc",
+            "outcome",
+            "job",
+            "print_time",
+            "material",
+            "material_usage",
+            "material_usage_unit",
+            "feed_unit",
+            "feed_slot",
+            "printer",
+            "progress",
+        )
     )
     for record in records:
         writer.writerow(
@@ -104,6 +140,9 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
                 record.print_time,
                 record.material,
                 record.material_usage,
+                record.material_usage_unit,
+                record.feed_unit if record.feed_unit is not None else "",
+                record.feed_slot if record.feed_slot is not None else "",
                 record.printer,
                 "" if record.progress is None else f"{record.progress:g}",
             )
@@ -115,8 +154,23 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
     outcomes = {name: 0 for name in ("completed", "cancelled", "failed")}
     durations: list[int] = []
     timestamps: list[datetime] = []
+    materials: dict[str, dict[str, Any]] = {}
+    feeders: dict[str, dict[str, Any]] = {}
     for record in records:
         outcomes[record.outcome] += 1
+        material = record.material.strip()
+        if material and material not in {"—", "-"}:
+            aggregate = materials.setdefault(material, {"records": 0, "usage_records": 0, "usage_grams": 0.0})
+            aggregate["records"] += 1
+            grams = usage_grams(record.material_usage, record.material_usage_unit)
+            if grams is not None:
+                aggregate["usage_records"] += 1
+                aggregate["usage_grams"] += grams
+                if record.feed_unit is not None and record.feed_slot is not None:
+                    feeder = f"ACE {record.feed_unit} · slot {record.feed_slot}"
+                    slot_total = feeders.setdefault(feeder, {"records": 0, "usage_grams": 0.0})
+                    slot_total["records"] += 1
+                    slot_total["usage_grams"] += grams
         match = DURATION_PATTERN.fullmatch(record.print_time.strip())
         if match:
             days, hours, minutes, seconds = match.groups()
@@ -140,6 +194,8 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
             "unknown_records": len(records) - len(durations),
             "known_total_seconds": sum(durations),
         },
+        "materials": {key: materials[key] for key in sorted(materials, key=str.casefold)},
+        "feeders": {key: feeders[key] for key in sorted(feeders)},
     }
 
 
@@ -203,6 +259,9 @@ class PrintRecord:
     material_usage: str = "—"
     printer: str = "—"
     progress: float | None = None
+    feed_unit: int | None = None
+    feed_slot: int | None = None
+    material_usage_unit: str = ""
 
     @classmethod
     def from_mapping(cls, value: Any) -> "PrintRecord | None":
@@ -221,8 +280,11 @@ class PrintRecord:
                 print_time=_clean(value.get("print_time"), 48) or "—",
                 material=_clean(value.get("material"), 80) or "—",
                 material_usage=_clean(value.get("material_usage"), 80) or "—",
+                material_usage_unit=_clean(value.get("material_usage_unit"), 8).lower(),
                 printer=_clean(value.get("printer"), 100) or "—",
                 progress=progress,
+                feed_unit=_bounded_optional_int(value.get("feed_unit")),
+                feed_slot=_bounded_optional_int(value.get("feed_slot")),
             )
             datetime.fromisoformat(record.completed_at)
             if not record.record_id or record.outcome not in {"completed", "cancelled", "failed"}:
@@ -403,6 +465,7 @@ class PrintHistoryTracker:
                 progress = None
         except (TypeError, ValueError, OverflowError):
             progress = None
+        feed = self._last_feed(source) or self._last_feed(self._active_snapshot)
         record = PrintRecord(
             record_id=uuid.uuid4().hex,
             job=self._value(getattr(source, "job", "")) or "—",
@@ -411,9 +474,31 @@ class PrintHistoryTracker:
             print_time=self._value(getattr(source, "print_time", "")) or "—",
             material=self._value(getattr(source, "filament_material", "")) or "—",
             material_usage=self._value(getattr(source, "supplies_usage", "")) or "—",
+            material_usage_unit=self._value(getattr(source, "supplies_usage_unit", "")),
             printer=self._value(getattr(source, "model", "")) or "—",
             progress=progress,
+            feed_unit=(getattr(feed, "feed_unit", None) or getattr(feed, "feed_box", None)) if feed else None,
+            feed_slot=getattr(feed, "feed_slot", None) if feed else None,
         )
         self._active_key = None
         self._active_snapshot = None
         return record
+
+    @staticmethod
+    def _last_feed(snapshot: Any) -> Any | None:
+        events = getattr(snapshot, "event_history", ()) or ()
+        for event in reversed(events):
+            source = str(getattr(event, "feed_source", "")).lower()
+            if source and getattr(event, "feed_slot", None) is not None:
+                return event
+        return None
+
+
+def _bounded_optional_int(value: Any) -> int | None:
+    if value is None or value == "":
+        return None
+    try:
+        result = int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return result if 0 <= result <= 100_000 else None

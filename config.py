@@ -37,6 +37,7 @@ class AppConfig:
     poll: int = 15
     fullscreen: bool = False
     camera: bool = False
+    notifications: bool = True
     history_retention_days: int = 180
     language: str = "ru"
     log_level: str = "INFO"
@@ -59,6 +60,7 @@ ENVIRONMENT_KEYS = {
     "poll": "KOBRA_POLL",
     "fullscreen": "KOBRA_FULLSCREEN",
     "camera": "KOBRA_CAMERA",
+    "notifications": "KOBRA_NOTIFICATIONS",
     "language": "KOBRA_LANGUAGE",
     "log_level": "KOBRA_LOG_LEVEL",
 }
@@ -142,7 +144,7 @@ def coerce_setting(key: str, value: Any) -> Any:
         if result not in {0, 30, 90, 180, 365}:
             raise ValueError("history retention must be 0, 30, 90, 180, or 365 days")
         return result
-    if key in {"fullscreen", "camera"}:
+    if key in {"fullscreen", "camera", "notifications"}:
         return _bool_value(value)
     raise KeyError(key)
 

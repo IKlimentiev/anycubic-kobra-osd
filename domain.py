@@ -151,6 +151,7 @@ class Snapshot:
     chamber_available: bool | None = None
     print_time: str = "—"
     supplies_usage: str = "—"
+    supplies_usage_unit: str = ""
     fan: str = "—"
     aux_fan: str = "—"
     box_fan: str = "—"
@@ -943,6 +944,18 @@ def _safe_string(value: Any, default: str = "—") -> str:
     return str(value) if value not in (None, "") else default
 
 
+def _usage_unit(value: Any) -> str:
+    """Return a unit only when the source includes one explicitly."""
+    if not isinstance(value, str):
+        return ""
+    text = value.strip().lower()
+    if text.endswith((" g", " gram", " grams", " г", " гр")):
+        return "g"
+    if text.endswith((" mm", " мм")):
+        return "mm"
+    return ""
+
+
 def _error_tuple_from_cloud(printer: Any) -> tuple[DeviceError, ...]:
     code = _int_value(pick(printer, "latest_error_code"))
     message = _safe_string(pick(printer, "latest_error_message", "latest_error_description"), "")
@@ -1025,6 +1038,7 @@ def cloud_snapshot(printer: Any) -> Snapshot:
         ),
         print_time=duration(pick(project, "print_time_elapsed_minutes")),
         supplies_usage=str(pick(project, "print_supplies_usage", default="—") or "—"),
+        supplies_usage_unit=_usage_unit(pick(project, "print_supplies_usage")),
         fan=fan_text(pick(project, "fan_speed_pct", default=pick(printer, "fan_speed_pct"))),
         aux_fan=fan_text(pick(project, "aux_fan_speed_pct", default=pick(printer, "aux_fan_speed_pct"))),
         box_fan=level_text(pick(project, "box_fan_level", default=pick(printer, "box_fan_level"))),
@@ -1133,6 +1147,7 @@ def lan_snapshot(
         chamber_available=chamber_available,
         print_time=duration(pick(display_job, "print_time", "elapsed_time", "time_elapsed")),
         supplies_usage=str(pick(display_job, "supplies_usage", "material_used", default="—")),
+        supplies_usage_unit=("mm" if pick(display_job, "supplies_usage", "material_used") is not None else ""),
         fan=fan_text(pick(state, "fans.fan_speed_pct", "fan_speed_pct")),
         aux_fan=fan_text(pick(state, "fans.aux_fan_speed_pct", "aux_fan_speed_pct")),
         box_fan=level_text(pick(state, "fans.box_fan_level", "box_fan_level")),
@@ -1230,6 +1245,9 @@ def format_telemetry_details(
         f"{labels.get('details_ai_fields', 'AI fields')}: {snapshot.ai_type} / {snapshot.ai_count} / {snapshot.ai_notice_type} / {snapshot.ai_sensitivity_level}",
         f"{labels.get('details_channel', 'Channel')}: {snapshot.channel_no if snapshot.channel_no is not None else '—'} / {', '.join(str(item) for item in snapshot.channel_loaded_slots) or '—'}",
     ]
+    reason = _printer_reason(snapshot, labels)
+    if reason:
+        lines.insert(4, f"{labels.get('details_pause_reason', 'Pause / error reason')}: {reason}")
     if snapshot.device_errors:
         lines.append(f"{labels.get('details_errors', 'Errors')}:")
         for item in snapshot.device_errors:
@@ -1287,3 +1305,25 @@ def format_telemetry_details(
             raw = event.state or event.job_state or event.phase or "—"
             lines.append(f"  {event.kind}: {raw}")
     return "\n".join(lines)
+
+
+def _printer_reason(snapshot: Snapshot, labels: Mapping[str, str]) -> str:
+    """Explain captured printer reason codes without guessing unknown ones."""
+    code = snapshot.error_code
+    message = snapshot.error_message
+    if code is None and not message and snapshot.device_errors:
+        code = snapshot.device_errors[-1].code
+        message = snapshot.device_errors[-1].message
+    if code is None and not message:
+        return ""
+    known = {
+        10401: "reason_user_paused",
+        10601: "reason_user_stopped",
+        # 11518 was captured on a Kobra 3; keep its label provisional for S1.
+        11518: "reason_filament_stuck",
+    }
+    if code in known:
+        return labels.get(known[code], message or str(code))
+    if message:
+        return message
+    return str(code) if code is not None else ""

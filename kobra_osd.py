@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
+import copy
 from importlib.metadata import PackageNotFoundError, version as package_version
 import json
 import logging
@@ -11,8 +13,10 @@ import math
 import os
 import queue
 import re
+import shutil
 import sys
 import sysconfig
+import subprocess
 import threading
 import time
 import webbrowser
@@ -20,7 +24,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from camera import CameraStream, build_camera_command, read_ppm_frame  # noqa: F401 - compatibility re-exports
+from camera import CameraStream, build_camera_command, capture_camera_snapshot, read_ppm_frame  # noqa: F401 - compatibility re-exports
 from config import CONFIG_KEYS, config_from_mapping, load_settings, normalize_settings, save_settings, setting_default
 from domain import (
     Snapshot,
@@ -52,9 +56,12 @@ from print_history import (
     PrintRecord,
     export_history_csv,
     read_history_records,
+    printer_history_path,
     summarize_history,
     write_history_csv,
 )
+from printer_files import extract_3mf_preview, format_file_catalog, list_printer_files
+from spool_inventory import set_spool_baseline, spool_summary
 from telemetry import CloudMonitor, Monitor, ReconnectBackoff, configure_runtime  # noqa: F401 - compatibility re-export
 from ui_tokens import OSD
 from worker_runtime import WorkerController
@@ -546,10 +553,15 @@ class GtkSettingsDialog:
         camera_check = self.Gtk.CheckButton(label=self.text["camera"])
         camera_check.set_active(bool(self.owner.args.camera))
         camera_check.get_style_context().add_class("kobra-check")
+        notifications_check = self.Gtk.CheckButton(label=self.text["notifications"])
+        notifications_check.set_active(bool(self.owner.args.notifications))
+        notifications_check.get_style_context().add_class("kobra-check")
         checks.pack_start(fullscreen_check, False, False, 0)
         checks.pack_start(camera_check, False, False, 0)
+        checks.pack_start(notifications_check, False, False, 0)
         self._check_fullscreen = fullscreen_check
         self._check_camera = camera_check
+        self._check_notifications = notifications_check
         self._advanced_visibility.append(checks)
         body.attach(checks, 0, row, 3, 1)
 
@@ -770,6 +782,7 @@ class GtkSettingsDialog:
             "poll": poll,
             "fullscreen": self._check_fullscreen.get_active(),
             "camera": self._check_camera.get_active() if mode == "lan" else False,
+            "notifications": self._check_notifications.get_active(),
             "language": self._combos["language"].get_active_id() or "ru",
             "log_level": self._combos["log_level"].get_active_id() or "INFO",
             "history_retention_days": int(self._combos["history_retention_days"].get_active_id() or "180"),
@@ -907,6 +920,14 @@ class GtkPrintHistory:
         self.summary_text.set_hexpand(True)
         self.summary_text.get_style_context().add_class("kobra-detail-text")
         summary.pack_start(self.summary_text, False, False, 0)
+        self.statistics_text = self.Gtk.Label(xalign=0)
+        self.statistics_text.set_line_wrap(True)
+        self.statistics_text.set_line_wrap_mode(owner.Pango.WrapMode.WORD_CHAR)
+        self.statistics_text.set_width_chars(58)
+        self.statistics_text.set_max_width_chars(58)
+        self.statistics_text.set_hexpand(True)
+        self.statistics_text.get_style_context().add_class("kobra-muted")
+        summary.pack_start(self.statistics_text, False, False, 0)
         root.pack_start(summary, False, False, 0)
 
         self.listbox = self.Gtk.ListBox()
@@ -955,6 +976,13 @@ class GtkPrintHistory:
         except ValueError:
             completed = record.completed_at
         usage = record.material_usage
+        if record.material_usage_unit and not usage.lower().endswith(record.material_usage_unit.lower()):
+            usage = f"{usage} {record.material_usage_unit}".strip()
+        feeder = (
+            f"ACE {record.feed_unit} · {self.owner.labels['history_feed_slot'].lower()} {record.feed_slot}"
+            if record.feed_unit is not None and record.feed_slot is not None
+            else "—"
+        )
         progress = f"{record.progress:.0f}%" if record.progress is not None else "—"
         return "\n".join(
             (
@@ -962,6 +990,7 @@ class GtkPrintHistory:
                 f"{labels['history_result']}: {result} · {completed} · {progress}",
                 f"{labels['history_duration']}: {self.owner._display_duration(record.print_time)}",
                 f"{labels['history_material']}: {record.material} · {labels['history_usage']}: {usage}",
+                f"{labels['history_feed_slot']}: {feeder}",
                 f"{labels['history_printer']}: {record.printer}",
             )
         )
@@ -981,6 +1010,29 @@ class GtkPrintHistory:
         records = self.owner.history_store.records
         self.clear_button.set_sensitive(bool(records))
         self.summary_text.set_text(self._format_summary(records[0]) if records else self.owner.labels["history_empty"])
+        statistics = summarize_history(records)
+        top_materials = sorted(
+            statistics["materials"].items(), key=lambda item: (-item[1]["records"], item[0].casefold())
+        )[:3]
+        material_summary = (
+            ", ".join(
+                f"{name} {values['usage_grams']:.1f} g" if values["usage_records"] else name
+                for name, values in top_materials
+            )
+            or self.owner.labels["history_no_usage"]
+        )
+        summary_text = self.owner.labels["history_statistics"].format(
+            count=statistics["record_count"], materials=material_summary
+        )
+        spools = spool_summary(records, printer_key=self.owner.args.ip)
+        if spools:
+            spool_lines = [
+                f"ACE {item['ace_unit']} · {item['slot']}: {item['estimated_remaining_grams']:.1f} g"
+                + (f" · {self.owner.labels['history_spool_low']}" if item["low"] else "")
+                for item in spools
+            ]
+            summary_text += "\n" + " · ".join(spool_lines)
+        self.statistics_text.set_text(summary_text)
         for child in self.listbox.get_children():
             self.listbox.remove(child)
         for record in records:
@@ -1028,6 +1080,7 @@ class GtkOSD:
     WIDTH = 520
     COMPACT_HEIGHT = 470
     CAMERA_HEIGHT = 780
+    _instances = 0
     BG = OSD.BG
     PANEL = OSD.PANEL
     CARD = OSD.CARD
@@ -1044,7 +1097,7 @@ class GtkOSD:
     PILL_RADIUS = OSD.PILL_RADIUS
     G = OSD.GRID
 
-    def __init__(self, args: argparse.Namespace):
+    def __init__(self, args: argparse.Namespace, *, history_path: Path | None = None):
         self.Gtk, self.Gdk, self.GdkPixbuf, self.GLib, self.Pango, self.PangoCairo = load_gtk_modules()
         self.args = args
         self.language = args.language
@@ -1053,7 +1106,7 @@ class GtkOSD:
         self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
         self.window.set_name("kobra-osd")
         self.window.get_style_context().add_class("kobra-window")
-        self.window.set_title("Kobra S1 OSD")
+        self.window.set_title(f"Kobra S1 OSD · {args.ip}" if getattr(args, "multi_printer", False) else "Kobra S1 OSD")
         self.window.set_decorated(False)
         self.window.set_resizable(False)
         self.window.set_keep_above(True)
@@ -1076,13 +1129,17 @@ class GtkOSD:
         self._closing = False
         self._updates: queue.Queue[Snapshot] = queue.Queue(maxsize=1)
         self._history_updates: queue.SimpleQueue[PrintRecord] = queue.SimpleQueue()
+        self._notification_updates: queue.SimpleQueue[tuple[str, str, str]] = queue.SimpleQueue()
         self._history_lock = threading.Lock()
+        self._last_notified_event: tuple[Any, ...] | None = None
         self._camera_frames: queue.Queue[bytes] = queue.Queue(maxsize=2)
         self._camera_pixbuf: Any = None
         self._camera_visible = True
         self._last_snapshot_at: float | None = None
         self.snapshot = Snapshot()
-        self.history_store = PrintHistoryStore(retention_days=getattr(args, "history_retention_days", 180))
+        self.history_store = PrintHistoryStore(
+            path=history_path, retention_days=getattr(args, "history_retention_days", 180)
+        )
         self.history_tracker = PrintHistoryTracker()
         self.area = self.Gtk.DrawingArea()
         self.area.set_size_request(self.WIDTH, self.CAMERA_HEIGHT if args.camera else self.COMPACT_HEIGHT)
@@ -1105,6 +1162,7 @@ class GtkOSD:
         self.area.grab_focus()
         self._install_timers()
         self._start_workers()
+        type(self)._instances += 1
 
     def _install_css(self) -> None:
         provider = self.Gtk.CssProvider()
@@ -1185,8 +1243,28 @@ class GtkOSD:
         self.camera = None
 
     def update(self, snapshot: Snapshot) -> None:
+        event = snapshot.last_event
         with self._history_lock:
             completed_print = self.history_tracker.observe(snapshot)
+            if self.args.notifications and event is not None and event.kind == "print" and event.meaningful:
+                signature = (
+                    snapshot.task_id if snapshot.task_id != "—" else snapshot.job,
+                    event.phase or event.job_state.lower(),
+                )
+                phase = event.phase or event.job_state.lower()
+                if signature != self._last_notified_event and phase in {
+                    "printing",
+                    "paused",
+                    "finished",
+                    "cancelled",
+                    "failed",
+                }:
+                    previous_phase = self._last_notified_event[1] if self._last_notified_event else ""
+                    self._last_notified_event = signature
+                    notification_phase = "resumed" if phase == "printing" and previous_phase == "paused" else phase
+                    self._notification_updates.put(
+                        (notification_phase, snapshot.job, event.message or snapshot.error_message)
+                    )
         if completed_print is not None:
             self._history_updates.put(completed_print)
         put_latest(self._updates, snapshot)
@@ -1206,6 +1284,12 @@ class GtkOSD:
     def _drain_updates(self) -> bool:
         changed = False
         history_changed = False
+        while True:
+            try:
+                phase, job, message = self._notification_updates.get_nowait()
+            except queue.Empty:
+                break
+            self._show_print_notification(phase, job, message)
         while True:
             try:
                 completed_print = self._history_updates.get_nowait()
@@ -1269,6 +1353,22 @@ class GtkOSD:
         except Exception:
             pass
         return True
+
+    def _show_print_notification(self, phase: str, job: str, message: str) -> None:
+        executable = shutil.which("notify-send")
+        title = self.labels.get(f"notification_{phase}")
+        if not executable or not title:
+            return
+        body = job if job and job != "—" else self.labels["details_title"]
+        if message:
+            body += f" · {message[:160]}"
+        command = [executable, "--app-name=Kobra S1 OSD", title, body]
+        if phase == "failed":
+            command.insert(1, "--urgency=critical")
+        try:
+            subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError as exc:
+            LOGGER.debug("Desktop notification unavailable: %s", type(exc).__name__)
 
     @staticmethod
     def _hex_rgba(color: str) -> tuple[float, float, float, float]:
@@ -1798,8 +1898,9 @@ class GtkOSD:
             self.history_window = None
         self._stop_workers()
         self.window.destroy()
+        type(self)._instances = max(0, type(self)._instances - 1)
         main_level = getattr(self.Gtk, "main_level", lambda: 0)
-        if main_level() > 0:
+        if main_level() > 0 and type(self)._instances == 0:
             self.Gtk.main_quit()
 
 
@@ -1824,8 +1925,47 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     history_actions.add_argument(
         "--history-summary", action="store_true", help="вывести JSON-сводку локальной истории и завершить работу"
     )
+    history_actions.add_argument(
+        "--list-files", action="store_true", help="получить read-only список файлов локального хранилища принтера"
+    )
+    history_actions.add_argument(
+        "--extract-preview", metavar="3MF", help="извлечь PNG-превью из локального sliced .3mf файла"
+    )
+    history_actions.add_argument(
+        "--spool-set",
+        nargs=3,
+        metavar=("ACE", "SLOT", "GRAMS"),
+        help="задать текущий остаток катушки, например --spool-set 1 2 640",
+    )
+    parser.add_argument(
+        "--spool-density",
+        type=float,
+        metavar="G_CM3",
+        help="плотность пластика для перевода расхода LAN из миллиметров в граммы",
+    )
+    parser.add_argument(
+        "--filament-diameter",
+        type=float,
+        default=1.75,
+        metavar="MM",
+        help="диаметр филамента для оценки массы (по умолчанию 1.75 mm)",
+    )
+    history_actions.add_argument(
+        "--spool-summary", action="store_true", help="показать оценку остатка по сохранённым расходам в граммах"
+    )
+    history_actions.add_argument(
+        "--camera-snapshot", metavar="PNG", help="сохранить один кадр локальной камеры (нужен ffmpeg и --camera-url)"
+    )
+    parser.add_argument("--preview-output", metavar="PNG", help="путь для --extract-preview (по умолчанию рядом с 3MF)")
     parser.add_argument("--mode", choices=("lan", "cloud"), default=default("mode", "lan"), help="источник данных")
     parser.add_argument("--ip", default=default("ip", ""), help="IP принтера для LAN-режима")
+    parser.add_argument(
+        "--additional-ip",
+        action="append",
+        default=[],
+        metavar="IP",
+        help="дополнительный принтер в LAN-режиме; параметр можно повторять",
+    )
     parser.add_argument(
         "--cloud-auth-mode",
         choices=("web", "slicer", "android"),
@@ -1858,6 +1998,10 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     )
     camera.add_argument("--no-camera", dest="camera", action="store_false")
     parser.set_defaults(camera=bool(default("camera", False)))
+    notifications = parser.add_mutually_exclusive_group()
+    notifications.add_argument("--notifications", dest="notifications", action="store_true")
+    notifications.add_argument("--no-notifications", dest="notifications", action="store_false")
+    parser.set_defaults(notifications=bool(default("notifications", True)))
     parser.set_defaults(history_retention_days=default("history_retention_days", 180))
     parser.add_argument(
         "--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default=default("log_level", "INFO")
@@ -1873,7 +2017,9 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
 
 def main() -> None:
     local_history_requested = any(
-        argument in {"--export-history", "--history-summary"} or argument.startswith("--export-history=")
+        argument in {"--export-history", "--history-summary"}
+        or argument.startswith(("--export-history=", "--extract-preview="))
+        or argument in {"--extract-preview"}
         for argument in sys.argv[1:]
     )
     parser = build_parser(stored={} if local_history_requested else None)
@@ -1892,12 +2038,70 @@ def main() -> None:
         summary = summarize_history(read_history_records())
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return
+    if args.extract_preview:
+        source = Path(args.extract_preview).expanduser()
+        destination = Path(args.preview_output).expanduser() if args.preview_output else source.with_suffix(".png")
+        if not extract_3mf_preview(source, destination):
+            parser.error("не удалось найти допустимую PNG-миниатюру в 3MF")
+        print(destination)
+        return
+    if args.spool_set:
+        try:
+            unit, slot = int(args.spool_set[0]), int(args.spool_set[1])
+            remaining = float(args.spool_set[2].replace(",", "."))
+            set_spool_baseline(
+                unit,
+                slot,
+                remaining,
+                printer_key=args.ip,
+                density_g_cm3=args.spool_density,
+                diameter_mm=args.filament_diameter,
+            )
+        except (ValueError, OSError) as exc:
+            parser.error(f"не удалось сохранить остаток катушки: {exc}")
+        print(
+            json.dumps(
+                {
+                    "ace_unit": unit,
+                    "slot": slot,
+                    "remaining_grams": remaining,
+                    "density_g_cm3": args.spool_density,
+                    "diameter_mm": args.filament_diameter,
+                },
+                ensure_ascii=False,
+            )
+        )
+        return
+    if args.spool_density is not None and not args.spool_set:
+        parser.error("--spool-density используется вместе с --spool-set")
+    if args.spool_summary:
+        print(json.dumps(spool_summary(read_history_records(), printer_key=args.ip), ensure_ascii=False, indent=2))
+        return
+    if args.camera_snapshot:
+        if not args.camera_url:
+            parser.error("укажите локальный URL через --camera-url или настройку KOBRA_CAMERA_URL")
+        try:
+            capture_camera_snapshot(args.camera_url, Path(args.camera_snapshot))
+        except Exception as exc:
+            parser.error(f"не удалось сохранить кадр камеры: {type(exc).__name__}")
+        print(Path(args.camera_snapshot).expanduser())
+        return
     try:
         config = config_from_mapping({key: getattr(args, key) for key in CONFIG_KEYS})
         for key in CONFIG_KEYS:
             setattr(args, key, getattr(config, key))
     except (AttributeError, TypeError, ValueError) as exc:
         parser.error(str(exc))
+    if args.list_files:
+        if args.mode != "lan":
+            parser.error("--list-files доступен только в LAN-режиме")
+        if not args.ip:
+            parser.error("укажите --ip принтера для --list-files")
+        try:
+            print(format_file_catalog(asyncio.run(list_printer_files(args.ip))))
+        except Exception as exc:
+            parser.error(f"не удалось получить список файлов принтера: {exc}")
+        return
     logging.basicConfig(level=getattr(logging, args.log_level), format="%(asctime)s %(levelname)s %(message)s")
     if not 0.25 <= args.opacity <= 1:
         parser.error("--opacity должен быть от 0.25 до 1.0")
@@ -1905,13 +2109,36 @@ def main() -> None:
         parser.error("--poll должен быть не меньше 1 секунды")
     if args.mode == "cloud" and args.camera:
         parser.error("--camera сейчас доступна только в LAN-режиме")
-    app = GtkOSD(args)
+    additional_ips = list(dict.fromkeys(ip.strip() for ip in args.additional_ip if ip.strip()))
+    if additional_ips and args.mode != "lan":
+        parser.error("--additional-ip доступен только в LAN-режиме")
+    if additional_ips and not args.ip:
+        parser.error("укажите основной --ip вместе с --additional-ip")
+    if args.ip in additional_ips:
+        parser.error("--ip и --additional-ip должны указывать разные принтеры")
+    args.multi_printer = bool(additional_ips)
+    apps = [GtkOSD(args)]
+    geometry_match = re.fullmatch(r"(\d+x\d+)([+-]\d+)?([+-]\d+)?", args.geometry)
+    dimensions = geometry_match.group(1) if geometry_match else "520x470"
+    base_x = int(geometry_match.group(2) or "+20") if geometry_match else 20
+    base_y = int(geometry_match.group(3) or "+20") if geometry_match else 20
     try:
-        app.Gtk.main()
+        for index, ip in enumerate(additional_ips, start=1):
+            device_args = copy.copy(args)
+            device_args.ip = ip
+            device_args.geometry = f"{dimensions}+{base_x + 540 * index}+{base_y + 24 * index}"
+            apps.append(GtkOSD(device_args, history_path=printer_history_path(ip)))
+    except Exception:
+        for app in apps:
+            app.close()
+        raise
+    try:
+        apps[0].Gtk.main()
     except KeyboardInterrupt:
         # systemd's user unit intentionally uses SIGINT so workers have a
         # chance to stop their network and ffmpeg loops before exit.
-        app.close()
+        for app in apps:
+            app.close()
 
 
 if __name__ == "__main__":
