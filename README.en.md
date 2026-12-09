@@ -99,6 +99,16 @@ When no filename is provided, CSV is written to standard output, for example:
 provided, the app creates it with owner-only permissions; redirected output
 uses the shell's `umask` settings.
 
+For machine-readable outcome and duration counts, print a JSON summary:
+
+```bash
+.venv/bin/kobra-osd --history-summary
+```
+
+Durations are totaled only when they use a recognized format; unknown values
+are counted separately. Material usage is not totaled because printers may
+report it in different units.
+
 Cloud tokens are kept in Secret Service when available, otherwise in the
 protected settings file. Camera streaming is local to the printer LAN.
 

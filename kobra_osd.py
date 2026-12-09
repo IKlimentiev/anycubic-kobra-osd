@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from importlib.metadata import PackageNotFoundError, version as package_version
+import json
 import logging
 import math
 import os
@@ -51,6 +52,7 @@ from print_history import (
     PrintRecord,
     export_history_csv,
     read_history_records,
+    summarize_history,
     write_history_csv,
 )
 from telemetry import CloudMonitor, Monitor, ReconnectBackoff, configure_runtime  # noqa: F401 - compatibility re-export
@@ -1811,12 +1813,16 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {APP_VERSION}")
-    parser.add_argument(
+    history_actions = parser.add_mutually_exclusive_group()
+    history_actions.add_argument(
         "--export-history",
         nargs="?",
         const="-",
         metavar="CSV",
         help="экспортировать локальную историю в CSV; без CSV выводить в stdout",
+    )
+    history_actions.add_argument(
+        "--history-summary", action="store_true", help="вывести JSON-сводку локальной истории и завершить работу"
     )
     parser.add_argument("--mode", choices=("lan", "cloud"), default=default("mode", "lan"), help="источник данных")
     parser.add_argument("--ip", default=default("ip", ""), help="IP принтера для LAN-режима")
@@ -1866,10 +1872,11 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
 
 
 def main() -> None:
-    export_requested = any(
-        argument == "--export-history" or argument.startswith("--export-history=") for argument in sys.argv[1:]
+    local_history_requested = any(
+        argument in {"--export-history", "--history-summary"} or argument.startswith("--export-history=")
+        for argument in sys.argv[1:]
     )
-    parser = build_parser(stored={} if export_requested else None)
+    parser = build_parser(stored={} if local_history_requested else None)
     args = parser.parse_args()
     if args.export_history is not None:
         records = read_history_records()
@@ -1880,6 +1887,10 @@ def main() -> None:
                 export_history_csv(Path(args.export_history), records)
             except (OSError, ValueError) as exc:
                 parser.error(f"не удалось сохранить CSV: {exc}")
+        return
+    if args.history_summary:
+        summary = summarize_history(read_history_records())
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
         return
     try:
         config = config_from_mapping({key: getattr(args, key) for key in CONFIG_KEYS})

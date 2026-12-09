@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import re
 import sys
 import tempfile
 import uuid
@@ -46,6 +47,7 @@ TERMINAL_OUTCOMES = {
     "failed": "failed",
 }
 MISSING = {"", "—", "-", "none", "null"}
+DURATION_PATTERN = re.compile(r"(?:(\d+)\s+(?:days?|д)\s*,?\s*)?(\d+):([0-5]\d):([0-5]\d)$", re.IGNORECASE)
 
 
 def history_path() -> Path:
@@ -106,6 +108,39 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
                 "" if record.progress is None else f"{record.progress:g}",
             )
         )
+
+
+def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
+    """Return deterministic aggregate counts and only parseable duration totals."""
+    outcomes = {name: 0 for name in ("completed", "cancelled", "failed")}
+    durations: list[int] = []
+    timestamps: list[datetime] = []
+    for record in records:
+        outcomes[record.outcome] += 1
+        match = DURATION_PATTERN.fullmatch(record.print_time.strip())
+        if match:
+            days, hours, minutes, seconds = match.groups()
+            durations.append(int(days or 0) * 86400 + int(hours) * 3600 + int(minutes) * 60 + int(seconds))
+        try:
+            timestamp = datetime.fromisoformat(record.completed_at)
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=UTC)
+            timestamps.append(timestamp.astimezone(UTC))
+        except ValueError:
+            continue
+    return {
+        "record_count": len(records),
+        "outcomes": outcomes,
+        "completed_at_utc": {
+            "oldest": min(timestamps).isoformat(timespec="seconds") if timestamps else None,
+            "newest": max(timestamps).isoformat(timespec="seconds") if timestamps else None,
+        },
+        "print_duration": {
+            "known_records": len(durations),
+            "unknown_records": len(records) - len(durations),
+            "known_total_seconds": sum(durations),
+        },
+    }
 
 
 def export_history_csv(destination: Path, records: tuple["PrintRecord", ...]) -> None:
