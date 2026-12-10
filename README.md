@@ -215,6 +215,14 @@ read-only запрос (LAN Mode):
 .venv/bin/kobra-osd --extract-preview model.gcode.3mf
 ```
 
+В LAN-режиме кнопка управления в заголовке (или клавиша `C`) отправляет Pause,
+Resume, Stop, Finish подачи из ACE Pro, подсветку, целевую температуру сопла и
+стола и режим скорости печати по активному MQTT-соединению OSD. Stop, Finish
+и изменение температуры требуют подтверждения. Температура ограничена 0–300°C
+для сопла и 0–110°C для стола. Скорость доступна только во время печати.
+Команды ACE Finish и смены режима скорости описаны сообществом; их поведение
+зависит от прошивки. OSD не запускает печать и не отправляет G-code.
+
 Один кадр локальной камеры можно сохранить отдельно (используется настроенный
 URL камеры; нужен `ffmpeg`):
 
@@ -670,6 +678,15 @@ have its embedded preview extracted to PNG:
 ```bash
 .venv/bin/kobra-osd --extract-preview model.gcode.3mf
 ```
+
+In LAN mode, the controls icon in the header (or `C`) sends Pause, Resume,
+Stop, ACE Pro feed Finish, light commands, nozzle and bed target temperatures,
+and the print speed mode over the OSD's existing MQTT connection. Stop, Finish,
+and temperature changes require confirmation. Temperature inputs are bounded
+to 0–300°C for the nozzle and 0–110°C for the bed; speed mode is available only
+while printing. ACE Finish and speed mode use community documented commands,
+whose behavior may depend on firmware. The OSD does not start prints or send
+G-code.
 
 Save one frame from the local camera using its configured URL (requires
 `ffmpeg`):

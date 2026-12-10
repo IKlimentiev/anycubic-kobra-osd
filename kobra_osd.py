@@ -1598,7 +1598,9 @@ class GtkOSD:
         self.area = self.Gtk.DrawingArea()
         self.area.set_size_request(self.WIDTH, self.CAMERA_HEIGHT if args.camera else self.COMPACT_HEIGHT)
         self.area.set_can_focus(True)
-        self.area.set_tooltip_text(f"{self.labels['details_hint']} · {self.labels['history_hint']}")
+        self.area.set_tooltip_text(
+            f"{self.labels['details_hint']} · {self.labels['history_hint']} · {self.labels['controls']} (C)"
+        )
         self.area.add_events(
             self.Gdk.EventMask.BUTTON_PRESS_MASK
             | self.Gdk.EventMask.POINTER_MOTION_MASK
@@ -1667,7 +1669,7 @@ class GtkOSD:
     def _start_workers(self) -> None:
         def monitor_factory(stop_event: threading.Event, publish: Callable[[Snapshot], None]) -> Monitor | CloudMonitor:
             if self.args.mode == "cloud":
-                return CloudMonitor(
+                monitor = CloudMonitor(
                     token=self.args.cloud_token,
                     auth_mode=self.args.cloud_auth_mode,
                     region=self.args.cloud_region,
@@ -1677,7 +1679,10 @@ class GtkOSD:
                     publish=publish,
                     stop_event=stop_event,
                 )
-            return Monitor(self.args.ip, self.args.poll, publish, stop_event)
+            else:
+                monitor = Monitor(self.args.ip, self.args.poll, publish, stop_event)
+            self._monitor = monitor
+            return monitor
 
         def camera_factory(stop_event: threading.Event, publish: Callable[[bytes], None]) -> CameraStream:
             url = getattr(self.args, "camera_url", "") or f"http://{self.args.ip}:18088/flv"
@@ -2081,6 +2086,7 @@ class GtkOSD:
             width=205,
         )
         self._draw_history_icon(cr, 306, self.G.HEADER_CENTER_Y)
+        self._text(cr, "⌘", 262, self.G.HEADER_CENTER_Y, 12, self.MUTED, anchor="center")
         self._text(cr, "⚙", 350, self.G.HEADER_CENTER_Y, 12, self.MUTED, anchor="center")
         self._text(cr, "×", 490, self.G.HEADER_CENTER_Y, 14, self.MUTED, anchor="center")
 
@@ -2271,6 +2277,9 @@ class GtkOSD:
         if self.G.HISTORY_HIT.contains(event.x, event.y):
             self.open_history()
             return True
+        if self.G.CONTROLS_HIT.contains(event.x, event.y):
+            self.open_controls()
+            return True
         if self.G.CLOSE_HIT.contains(event.x, event.y):
             self.close()
             return True
@@ -2286,6 +2295,7 @@ class GtkOSD:
         hand = (
             self.G.SETTINGS_HIT.contains(event.x, event.y)
             or self.G.HISTORY_HIT.contains(event.x, event.y)
+            or self.G.CONTROLS_HIT.contains(event.x, event.y)
             or self.G.CLOSE_HIT.contains(event.x, event.y)
             or self.G.STATUS.contains(event.x, event.y)
         )
@@ -2308,6 +2318,9 @@ class GtkOSD:
         if event.keyval in (self.Gdk.KEY_h, self.Gdk.KEY_H):
             self.open_history()
             return True
+        if event.keyval in (self.Gdk.KEY_c, self.Gdk.KEY_C):
+            self.open_controls()
+            return True
         return False
 
     def open_settings(self, *_args: Any) -> None:
@@ -2327,6 +2340,156 @@ class GtkOSD:
             self.history_window.present()
             return
         GtkPrintHistory(self)
+
+    def open_controls(self, *_args: Any) -> None:
+        if self.args.mode != "lan":
+            self._show_control_notice(self.labels["control_unavailable"])
+            return
+        Gtk = self.Gtk
+        dialog = Gtk.Dialog(title=self.labels["controls_title"], transient_for=self.window, flags=0)
+        dialog.set_default_size(400, -1)
+        dialog.add_button(self.labels["control_close"], Gtk.ResponseType.CLOSE)
+        body = dialog.get_content_area()
+        body.set_spacing(8)
+        status = Gtk.Label(label=self.labels["controls_ready"], xalign=0)
+        body.pack_start(status, False, False, 8)
+
+        client = getattr(self._monitor, "_client", None) if self._monitor else None
+        connected = bool(client is not None and client.is_connected)
+        status.set_text(self.labels["controls_ready"] if connected else self.labels["control_unavailable"])
+        printing = self.snapshot.status in ("Печать", "Занят")
+        paused = self.snapshot.status == "Пауза"
+        controls: list[tuple[str, str, bool, bool]] = [
+            ("control_pause", "pause", connected and printing, False),
+            ("control_resume", "resume", connected and paused, False),
+            ("control_stop", "stop", connected and (printing or paused or self.snapshot.status == "Занят"), True),
+        ]
+        ace_target = next(
+            (
+                (box.box_id, slot.index)
+                for box in self.snapshot.ace_boxes
+                if box.box_id is not None
+                for slot in box.slots
+                if slot.loaded and slot.index is not None
+            ),
+            None,
+        )
+        controls.append(("control_finish_ace", "ace_finish", connected and ace_target is not None, True))
+        controls.extend(
+            (("control_light_on", "light_on", connected, False), ("control_light_off", "light_off", connected, False))
+        )
+        for label_key, command, enabled, confirm in controls:
+            button = Gtk.Button(label=self.labels[label_key])
+            button.set_sensitive(enabled)
+            options = {"box_id": ace_target[0], "slot_index": ace_target[1]} if command == "ace_finish" and ace_target else {}
+            button.connect("clicked", self._dispatch_printer_command, command, dialog, status, confirm, options)
+            body.pack_start(button, False, False, 0)
+
+        def target_value(value: str) -> float:
+            try:
+                return float(value.removesuffix("°C").strip())
+            except ValueError:
+                return 0
+
+        for action, label_key, current, upper in (
+            ("set_nozzle_temp", "control_nozzle_target", self.snapshot.nozzle_target, 300),
+            ("set_bed_temp", "control_bed_target", self.snapshot.bed_target, 110),
+        ):
+            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+            row.pack_start(Gtk.Label(label=self.labels[label_key], xalign=0), True, True, 0)
+            value = Gtk.SpinButton.new_with_range(0, upper, 1)
+            value.set_numeric(True)
+            value.set_value(min(upper, max(0, target_value(current))))
+            value.set_digits(0)
+            row.pack_start(value, False, False, 0)
+            row.pack_start(Gtk.Label(label="°C"), False, False, 0)
+            apply = Gtk.Button(label=self.labels["control_apply"])
+            apply.set_sensitive(connected)
+            apply.connect("clicked", self._dispatch_printer_command, action, dialog, status, True, value)
+            row.pack_start(apply, False, False, 0)
+            body.pack_start(row, False, False, 0)
+
+        speed_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        speed_row.pack_start(Gtk.Label(label=self.labels["control_speed_mode"], xalign=0), True, True, 0)
+        speed = Gtk.ComboBoxText()
+        for mode, key in ((1, "silent"), (2, "standard"), (3, "sport")):
+            speed.append(str(mode), self.labels[key])
+        speed.set_active_id(str(self.snapshot.speed_mode_raw or 2))
+        speed_row.pack_start(speed, False, False, 0)
+        apply_speed = Gtk.Button(label=self.labels["control_apply"])
+        apply_speed.set_sensitive(connected and printing and self.snapshot.task_id not in {"", "—"})
+        apply_speed.connect("clicked", self._dispatch_printer_command, "set_speed_mode", dialog, status, False, speed)
+        speed_row.pack_start(apply_speed, False, False, 0)
+        body.pack_start(speed_row, False, False, 0)
+        dialog.connect("response", lambda *_args: dialog.destroy())
+        dialog.show_all()
+
+    def _dispatch_printer_command(
+        self, _button: Any, action: str, dialog: Any, status: Any, confirm: bool, value: Any
+    ) -> None:
+        if confirm:
+            label = {
+                "stop": "control_confirm_stop",
+                "ace_finish": "control_confirm_finish",
+                "set_nozzle_temp": "control_confirm_temperature",
+                "set_bed_temp": "control_confirm_temperature",
+            }[action]
+            question = self.Gtk.MessageDialog(
+                transient_for=dialog,
+                modal=True,
+                message_type=self.Gtk.MessageType.WARNING,
+                buttons=self.Gtk.ButtonsType.CANCEL,
+                text=self.labels[label],
+            )
+            button_label = {
+                "stop": "control_stop",
+                "ace_finish": "control_finish_ace",
+                "set_nozzle_temp": "control_apply",
+                "set_bed_temp": "control_apply",
+            }[action]
+            question.add_button(self.labels[button_label], self.Gtk.ResponseType.ACCEPT)
+            accepted = question.run() == self.Gtk.ResponseType.ACCEPT
+            question.destroy()
+            if not accepted:
+                return
+        try:
+            if self._monitor is None:
+                raise RuntimeError(self.labels["control_unavailable"])
+            if action == "ace_finish":
+                options = value or {}
+            elif action in {"set_nozzle_temp", "set_bed_temp"}:
+                options = {"target_temp": value.get_value_as_int()}
+            elif action == "set_speed_mode":
+                options = {"speed_mode": int(value.get_active_id())}
+            else:
+                options = {}
+            future = self._monitor.command(action, **options)
+        except Exception as exc:
+            status.set_text(f"{self.labels['control_error']}: {exc}")
+            return
+
+        def poll() -> bool:
+            if not future.done():
+                return True
+            try:
+                future.result()
+                status.set_text(self.labels["control_sent"])
+            except Exception as exc:
+                status.set_text(f"{self.labels['control_error']}: {exc}")
+            return False
+
+        self.GLib.timeout_add(100, poll)
+
+    def _show_control_notice(self, message: str) -> None:
+        dialog = self.Gtk.MessageDialog(
+            transient_for=self.window,
+            modal=True,
+            message_type=self.Gtk.MessageType.INFO,
+            buttons=self.Gtk.ButtonsType.OK,
+            text=message,
+        )
+        dialog.run()
+        dialog.destroy()
 
     def open_spools(self, *_args: Any) -> None:
         if self.spools_window is not None:
@@ -2420,7 +2583,9 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         help="задать текущий остаток катушки, например --spool-set 1 2 640",
     )
     history_actions.add_argument("--spool-list", action="store_true", help="показать локальный каталог катушек")
-    history_actions.add_argument("--spool-ledger", metavar="ID", help="показать журнал перемещений и взвешивания катушки")
+    history_actions.add_argument(
+        "--spool-ledger", metavar="ID", help="показать журнал перемещений и взвешивания катушки"
+    )
     history_actions.add_argument(
         "--spool-add", nargs=2, metavar=("MATERIAL", "COLOR"), help="добавить катушку в локальный каталог"
     )
@@ -2459,7 +2624,9 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     parser.add_argument("--spool-remaining", type=float, default=1000.0, metavar="GRAMS", help="остаток новой катушки")
     parser.add_argument("--spool-full", type=float, metavar="GRAMS", help="масса нового филамента на полной катушке")
     parser.add_argument("--spool-price", metavar="AMOUNT", help="цена полной массы филамента, например 24.90")
-    parser.add_argument("--spool-currency", default="", metavar="CODE", help="трёхбуквенный код валюты цены, например RUB")
+    parser.add_argument(
+        "--spool-currency", default="", metavar="CODE", help="трёхбуквенный код валюты цены, например RUB"
+    )
     parser.add_argument("--spool-empty", type=float, metavar="GRAMS", help="масса пустой катушки")
     parser.add_argument("--spool-material-brand", default="", metavar="BRAND", help="производитель филамента")
     parser.add_argument("--spool-sku", default="", metavar="SKU", help="артикул или обозначение катушки")
@@ -2547,7 +2714,8 @@ def main() -> None:
         argument in {"--export-history", "--history-summary"}
         or argument.startswith(("--export-history=", "--extract-preview="))
         or argument in {"--extract-preview"}
-        or argument in {
+        or argument
+        in {
             "--spool-list",
             "--spool-ledger",
             "--spool-add",

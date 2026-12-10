@@ -58,6 +58,7 @@ class LayoutGrid:
     PANEL = GridRect(10, 10, 500, 450)
     SETTINGS_HIT = GridRect(334, 14, 32, 32)
     HISTORY_HIT = GridRect(290, 14, 32, 32)
+    CONTROLS_HIT = GridRect(246, 14, 32, 32)
     CLOSE_HIT = GridRect(474, 14, 32, 32)
     STATUS = GridRect(374, 20, 96, 24)
     METRIC_CARDS = (
@@ -108,6 +109,7 @@ class LayoutGrid:
             cls.PANEL,
             cls.SETTINGS_HIT,
             cls.HISTORY_HIT,
+            cls.CONTROLS_HIT,
             cls.CLOSE_HIT,
             cls.STATUS,
             cls.PROGRESS_TRACK,
@@ -122,6 +124,7 @@ class LayoutGrid:
         return (
             ("settings_hit", cls.SETTINGS_HIT),
             ("history_hit", cls.HISTORY_HIT),
+            ("controls_hit", cls.CONTROLS_HIT),
             ("close_hit", cls.CLOSE_HIT),
             ("status", cls.STATUS),
             ("progress_track", cls.PROGRESS_TRACK),

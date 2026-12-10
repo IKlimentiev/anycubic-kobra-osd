@@ -36,8 +36,12 @@ observations distinct. Update `PRINTER_COMPATIBILITY.md` and
 serial numbers, printer names, IP addresses, and other identifying details from
 logs and protocol samples before attaching them to an issue.
 
-The OSD is read-only. Changes must not send commands that move, heat, calibrate,
-or otherwise control a printer unless the project scope is explicitly changed.
+Telemetry and inventory features must remain read-only. The explicitly scoped
+LAN controls in the GTK controls dialog may pause, resume, or stop a print,
+finish an ACE filament feed, change the printer light, set target temperatures,
+and select a print speed mode. Keep these controls limited to documented or
+clearly identified community commands, require confirmation for consequential
+changes, and never send a printer command during automated checks.
 
 ## Pull requests and commit messages
 
@@ -95,9 +99,13 @@ xvfb-run -a .venv/bin/python -m pytest -q tests/test_gtk_smoke.py
 Перед публикацией логов и протокольных примеров удаляйте токены, серийные
 номера, имена принтеров, IP-адреса и другие идентифицирующие данные.
 
-OSD работает только на чтение. Изменения не должны отправлять команды движения,
-нагрева, калибровки или иного управления принтером, если область проекта явно
-не будет изменена.
+Телеметрия и складские функции должны оставаться только на чтение. Явно
+обозначенное управление по LAN в диалоге GTK может ставить печать на паузу,
+продолжать или останавливать её, завершать подачу филамента ACE, переключать
+подсветку, задавать целевые температуры и выбирать режим скорости. Используйте
+только документированные или явно обозначенные community-команды, запрашивайте
+подтверждение для значимых изменений и никогда не отправляйте команды принтеру
+во время автоматических проверок.
 
 ## Pull request и сообщения коммитов
 

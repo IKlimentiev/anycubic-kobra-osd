@@ -9,6 +9,7 @@ network workers to be tested and evolved independently.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import logging
 import random
 import threading
@@ -146,6 +147,79 @@ class Monitor:
         self.stop_event = stop_event
         self.metrics = metrics
         self.last_error: KobraError | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._client: Any | None = None
+
+    def command(
+        self,
+        action: str,
+        *,
+        box_id: int | None = None,
+        slot_index: int | None = None,
+        target_temp: int | None = None,
+        speed_mode: int | None = None,
+    ) -> concurrent.futures.Future[str]:
+        """Schedule a supported LAN control on the monitor's existing MQTT connection."""
+        loop, client = self._loop, self._client
+        if loop is None or client is None or not client.is_connected:
+            future: concurrent.futures.Future[str] = concurrent.futures.Future()
+            future.set_exception(RuntimeError("Printer is not connected in LAN mode"))
+            return future
+
+        async def send() -> str:
+            if action in {"pause", "resume", "stop"}:
+                return await getattr(client, action)()
+            if action == "ace_finish":
+                if box_id is None or slot_index is None:
+                    raise ValueError("ACE box and loaded slot are required")
+                from anycubic_lan import ReportKind
+
+                return await client.send_command(
+                    ReportKind.MULTI_COLOR_BOX,
+                    "feedFilament",
+                    {"multi_color_box": [{"id": box_id, "feed_status": {"slot_index": slot_index, "type": 3}}]},
+                )
+            if action in {"set_nozzle_temp", "set_bed_temp"}:
+                if target_temp is None:
+                    raise ValueError("A target temperature is required")
+                if action == "set_nozzle_temp":
+                    if not 0 <= target_temp <= 300:
+                        raise ValueError("Nozzle target must be between 0 and 300 °C")
+                    kind = 0
+                    nozzle, bed = target_temp, 0
+                else:
+                    if not 0 <= target_temp <= 110:
+                        raise ValueError("Bed target must be between 0 and 110 °C")
+                    kind = 1
+                    nozzle, bed = 0, target_temp
+                from anycubic_lan import ReportKind
+
+                return await client.send_command(
+                    ReportKind.TEMPERATURE,
+                    "set",
+                    {"type": kind, "target_nozzle_temp": nozzle, "target_hotbed_temp": bed},
+                )
+            if action == "set_speed_mode":
+                if speed_mode not in {1, 2, 3}:
+                    raise ValueError("Speed mode must be 1 (silent), 2 (standard), or 3 (sport)")
+                job = getattr(getattr(client, "state", None), "job", None)
+                task_id = getattr(job, "task_id", None)
+                if task_id is None:
+                    raise RuntimeError("No active print job")
+                from anycubic_lan import ReportKind
+
+                return await client.send_command(
+                    ReportKind.PRINT,
+                    "update",
+                    {"taskid": str(task_id), "settings": {"print_speed_mode": speed_mode}},
+                )
+            if action == "light_on":
+                return await client.light_on()
+            if action == "light_off":
+                return await client.light_off()
+            raise ValueError(f"Unsupported printer action: {action}")
+
+        return asyncio.run_coroutine_threadsafe(send(), loop)
 
     async def _wait(self, seconds: float) -> None:
         # Do not use asyncio.to_thread here: asyncio.run() waits for its
@@ -160,6 +234,7 @@ class Monitor:
             await asyncio.sleep(min(0.25, remaining))
 
     async def run(self) -> None:
+        self._loop = asyncio.get_running_loop()
         backoff = ReconnectBackoff()
         while not self.stop_event.is_set():
             client = None
@@ -220,6 +295,7 @@ class Monitor:
                     lambda up: self.publish(_snapshot(connected=up, status="Онлайн" if up else "Связь потеряна"))
                 )
                 await client.connect()
+                self._client = client
                 backoff.reset()
                 self.last_error = None
                 while not self.stop_event.is_set():
@@ -238,11 +314,14 @@ class Monitor:
                 self.publish(_snapshot(status="Нет связи", error=message[:90]))
                 await self._wait(backoff.next_delay())
             finally:
+                if self._client is client:
+                    self._client = None
                 if client is not None:
                     try:
                         await client.disconnect()
                     except Exception:
                         LOGGER.debug("LAN client disconnect failed", exc_info=True)
+        self._loop = None
 
 
 class CloudMonitor:
