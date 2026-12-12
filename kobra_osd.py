@@ -63,6 +63,7 @@ from material_drying import (
     add_profile,
     list_drying_reminders,
     list_profiles,
+    remove_drying_reminder,
     record_spool_drying,
     remove_profile,
     set_drying_reminder,
@@ -2819,6 +2820,9 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     )
     history_actions.add_argument("--drying-record", metavar="SPOOL_ID", help="записать факт сушки катушки сейчас")
     history_actions.add_argument(
+        "--drying-reminder-remove", metavar="SPOOL_ID", help="отменить календарное напоминание по катушке"
+    )
+    history_actions.add_argument(
         "--drying-reminder-list", action="store_true", help="показать календарные напоминания о сушке"
     )
     history_actions.add_argument(
@@ -2981,6 +2985,7 @@ def main() -> None:
             "--drying-profile-remove",
             "--drying-reminder-set",
             "--drying-record",
+            "--drying-reminder-remove",
             "--drying-reminder-list",
             "--maintenance-set",
             "--maintenance-done",
@@ -2993,6 +2998,7 @@ def main() -> None:
                 "--inspect-3mf=",
                 "--drying-profile-remove=",
                 "--drying-record=",
+                "--drying-reminder-remove=",
                 "--maintenance-done=",
             )
         )
@@ -3143,6 +3149,14 @@ def main() -> None:
             reminder = record_spool_drying(spool["id"])
         except (ValueError, OSError) as exc:
             parser.error(f"не удалось записать сушку катушки: {exc}")
+        print(json.dumps(reminder, ensure_ascii=False, indent=2))
+        return
+    if args.drying_reminder_remove:
+        try:
+            spool = find_spool(args.drying_reminder_remove)
+            reminder = remove_drying_reminder(spool["id"])
+        except (ValueError, OSError) as exc:
+            parser.error(f"не удалось отменить напоминание о сушке: {exc}")
         print(json.dumps(reminder, ensure_ascii=False, indent=2))
         return
     if args.drying_reminder_list:

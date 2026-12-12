@@ -246,6 +246,16 @@ def record_spool_drying(identifier: str, *, path: Path | None = None) -> dict[st
     return dict(record, spool_id=spool_id)
 
 
+def remove_drying_reminder(identifier: str, *, path: Path | None = None) -> dict[str, Any]:
+    spool_id = _spool_uuid(identifier)
+    reminders = _read_reminders(path)
+    removed = reminders.pop(spool_id, None)
+    if removed is None:
+        raise ValueError("drying reminder not found")
+    _write_reminders(reminders, path)
+    return dict(removed, spool_id=spool_id)
+
+
 def list_drying_reminders(
     spools: tuple[dict[str, Any], ...], *, now: datetime | None = None, path: Path | None = None
 ) -> tuple[dict[str, Any], ...]:

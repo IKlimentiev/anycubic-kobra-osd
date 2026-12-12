@@ -342,6 +342,7 @@ OSD, не списывается автоматически: начало так
 .venv/bin/kobra-osd --drying-reminder-set S-12AB34CD DAYS
 .venv/bin/kobra-osd --drying-record S-12AB34CD
 .venv/bin/kobra-osd --drying-reminder-list
+.venv/bin/kobra-osd --drying-reminder-remove S-12AB34CD
 ```
 
 Напоминание означает только наступление заданной даты; влажность филамента не
@@ -903,6 +904,7 @@ calendar. A reminder is not scheduled before the first drying record:
 .venv/bin/kobra-osd --drying-reminder-set S-12AB34CD DAYS
 .venv/bin/kobra-osd --drying-record S-12AB34CD
 .venv/bin/kobra-osd --drying-reminder-list
+.venv/bin/kobra-osd --drying-reminder-remove S-12AB34CD
 ```
 
 The reminder only marks the user-set date; filament moisture is not measured or
