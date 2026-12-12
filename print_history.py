@@ -220,6 +220,54 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
     }
 
 
+def write_history_summary_csv(summary: dict[str, Any], stream: TextIO) -> None:
+    """Write summary metrics as a flat CSV with explicit units and provenance."""
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(("section", "name", "records", "value", "unit", "source"))
+    total = summary.get("record_count", 0)
+    writer.writerow(("summary", "total", total, total, "prints", "local print history"))
+    date_range = summary.get("completed_at_utc", {})
+    writer.writerow(("summary", "oldest_completion", "", date_range.get("oldest") or "", "UTC", "local print history"))
+    writer.writerow(("summary", "newest_completion", "", date_range.get("newest") or "", "UTC", "local print history"))
+    for outcome, count in sorted(summary.get("outcomes", {}).items()):
+        writer.writerow(("outcomes", outcome, count, count, "prints", "local print history"))
+    duration = summary.get("print_duration", {})
+    writer.writerow(
+        (
+            "duration",
+            "known_total",
+            duration.get("known_records", 0),
+            duration.get("known_total_seconds", 0),
+            "seconds",
+            "parsed from recorded print_time",
+        )
+    )
+    unknown_durations = duration.get("unknown_records", 0)
+    writer.writerow(("duration", "unknown", unknown_durations, unknown_durations, "prints", "local print history"))
+    coverage = summary.get("data_coverage", {})
+    for key, label in (
+        ("material_records", "material"),
+        ("duration_records", "duration"),
+        ("reported_usage_records", "reported_usage"),
+        ("usage_in_grams_records", "usage_in_grams"),
+    ):
+        count = coverage.get(key, 0)
+        writer.writerow(("coverage", label, count, count, "prints", "local print history"))
+    for section in ("materials", "feeders"):
+        for name, values in sorted(summary.get(section, {}).items(), key=lambda item: item[0].casefold()):
+            writer.writerow(
+                (
+                    section,
+                    name,
+                    values.get("records", 0),
+                    values.get("usage_grams", 0),
+                    "grams",
+                    "derived from reported printer usage",
+                )
+            )
+    writer.writerow(("coverage", "multi_feeder_records", summary.get("multi_feeder_records", 0), summary.get("multi_feeder_records", 0), "prints", "local print history"))
+
+
 def filter_history_records(
     records: tuple["PrintRecord", ...],
     *,

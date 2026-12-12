@@ -175,6 +175,9 @@ JSON-сводку:
 .venv/bin/kobra-osd --history-summary
 ```
 
+Для плоской CSV-сводки с явными единицами и источником используйте
+`.venv/bin/kobra-osd --history-summary --history-summary-format csv`.
+
 К сводке и CSV можно применить включительные даты завершения, результат,
 точное название материала, записанную модель принтера и часть имени задания.
 
@@ -640,6 +643,9 @@ For machine-readable outcome and duration counts, print a JSON summary:
 ```bash
 .venv/bin/kobra-osd --history-summary
 ```
+
+For a flat CSV summary with explicit units and source labels, use
+`.venv/bin/kobra-osd --history-summary --history-summary-format csv`.
 
 Apply inclusive completion dates, an outcome, an exact material name, the
 recorded printer model, or part of a job name to either summary or CSV export:

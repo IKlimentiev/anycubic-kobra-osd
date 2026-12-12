@@ -60,6 +60,7 @@ from print_history import (
     printer_history_path,
     summarize_history,
     write_history_csv,
+    write_history_summary_csv,
 )
 from printer_files import extract_3mf_preview, format_file_catalog, list_printer_files
 from spool_catalog import (
@@ -2565,6 +2566,12 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     history_actions.add_argument(
         "--history-summary", action="store_true", help="вывести JSON-сводку локальной истории и завершить работу"
     )
+    parser.add_argument(
+        "--history-summary-format",
+        choices=("json", "csv"),
+        default="json",
+        help="формат сводки истории (по умолчанию: json)",
+    )
     parser.add_argument("--history-since", metavar="DATE", help="включить записи начиная с даты YYYY-MM-DD")
     parser.add_argument("--history-until", metavar="DATE", help="включить записи до даты YYYY-MM-DD включительно")
     parser.add_argument(
@@ -2814,7 +2821,10 @@ def main() -> None:
         return
     if args.history_summary:
         summary = summarize_history(selected_history())
-        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        if args.history_summary_format == "csv":
+            write_history_summary_csv(summary, sys.stdout)
+        else:
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
         return
     if args.spool_list:
         records = read_history_records(printer_history_path(args.ip)) if args.ip else read_history_records()
