@@ -172,6 +172,10 @@
 
 - [ ] Пройти GTK/позиционирование/уведомления на Cinnamon, GNOME, KDE Plasma и
   XFCE, на X11 и Wayland; отдельно установить ярлык на двух дистрибутивах.
+  2026-12-12 повторная попытка локального снимка не состоялась: переменные
+  `DISPLAY=:0` и X11-сокет видны, но `Gtk.Window` завершается с
+  `Gtk couldn't be initialized`; Xauthority текущему sandbox-сеансу недоступен.
+  Поэтому этот запуск не подтверждает отображение или компоновку GUI.
 - [ ] Собрать прототип Flatpak/runtime и проверить совместимость Python 3.13,
   GTK3, PyGObject, Secret Service и optional `ffmpeg` camera support. В текущем
   окружении есть Flatpak 1.18.4 и remote Flathub, но нет `flatpak-builder` и
@@ -378,8 +382,9 @@ Cloud-зависимость присутствует в metadata только �
 - [x] Перейти с `notify-send` на стандартный freedesktop Notifications D-Bus.
 - [x] Добавить общий `.desktop`-ярлык, установку в меню и XDG autostart.
 - [x] Не вызывать абсолютное перемещение/keep-above через GDK Wayland backend.
-- [ ] Проверить Cinnamon, GNOME, KDE Plasma и XFCE на X11 и Wayland; текущая
-  среда не предоставляет GUI-сессию для этой матрицы.
+- [ ] Проверить Cinnamon, GNOME, KDE Plasma и XFCE на X11 и Wayland. На
+  2026-12-12 переменные X11 были видны, но GUI из текущего sandbox-сеанса не
+  инициализировался; проверка матрицы требует доступной авторизованной сессии.
 - [ ] Проверить установку ярлыка и уведомления на двух разных дистрибутивах.
 
 Проект нацелен на Linux desktop с GTK3. Wayland-композитор может ограничивать
