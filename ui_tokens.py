@@ -240,20 +240,20 @@ class OSD:
     WIDTH = 520
     COMPACT_HEIGHT = 470
     CAMERA_HEIGHT = 780
-    BG = "#080a0d"
-    PANEL = "#14171c"
-    CARD = "#1b1f25"
-    TRACK = "#2a2e34"
-    BORDER = "#343941"
-    TEXT = "#e8e8e6"
-    MUTED = "#96999d"
-    ACCENT = "#aeb8c2"
-    GREEN = "#9fd6aa"
-    AMBER = "#d8b27c"
-    RED = "#dc939d"
-    PANEL_RADIUS = 10
-    CARD_RADIUS = 7
-    PILL_RADIUS = 7
+    BG = "#0d1117"
+    PANEL = "#171d25"
+    CARD = "#202832"
+    TRACK = "#303b47"
+    BORDER = "#394654"
+    TEXT = "#edf1f4"
+    MUTED = "#b0bbc7"
+    ACCENT = "#80c5d3"
+    GREEN = "#94d3a9"
+    AMBER = "#e8c083"
+    RED = "#e698a1"
+    PANEL_RADIUS = 14
+    CARD_RADIUS = 10
+    PILL_RADIUS = 10
     GRID = LayoutGrid
 
     @staticmethod
@@ -283,12 +283,12 @@ class OSD:
     @staticmethod
     def _status_surface(color: str) -> str:
         surfaces = {
-            OSD.GREEN: "#1b3024",
-            OSD.AMBER: "#33291b",
-            OSD.RED: "#351e25",
-            OSD.ACCENT: "#252b32",
+            OSD.GREEN: "#22332a",
+            OSD.AMBER: "#372f22",
+            OSD.RED: "#38242a",
+            OSD.ACCENT: "#203239",
         }
-        return surfaces.get(color, "#252b32")
+        return surfaces.get(color, "#203239")
 
     @staticmethod
     def _fit_job(job: str) -> str:

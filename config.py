@@ -33,7 +33,7 @@ class AppConfig:
     cloud_printer_name: str | None = None
     camera_url: str = ""
     geometry: str = "520x470+20+20"
-    opacity: float = 0.84
+    opacity: float = 0.94
     poll: int = 15
     fullscreen: bool = False
     camera: bool = False

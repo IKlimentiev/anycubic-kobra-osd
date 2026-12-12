@@ -174,40 +174,40 @@ def find_slicer_token() -> str | None:
 GTK_CSS = """
 #kobra-osd, #kobra-settings, #kobra-notice,
 .kobra-window {
-    background-color: #080a0d;
-    color: #e8e8e6;
+    background-color: #0d1117;
+    color: #edf1f4;
 }
 #kobra-history-list, #kobra-history-list row, #kobra-history-scrolled {
-    background-color: #080a0d;
+    background-color: #0d1117;
     border: 0;
 }
 .kobra-panel {
-    background-color: #14171c;
-    border: 1px solid #343941;
-    border-radius: 10px;
+    background-color: #171d25;
+    border: 1px solid #394654;
+    border-radius: 14px;
 }
 .kobra-spool-progress trough {
     min-height: 10px;
-    background-color: #262b32;
+    background-color: #303b47;
     border-radius: 5px;
 }
 .kobra-spool-progress progress {
-    background-color: #72c890;
+    background-color: #94d3a9;
     border-radius: 5px;
 }
 .kobra-spool-progress.kobra-spool-low progress {
-    background-color: #e6ae58;
+    background-color: #e8c083;
 }
 .kobra-spool-progress.kobra-spool-empty progress {
-    background-color: #e36a68;
+    background-color: #e698a1;
 }
 .kobra-title {
-    color: #e8e8e6;
+    color: #edf1f4;
     font-weight: bold;
     font-size: 16pt;
 }
 .kobra-header-label, .kobra-section {
-    color: #aeb8c2;
+    color: #80c5d3;
     font-weight: bold;
 }
 .kobra-header-label {
@@ -217,23 +217,23 @@ GTK_CSS = """
     font-size: 10pt;
 }
 .kobra-muted {
-    color: #96999d;
+    color: #b0bbc7;
     font-size: 10pt;
 }
 .kobra-detail-text {
-    color: #e8e8e6;
-    font-family: monospace;
+    color: #edf1f4;
+    font-family: sans-serif;
     font-size: 10pt;
 }
 .kobra-form-label {
-    color: #e8e8e6;
+    color: #edf1f4;
     font-size: 11pt;
 }
 .kobra-entry, .kobra-combo, .kobra-help {
-    background-color: #1b1f25;
-    color: #e8e8e6;
-    border: 1px solid #343941;
-    border-radius: 7px;
+    background-color: #202832;
+    color: #edf1f4;
+    border: 1px solid #394654;
+    border-radius: 10px;
     font-size: 11pt;
 }
 .kobra-combo,
@@ -241,44 +241,44 @@ GTK_CSS = """
 .kobra-combo button:hover,
 .kobra-combo button:active,
 .kobra-combo button:focus {
-    background-color: #1b1f25;
+    background-color: #202832;
     background-image: none;
     box-shadow: none;
-    color: #e8e8e6;
-    border: 1px solid #343941;
-    border-radius: 7px;
+    color: #edf1f4;
+    border: 1px solid #394654;
+    border-radius: 10px;
 }
 .kobra-combo arrow {
-    color: #aeb8c2;
+    color: #80c5d3;
 }
 .kobra-entry:focus, .kobra-combo:focus {
-    border-color: #aeb8c2;
+    border-color: #80c5d3;
 }
 .kobra-primary {
-    background-color: #9fd6aa;
-    color: #14171c;
+    background-color: #80c5d3;
+    color: #171d25;
     font-weight: bold;
     font-size: 11pt;
 }
 .kobra-secondary, .kobra-mode, .kobra-advanced, .kobra-link,
 .kobra-check {
-    background-color: #1b1f25;
-    color: #e8e8e6;
-    border: 1px solid #343941;
+    background-color: #202832;
+    color: #edf1f4;
+    border: 1px solid #394654;
     font-size: 11pt;
 }
 .kobra-mode:checked {
-    background-color: #aeb8c2;
-    color: #14171c;
+    background-color: #80c5d3;
+    color: #171d25;
 }
 .kobra-notice-warning {
-    color: #dc939d;
+    color: #e698a1;
 }
 .kobra-notice-info {
-    color: #9fd6aa;
+    color: #94d3a9;
 }
 .kobra-check {
-    color: #e8e8e6;
+    color: #edf1f4;
 }
 """
 
@@ -2121,9 +2121,6 @@ class GtkOSD:
                     progress_value(latest.progress),
                 ))
                 self._last_live_sample_at = sample_time
-            if self.details_window is not None:
-                self.details_window.thermal_chart.queue_draw()
-                self.details_window.progress_chart.queue_draw()
             model_name = printer_display_name(latest, "")
             title = f"Anycubic OSD · {model_name}" if model_name else "Anycubic OSD"
             if getattr(self.args, "multi_printer", False):
@@ -2363,7 +2360,7 @@ class GtkOSD:
         cr.set_dash(())
         footer = self.labels["live_chart_session"]
         layout = area.create_pango_layout(footer)
-        layout.set_font_description(self.Pango.FontDescription("Sans 7"))
+        layout.set_font_description(self.Pango.FontDescription("Sans 8"))
         self._set_source(cr, self.MUTED)
         cr.move_to(left, height - 13)
         self.PangoCairo.show_layout(cr, layout)
@@ -2613,8 +2610,8 @@ class GtkOSD:
             printer_display_name(self.snapshot),
             self.G.HEADER_BRAND_X,
             24,
-            9,
-            self.MUTED,
+            10,
+            self.TEXT,
             bold=True,
             width=205,
         )
@@ -2631,8 +2628,8 @@ class GtkOSD:
         self._rounded_box(
             cr, status.x, status.y, status.width, status.height, status_surface, status_color, self.PILL_RADIUS
         )
-        self._text(cr, status_text, *self.G.STATUS_CENTER, 8, status_color, bold=True, anchor="center")
-        self._text(cr, OSD._fit_job(snapshot.job), *self.G.JOB, 10, self.TEXT, bold=True, width=420)
+        self._text(cr, status_text, *self.G.STATUS_CENTER, 9, status_color, bold=True, anchor="center")
+        self._text(cr, OSD._fit_job(snapshot.job), *self.G.JOB, 11, self.TEXT, bold=True, width=450)
         print_time = self._display_duration(snapshot.print_time)
         meta_parts = []
         phase_text = self._display_phase(snapshot.phase)
@@ -2641,22 +2638,29 @@ class GtkOSD:
         if print_time != "—":
             meta_parts.append(f"{self.labels['print_time']}:  {print_time}")
         meta = " · ".join(meta_parts)
-        self._text(cr, meta, *self.G.META, 8, self.MUTED)
+        self._text(cr, meta, *self.G.META, 9, self.MUTED, width=350)
         freshness, freshness_color = self._update_freshness()
-        self._text(cr, freshness, *self.G.FRESHNESS, 8, freshness_color, anchor="ne")
+        self._text(cr, freshness, *self.G.FRESHNESS, 9, freshness_color, anchor="ne")
 
         show_progress = snapshot.status in ("Печать", "Пауза", "Занят", "Завершено", "Отменено")
         progress_text = f"{snapshot.progress:.0f}%" if show_progress and snapshot.progress is not None else "—"
-        self._text(cr, progress_text, *self.G.PROGRESS_TEXT, 25, self.ACCENT, bold=True)
+        self._text(cr, progress_text, *self.G.PROGRESS_TEXT, 28, self.ACCENT, bold=True)
         self._set_source(cr, self.TRACK)
         track = self.G.PROGRESS_TRACK
-        cr.rectangle(track.x, track.y, track.width, track.height)
-        cr.fill()
+        self._rounded_box(cr, track.x, track.y, track.width, track.height, self.TRACK, radius=track.height / 2)
         if show_progress and snapshot.progress is not None:
             progress = max(0, min(100, snapshot.progress)) / 100
             self._set_source(cr, self.ACCENT)
-            cr.rectangle(track.x, track.y, track.width * progress, track.height)
-            cr.fill()
+            progress_width = max(track.height, track.width * progress)
+            self._rounded_box(
+                cr,
+                track.x,
+                track.y,
+                min(track.width, progress_width),
+                track.height,
+                self.ACCENT,
+                radius=track.height / 2,
+            )
 
         metric_cards = (
             (self.G.METRIC_CARDS[0], self.labels["remaining"], self._display_duration(snapshot.remaining)),
@@ -2665,13 +2669,13 @@ class GtkOSD:
             (self.G.METRIC_CARDS[3], self.labels["bed_label"], temp_pair(snapshot.bed, snapshot.bed_target)),
         )
         for rect, label, value in metric_cards:
-            self._rounded_box(cr, rect.x, rect.y, rect.width, rect.height, self.CARD, self.BORDER, self.CARD_RADIUS)
+            self._rounded_box(cr, rect.x, rect.y, rect.width, rect.height, self.CARD, radius=self.CARD_RADIUS)
             self._text(
                 cr,
                 label,
                 rect.x + self.G.CARD_LABEL_OFFSET[0],
                 rect.y + self.G.CARD_LABEL_OFFSET[1],
-                8,
+                9,
                 self.MUTED,
                 bold=True,
             )
@@ -2680,21 +2684,29 @@ class GtkOSD:
                 value,
                 rect.x + self.G.CARD_VALUE_OFFSET[0],
                 rect.y + self.G.CARD_VALUE_OFFSET[1],
-                12,
+                13,
                 self.TEXT,
                 bold=True,
             )
 
         color_surface = self._filament_surface(snapshot.filament_color)
-        color_text = self._surface_text(color_surface)
         bottom_cards = (
             (self.G.BOTTOM_CARDS[0], self.labels["fan"], snapshot.fan),
             (self.G.BOTTOM_CARDS[1], self.labels["speed"], self._display_speed(snapshot.speed)),
         )
         for rect, label, value in bottom_cards:
-            self._rounded_box(cr, rect.x, rect.y, rect.width, rect.height, self.CARD, self.BORDER, self.CARD_RADIUS)
-            self._text(cr, label, rect.x + 12, self.G.BOTTOM_LABEL_Y, 8, self.MUTED, bold=True)
-            self._text(cr, value, rect.x + 12, self.G.BOTTOM_VALUE_Y, 10, self.TEXT, bold=True)
+            self._rounded_box(cr, rect.x, rect.y, rect.width, rect.height, self.CARD, radius=self.CARD_RADIUS)
+            self._text(
+                cr,
+                label,
+                rect.x + 12,
+                self.G.BOTTOM_LABEL_Y,
+                9,
+                self.MUTED,
+                bold=True,
+                width=rect.width - 24,
+            )
+            self._text(cr, value, rect.x + 12, self.G.BOTTOM_VALUE_Y, 11, self.TEXT, bold=True)
         speed_card = self.G.BOTTOM_CARDS[1]
         self._draw_speed_icon(cr, speed_card.right - 15, speed_card.y + 27)
         color_card = self.G.BOTTOM_CARDS[2]
@@ -2704,29 +2716,40 @@ class GtkOSD:
             color_card.y,
             color_card.width,
             color_card.height,
-            color_surface,
-            self.BORDER,
-            self.CARD_RADIUS,
+            self.CARD,
+            radius=self.CARD_RADIUS,
         )
-        self._text(cr, self.labels["color"], color_card.x + 12, self.G.BOTTOM_LABEL_Y, 8, color_text, bold=True)
+        self._text(cr, self.labels["color"], color_card.x + 12, self.G.BOTTOM_LABEL_Y, 9, self.MUTED, bold=True)
+        swatch_color = color_surface if snapshot.filament_color is not None else self.TRACK
+        self._rounded_box(
+            cr,
+            color_card.x + 12,
+            self.G.BOTTOM_VALUE_Y + 1,
+            12,
+            12,
+            swatch_color,
+            self._slot_outline(snapshot.filament_color),
+            6,
+        )
         self._text(
             cr,
             snapshot.filament_material,
             color_card.right - 12,
             self.G.BOTTOM_VALUE_Y - 7,
-            10,
-            color_text,
+            11,
+            self.TEXT,
             bold=True,
             anchor="ne",
+            width=98,
         )
 
         ace = self.G.ACE
-        self._rounded_box(cr, ace.x, ace.y, ace.width, ace.height, self.CARD, self.BORDER, self.CARD_RADIUS)
+        self._rounded_box(cr, ace.x, ace.y, ace.width, ace.height, self.CARD, radius=self.CARD_RADIUS)
         self._text(cr, self.labels["ace"], *self.G.ACE_TITLE, 9, self.TEXT, bold=True)
         ace_temp_text = (
             " · ".join(f"A{index} {value}" for index, value in enumerate(snapshot.ace_temperatures, 1)) or "—"
         )
-        self._text(cr, ace_temp_text, *self.G.ACE_TEMP, 8, self.MUTED, anchor="ne")
+        self._text(cr, ace_temp_text, *self.G.ACE_TEMP, 9, self.MUTED, anchor="ne")
         path = snapshot.filament_path
         path_position = getattr(path, "position", "unknown")
         path_available = bool(getattr(path, "available", False))
@@ -3336,7 +3359,7 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     )
     parser.add_argument("--geometry", default=default("geometry", "520x470+20+20"))
     parser.add_argument("--camera-url", default=default("camera_url", ""), help="URL локального видеопотока")
-    parser.add_argument("--opacity", type=float, default=default("opacity", 0.84))
+    parser.add_argument("--opacity", type=float, default=default("opacity", 0.94))
     parser.add_argument("--poll", type=int, default=default("poll", 15))
     parser.add_argument(
         "--spool-low-threshold-grams",
