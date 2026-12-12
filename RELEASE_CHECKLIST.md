@@ -15,8 +15,9 @@
 - [x] `bash scripts/build-wheel.sh` — clean wheel build без повторного
   использования старого `build/lib`.
 - [x] wheel установлен в чистый `/tmp`-target с `--no-deps`; импорт вне checkout вернул `APP_VERSION=0.1.0`.
-- [x] Wheel из чистого снимка текущего коммита собран в `/tmp`; `METADATA`
-  содержит `anycubic-cloud-api` только для `extra == "cloud"`.
+- [x] Wheel из чистого коммита `216039b` собран в `/tmp`; CLI-модули вошли в
+  архив, а `METADATA` содержит `anycubic-cloud-api` только для
+  `extra == "cloud"`.
 - [x] GTK smoke и реальные RU/EN screenshots в X11: компактный OSD `520×470`, камера `520×780`, настройки `640×480`.
 - [x] Живой LAN/camera smoke на Kobra S1: handshake, печать, температуры, ACE и JPEG preview.
 - [x] user-systemd: `active/running` после установки и `inactive/dead`, `Result=success`, `ExecMainStatus=0` после SIGINT.
