@@ -2722,7 +2722,7 @@ class GtkOSD:
 
         ace = self.G.ACE
         self._rounded_box(cr, ace.x, ace.y, ace.width, ace.height, self.CARD, self.BORDER, self.CARD_RADIUS)
-        self._text(cr, self.labels["ace"], *self.G.ACE_TITLE, 8, self.MUTED, bold=True)
+        self._text(cr, self.labels["ace"], *self.G.ACE_TITLE, 9, self.TEXT, bold=True)
         ace_temp_text = (
             " · ".join(f"A{index} {value}" for index, value in enumerate(snapshot.ace_temperatures, 1)) or "—"
         )
@@ -2750,7 +2750,7 @@ class GtkOSD:
         for index, node_x in enumerate(path_nodes):
             if path_available and index <= path_index:
                 node_color = self.GREEN
-            elif index == 0 and not path_available and (stock_slot_selected or feed_active):
+            elif index == 0 and not path_available and feed_active:
                 node_color = self.AMBER
             elif not path_available:
                 node_color = self.BORDER
@@ -2773,51 +2773,58 @@ class GtkOSD:
                     if path_available
                     else self.labels["ace_path_extruder_unknown"]
                 )
-            self._text(cr, node_label, node_x, self.G.ACE_PATH_LABEL_Y, 6, self.MUTED, bold=True, anchor="center")
-        for slot in range(4):
-            self._text(
-                cr,
-                str(slot + 1),
-                self.G.ACE_SLOT_X + slot * self.G.ACE_SLOT_STEP,
-                self.G.ACE_SLOT_LABEL_Y,
-                7,
-                self.MUTED,
-                bold=True,
-                anchor="center",
-            )
-        for row, (box_name, _material, colors, loaded_slot_index) in enumerate(snapshot.ace_boxes[:2]):
-            box_y = self.G.ACE_ROW_BOX_Y[row]
-            self._text(cr, box_name, self.G.ACE_ROW_NAMES[0], box_y, 9, self.TEXT, bold=True)
+            self._text(cr, node_label, node_x, self.G.ACE_PATH_LABEL_Y, 8, self.MUTED, bold=True, anchor="center")
+        for column, (box_name, _material, colors, loaded_slot_index) in enumerate(snapshot.ace_boxes[:2]):
+            box_left = self.G.ACE_BOX_COLUMNS[column]
+            box_y = self.G.ACE_BOX_ROW_Y
+            self._text(cr, box_name, box_left, self.G.ACE_BOX_LABEL_Y, 9, self.TEXT, bold=True)
             for slot in range(4):
                 color = colors[slot] if slot < len(colors) else None
                 fill = "#%02x%02x%02x" % color if color is not None else self.PANEL
                 outline = self.GREEN if slot == loaded_slot_index else self._slot_outline(color)
+                slot_center_x = box_left + self.G.ACE_BOX_SLOT_OFFSETS[slot]
+                slot_size = self.G.ACE_SLOT_SIZE
                 self._rounded_box(
                     cr,
-                    self.G.ACE_ROW_BOX_X + slot * self.G.ACE_SLOT_STEP,
-                    box_y,
-                    12,
-                    12,
+                    slot_center_x - slot_size / 2,
+                    box_y - slot_size / 2,
+                    slot_size,
+                    slot_size,
                     fill,
                     outline,
-                    6,
+                    slot_size / 2,
                     outline_width=2 if slot == loaded_slot_index else 1,
                 )
-            if row < len(snapshot.ace_statuses):
-                ace_status = snapshot.ace_statuses[row]
+                if color is None:
+                    number_color = self.MUTED
+                else:
+                    brightness = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
+                    number_color = self.PANEL if brightness > 150 else self.TEXT
+                self._text(
+                    cr,
+                    str(slot + 1),
+                    slot_center_x,
+                    box_y,
+                    7,
+                    number_color,
+                    bold=True,
+                    anchor="center",
+                )
+            if column < len(snapshot.ace_statuses):
+                ace_status = snapshot.ace_statuses[column]
                 ace_status_text = self._display_ace_status(ace_status)
                 if ace_status_text:
                     status_color = self.AMBER if ace_status.state != "ready" else self.MUTED
                     self._text(
                         cr,
                         ace_status_text,
-                        self.G.CONTENT_RIGHT,
-                        box_y,
+                        box_left + self.G.ACE_BOX_STATUS_OFFSET,
+                        self.G.ACE_BOX_LABEL_Y,
                         8,
                         status_color,
                         bold=True,
                         anchor="ne",
-                        width=246,
+                        width=self.G.ACE_BOX_STATUS_OFFSET,
                     )
         error = self._display_error(snapshot)
         self._text(cr, error, *self.G.ERROR, 8, self.RED, width=self.G.CONTENT_WIDTH)

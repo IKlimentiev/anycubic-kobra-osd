@@ -87,17 +87,17 @@ class LayoutGrid:
     CARD_VALUE_OFFSET = (12, 28)
     BOTTOM_LABEL_Y = 296
     BOTTOM_VALUE_Y = 314
-    ACE_TITLE = (42, 360)
-    ACE_TEMP = (478, 360)
-    ACE_SLOT_LABEL_Y = 390
-    ACE_SLOT_X = 144
-    ACE_SLOT_STEP = 24
-    ACE_ROW_NAMES = (42, 404, 426)
-    ACE_ROW_BOX_X = 138
-    ACE_ROW_BOX_Y = (404, 426)
-    ACE_PATH_NODES = (196, 330, 464)
-    ACE_PATH_Y = 366
-    ACE_PATH_LABEL_Y = 378
+    ACE_TITLE = (42, 364)
+    ACE_TEMP = (478, 364)
+    ACE_PATH_NODES = (112, 260, 408)
+    ACE_PATH_Y = 378
+    ACE_PATH_LABEL_Y = 392
+    ACE_BOX_COLUMNS = (42, 270)
+    ACE_BOX_LABEL_Y = 408
+    ACE_BOX_ROW_Y = 428
+    ACE_BOX_SLOT_OFFSETS = (60, 96, 132, 168)
+    ACE_BOX_STATUS_OFFSET = 208
+    ACE_SLOT_SIZE = 16
     ERROR = (CONTENT_X, 448)
     CAMERA_DIVIDER_Y = 468
     CAMERA_HINT_Y = 480
@@ -189,19 +189,14 @@ class LayoutGrid:
             "ace_title_y": cls.ACE_TITLE[1],
             "ace_temp_x": cls.ACE_TEMP[0],
             "ace_temp_y": cls.ACE_TEMP[1],
-            "ace_slot_x": cls.ACE_SLOT_X,
-            "ace_slot_label_y": cls.ACE_SLOT_LABEL_Y,
-            "ace_row_name_x": cls.ACE_ROW_NAMES[0],
-            "ace_row_name_y1": cls.ACE_ROW_NAMES[1],
-            "ace_row_name_y2": cls.ACE_ROW_NAMES[2],
-            "ace_row_box_x": cls.ACE_ROW_BOX_X,
-            "ace_row_box_y1": cls.ACE_ROW_BOX_Y[0],
-            "ace_row_box_y2": cls.ACE_ROW_BOX_Y[1],
             "ace_path_node1": cls.ACE_PATH_NODES[0],
             "ace_path_node2": cls.ACE_PATH_NODES[1],
             "ace_path_node3": cls.ACE_PATH_NODES[2],
             "ace_path_y": cls.ACE_PATH_Y,
             "ace_path_label_y": cls.ACE_PATH_LABEL_Y,
+            "ace_box_row_y": cls.ACE_BOX_ROW_Y,
+            "ace_box_slot_offset1": cls.ACE_BOX_SLOT_OFFSETS[0],
+            "ace_box_slot_offset4": cls.ACE_BOX_SLOT_OFFSETS[-1],
             "form_column_gap": cls.FORM_COLUMN_GAP,
             "form_row_gap": cls.FORM_ROW_GAP,
             "form_label_width": cls.FORM_LABEL_WIDTH,
