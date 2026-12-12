@@ -427,6 +427,10 @@ OSD, не списывается автоматически: начало так
 назначить внешнюю подачу, скорректировать взвешенный остаток и сохранить
 этикетку для печати, записать поступление и ручное списание материала. Для
 оценочного остатка окно показывает число учтённых и неизвестных записей расхода.
+Полоса запаса отображается только при известном полном весе филамента и
+остатке. Расчётный, последний сохранённый и ручной остаток подписываются
+отдельно; низкий запас и нулевая катушка имеют разные цвета и текст. В сводке
+истории полоса также скрывается, если неизвестна вместимость катушки.
 
 Можно также передать код прямо в команде. Снятие катушки со слота:
 
@@ -1019,7 +1023,10 @@ The GTK catalogue is also available from the print-history window with the
 “Spools” button. It can add records, receive a scanned ID, assign an ACE slot
 or the external holder, correct a weighed remainder, record stock received or
 used manually, and save a label for printing. Estimated remainders show the
-counts of known and unknown usage records.
+counts of known and unknown usage records. A remainder bar appears only when the
+full filament weight and remaining weight are known. Estimated, saved, and manual
+values are labeled separately; low and empty spools use distinct colors and
+text. History-summary bars are omitted when spool capacity is unknown.
 
 You can also pass the code directly. Remove a spool from an ACE slot with:
 

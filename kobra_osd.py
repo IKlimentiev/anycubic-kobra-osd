@@ -186,6 +186,21 @@ GTK_CSS = """
     border: 1px solid #343941;
     border-radius: 10px;
 }
+.kobra-spool-progress trough {
+    min-height: 10px;
+    background-color: #262b32;
+    border-radius: 5px;
+}
+.kobra-spool-progress progress {
+    background-color: #72c890;
+    border-radius: 5px;
+}
+.kobra-spool-progress.kobra-spool-low progress {
+    background-color: #e6ae58;
+}
+.kobra-spool-progress.kobra-spool-empty progress {
+    background-color: #e36a68;
+}
 .kobra-title {
     color: #e8e8e6;
     font-weight: bold;
@@ -995,6 +1010,11 @@ class GtkPrintHistory:
         self.statistics_text.set_hexpand(True)
         self.statistics_text.get_style_context().add_class("kobra-muted")
         summary.pack_start(self.statistics_text, False, False, 0)
+        self._history_spools: list[tuple[str, float, float | None]] = []
+        self.history_spool_area = self.Gtk.DrawingArea()
+        self.history_spool_area.set_size_request(-1, 24)
+        self.history_spool_area.connect("draw", self._draw_history_spools)
+        summary.pack_start(self.history_spool_area, False, False, 0)
         self.chart = self.Gtk.DrawingArea()
         self.chart.set_size_request(-1, 216)
         self.chart.connect("draw", self._draw_history)
@@ -1118,11 +1138,40 @@ class GtkPrintHistory:
         )
         if spools:
             spool_lines = [
-                f"ACE {item['ace_unit']} · {item['slot']}: {item['estimated_remaining_grams']:.1f} g"
+                f"ACE {item['ace_unit']} · {item['slot']}: {self.owner.labels['history_spool_estimated']} "
+                f"{item['estimated_remaining_grams']:.1f} g"
                 + (f" · {self.owner.labels['history_spool_low']}" if item["low"] else "")
                 for item in spools
             ]
             summary_text += "\n" + " · ".join(spool_lines)
+        catalogue = list_spools(
+            records=records,
+            printer_key=self.owner.args.ip,
+            low_threshold_grams=self.owner.args.spool_low_threshold_grams,
+        )
+        self._history_spools = []
+        for summary_item in spools:
+            location = (summary_item["ace_unit"], summary_item["slot"])
+            spool_item = next(
+                (
+                    item for item in catalogue
+                    if (item.get("location") or {}).get("unit") == location[0]
+                    and (item.get("location") or {}).get("slot") == location[1]
+                ),
+                None,
+            )
+            full = spool_item.get("full_filament_grams") if spool_item else None
+            try:
+                full_value = float(full) if full is not None and math.isfinite(float(full)) and float(full) > 0 else None
+            except (TypeError, ValueError):
+                full_value = None
+            self._history_spools.append((
+                f"ACE {location[0]} · {location[1]}",
+                float(summary_item["estimated_remaining_grams"]),
+                full_value,
+            ))
+        self.history_spool_area.set_size_request(-1, max(24, len(self._history_spools) * 22))
+        self.history_spool_area.queue_draw()
         self.statistics_text.set_text(summary_text)
         self.chart.queue_draw()
         for child in self.listbox.get_children():
@@ -1144,6 +1193,35 @@ class GtkPrintHistory:
             self.listbox.add(row)
         self.listbox.show_all()
         return True
+
+    def _draw_history_spools(self, area: Any, cr: Any) -> bool:
+        width = area.get_allocated_width()
+        self.owner._set_source(cr, self.owner.PANEL)
+        cr.rectangle(0, 0, width, area.get_allocated_height())
+        cr.fill()
+        if not self._history_spools:
+            return False
+        for index, (name, remaining, full) in enumerate(self._history_spools):
+            y = index * 22 + 4
+            suffix = (
+                f"{self.owner.labels['history_spool_estimated']} {remaining:.0f} g · {remaining / full * 100:.0f}%"
+                if full is not None
+                else f"{remaining:.0f} g · {self.owner.labels['history_spool_capacity_unknown']}"
+            )
+            self._history_chart_text(area, cr, f"{name} · {suffix}", 4, y, size=7)
+            if full is None:
+                continue
+            fraction = min(1.0, max(0.0, remaining / full))
+            bar_x, bar_y, bar_width, bar_height = 230, y + 1, max(4, width - 246), 7
+            self.owner._set_source(cr, self.owner.TRACK)
+            cr.rectangle(bar_x, bar_y, bar_width, bar_height)
+            cr.fill()
+            threshold = self.owner.args.spool_low_threshold_grams
+            color = self.owner.RED if remaining <= 0 else self.owner.AMBER if threshold > 0 and remaining <= threshold else self.owner.GREEN
+            self.owner._set_source(cr, color)
+            cr.rectangle(bar_x, bar_y, bar_width * fraction, bar_height)
+            cr.fill()
+        return False
 
     def _draw_history(self, area: Any, cr: Any) -> bool:
         width, height = area.get_allocated_width(), area.get_allocated_height()
@@ -1661,6 +1739,8 @@ class GtkSpoolCatalog:
             card = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
             card.get_style_context().add_class("kobra-panel")
             card.set_border_width(10)
+            details = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
+            details.set_hexpand(True)
             label = self.Gtk.Label(xalign=0, yalign=0)
             location = item.get("location") or {}
             if location.get("feeder") == "external":
@@ -1680,10 +1760,38 @@ class GtkSpoolCatalog:
             else:
                 location_text = self.owner.labels["spool_location_unassigned"]
                 remaining_text = self.owner.labels["spool_manual"]
+            remaining = item.get("remaining_grams")
+            try:
+                remaining_value = float(remaining) if remaining is not None else None
+            except (TypeError, ValueError):
+                remaining_value = None
+            remaining_display = (
+                f"{remaining_value:.1f} g"
+                if remaining_value is not None and math.isfinite(remaining_value)
+                else self.owner.labels["spool_remaining_unknown"]
+            )
             text = (
                 f"{item['label_code']} · {item.get('material') or '—'} · {item.get('color') or '—'}\n"
-                f"{item.get('remaining_grams', 0):.1f} g · {remaining_text} · {location_text}"
+                f"{remaining_display} · {remaining_text} · {location_text}"
             )
+            full = item.get("full_filament_grams")
+            try:
+                full_value = float(full) if full is not None else None
+            except (TypeError, ValueError):
+                full_value = None
+            valid_bar = (
+                remaining_value is not None and math.isfinite(remaining_value)
+                and full_value is not None and math.isfinite(full_value)
+                and full_value > 0 and remaining_value >= 0
+            )
+            if valid_bar:
+                percentage = min(100.0, max(0.0, remaining_value / full_value * 100))
+                state_key = "spool_empty_state" if remaining_value <= 0 else "spool_low_state" if (
+                    self.owner.args.spool_low_threshold_grams > 0
+                    and remaining_value <= self.owner.args.spool_low_threshold_grams
+                ) else None
+                if state_key:
+                    text += f" · {self.owner.labels[state_key]}"
             if item.get("remaining_source") == "estimate":
                 text += "\n" + self.owner.labels["spool_usage_coverage"].format(
                     known=item.get("known_usage_records", 0),
@@ -1704,7 +1812,20 @@ class GtkSpoolCatalog:
             label.set_line_wrap(True)
             label.set_hexpand(True)
             label.get_style_context().add_class("kobra-detail-text")
-            card.pack_start(label, True, True, 0)
+            details.pack_start(label, True, True, 0)
+            if valid_bar:
+                bar = self.Gtk.ProgressBar()
+                bar.set_fraction(percentage / 100)
+                bar.set_show_text(True)
+                bar.set_text(f"{percentage:.0f}%")
+                style = bar.get_style_context()
+                style.add_class("kobra-spool-progress")
+                if remaining_value <= 0:
+                    style.add_class("kobra-spool-empty")
+                elif state_key == "spool_low_state":
+                    style.add_class("kobra-spool-low")
+                details.pack_start(bar, False, False, 0)
+            card.pack_start(details, True, True, 0)
             use_id = self.Gtk.Button(label="ID")
             use_id.get_style_context().add_class("kobra-link")
             use_id.connect("clicked", lambda _button, code=item["label_code"]: self.id_entry.set_text(code))
