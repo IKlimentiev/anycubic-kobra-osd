@@ -21,7 +21,7 @@ kobra-osd = "kobra_osd:main"
 [project.optional-dependencies]
 dev = [
     "build>=1,<2",
-    "pytest>=8,<9",
+    "pytest>=8,<10",
     "ruff>=0.11,<0.12",
 ]
 secrets = [
