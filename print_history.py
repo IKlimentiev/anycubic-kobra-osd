@@ -320,7 +320,9 @@ def _finalize_usage_groups(groups: dict[str, dict[str, Any]]) -> dict[str, dict[
     return finalized
 
 
-def write_history_summary_csv(summary: dict[str, Any], stream: TextIO) -> None:
+def write_history_summary_csv(
+    summary: dict[str, Any], stream: TextIO, imported_usage: dict[str, Any] | None = None
+) -> None:
     """Write summary metrics as a flat CSV with explicit units and provenance."""
     writer = csv.writer(stream, lineterminator="\n")
     writer.writerow(("section", "name", "records", "value", "unit", "source"))
@@ -398,6 +400,23 @@ def write_history_summary_csv(summary: dict[str, Any], stream: TextIO) -> None:
                 )
             )
     writer.writerow(("coverage", "multi_feeder_records", summary.get("multi_feeder_records", 0), summary.get("multi_feeder_records", 0), "prints", "local print history"))
+    if imported_usage:
+        for material, values in sorted(imported_usage.get("materials", {}).items(), key=lambda item: item[0].casefold()):
+            for key, unit, count_key in (
+                ("usage_g", "grams", "usage_g_records"),
+                ("usage_mm", "millimeters", "usage_mm_records"),
+            ):
+                count = values.get(count_key, 0)
+                writer.writerow(
+                    (
+                        "imported_material_usage",
+                        material,
+                        count,
+                        values.get(key) if count else "",
+                        unit,
+                        "user-attributed measured/reported import; separate from printer history",
+                    )
+                )
 
 
 def filter_history_records(

@@ -192,11 +192,28 @@ JSON-сводку:
 .venv/bin/kobra-osd --export-history january.csv --history-material PLA
 ```
 
+Импортируйте расход по материалам из отдельного источника измерений или
+сообщений принтера в локальный журнал:
+
+```bash
+.venv/bin/kobra-osd --import-material-usage material-usage.csv
+```
+
+Обязательные столбцы CSV: `completed_at_utc,job,material,usage,unit,source_type,source`;
+`printer` необязателен. Дата должна содержать часовой пояс, единица — `g` или
+`mm`, тип источника — `measured` или `reported`; описание источника обязательно.
+Строки проверяются, а повторно импортированные дубликаты пропускаются. Сводка
+показывает этот журнал отдельно: он не изменяет историю принтера, оценки
+слайсера или остатки катушек. Не импортируйте плановый расход слайсера как
+измеренный или сообщённый принтером.
+
 JSON также показывает покрытие истории: сколько записей содержит материал,
 распознанную длительность, сообщённый расход и расход, выраженный в граммах.
 Сводка и CSV группируют распознанные граммы и миллиметры отдельно по материалу
 и месту подачи; пустые значения остаются пустыми, когда измерения нет. Суммарный
 расход multi-feeder задания не распределяется по материалам или слотам.
+Импортированные значения находятся в JSON в `imported_material_usage`, а в CSV —
+в отдельной секции с явной пометкой источника.
 
 Длительность суммируется только для записей в распознаваемом формате;
 неизвестные значения учитываются отдельно. Расход группируется только для
@@ -757,11 +774,28 @@ recorded printer model, or part of a job name to either summary or CSV export:
 .venv/bin/kobra-osd --export-history january.csv --history-material PLA
 ```
 
+Import per-material consumption from a separate measured or printer-reported
+source into its own local ledger:
+
+```bash
+.venv/bin/kobra-osd --import-material-usage material-usage.csv
+```
+
+Required CSV columns are `completed_at_utc,job,material,usage,unit,source_type,source`;
+`printer` is optional. Timestamps need a timezone, units are `g` or `mm`, and
+`source_type` must be `measured` or `reported`. Every row needs a source
+description. The importer validates rows and ignores duplicates when a file is
+re-imported. Imported totals appear in a separate history-summary section and
+never modify printer history, slicer estimates, or spool balances. Do not import
+planned slicer consumption as measured or printer-reported usage.
+
 The JSON summary also reports coverage: records with a material, recognized
 duration, reported usage, and usage expressible in grams or millimeters. The
 summary and CSV keep gram and millimeter totals separate by material and feeder;
 missing measurements stay blank. Job-wide usage from multi-feeder prints is not
 assigned to a material or slot.
+JSON includes imported data under `imported_material_usage`; CSV uses a separate
+`imported_material_usage` section with explicit source labeling.
 
 Durations are totaled only when they use a recognized format; unknown values
 are counted separately. If no duration is recognized, the JSON total is `null`

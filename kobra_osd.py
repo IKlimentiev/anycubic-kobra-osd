@@ -59,6 +59,12 @@ from domain import (
 from font_utils import parse_cinnamon_font_spec  # noqa: F401 - compatibility re-export
 from localization import UI_TEXT, settings_text
 from maintenance import maintenance_status, observe_print, record_service, remove_interval, set_interval
+from material_usage_import import (
+    filter_usage_imports,
+    import_usage_csv,
+    read_usage_imports,
+    summarize_imported_usage,
+)
 from material_drying import (
     add_profile,
     list_drying_reminders,
@@ -2765,6 +2771,11 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     history_actions.add_argument(
         "--history-summary", action="store_true", help="вывести JSON-сводку локальной истории и завершить работу"
     )
+    history_actions.add_argument(
+        "--import-material-usage",
+        metavar="CSV",
+        help="импортировать отдельные measured/reported per-material usage записи из CSV",
+    )
     parser.add_argument(
         "--history-summary-format",
         choices=("json", "csv"),
@@ -2981,6 +2992,7 @@ def main() -> None:
         in {
             "--export-history",
             "--history-summary",
+            "--import-material-usage",
             "--extract-preview",
             "--inspect-3mf",
             "--drying-profile-add",
@@ -3000,6 +3012,7 @@ def main() -> None:
                 "--export-history=",
                 "--extract-preview=",
                 "--inspect-3mf=",
+                "--import-material-usage=",
                 "--drying-profile-remove=",
                 "--drying-record=",
                 "--drying-reminder-remove=",
@@ -3096,6 +3109,28 @@ def main() -> None:
             job=args.history_job or "",
         )
 
+    def selected_usage_imports() -> tuple[dict[str, Any], ...]:
+        try:
+            records = read_usage_imports()
+        except (OSError, ValueError) as exc:
+            parser.error(f"не удалось прочитать импортированный расход: {exc}")
+        return filter_usage_imports(
+            records,
+            since=range_start,
+            until=range_end,
+            material=args.history_material or "",
+            printer=args.history_printer or "",
+            job=args.history_job or "",
+        )
+
+    if args.import_material_usage:
+        try:
+            result = import_usage_csv(Path(args.import_material_usage))
+        except (OSError, ValueError, UnicodeError) as exc:
+            parser.error(f"не удалось импортировать расход по материалам: {exc}")
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        return
+
     if args.export_history is not None:
         records = selected_history()
         if args.export_history == "-":
@@ -3108,8 +3143,10 @@ def main() -> None:
         return
     if args.history_summary:
         summary = summarize_history(selected_history())
+        imported_usage = summarize_imported_usage(selected_usage_imports())
+        summary["imported_material_usage"] = imported_usage
         if args.history_summary_format == "csv":
-            write_history_summary_csv(summary, sys.stdout)
+            write_history_summary_csv(summary, sys.stdout, imported_usage)
         else:
             print(json.dumps(summary, ensure_ascii=False, indent=2))
         return

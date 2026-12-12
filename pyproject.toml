@@ -57,6 +57,7 @@ py-modules = [
     "font_utils",
     "localization",
     "maintenance",
+    "material_usage_import",
     "material_drying",
     "observability",
     "print_history",
