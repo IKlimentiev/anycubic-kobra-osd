@@ -305,7 +305,8 @@ OSD, не списывается автоматически: начало так
 Тот же каталог доступен в GTK: откройте историю печати и нажмите «Катушки».
 В окне можно добавить запись, сканировать ID в поле, выбрать слот ACE,
 назначить внешнюю подачу, скорректировать взвешенный остаток и сохранить
-этикетку для печати, записать поступление и ручное списание материала.
+этикетку для печати, записать поступление и ручное списание материала. Для
+оценочного остатка окно показывает число учтённых и неизвестных записей расхода.
 
 Можно также передать код прямо в команде. Снятие катушки со слота:
 
@@ -787,7 +788,8 @@ interactive scan, run:
 The GTK catalogue is also available from the print-history window with the
 “Spools” button. It can add records, receive a scanned ID, assign an ACE slot
 or the external holder, correct a weighed remainder, record stock received or
-used manually, and save a label for printing.
+used manually, and save a label for printing. Estimated remainders show the
+counts of known and unknown usage records.
 
 You can also pass the code directly. Remove a spool from an ACE slot with:
 

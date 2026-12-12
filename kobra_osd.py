@@ -1507,6 +1507,11 @@ class GtkSpoolCatalog:
                 f"{item['label_code']} · {item.get('material') or '—'} · {item.get('color') or '—'}\n"
                 f"{item.get('remaining_grams', 0):.1f} g · {remaining_text} · {location_text}"
             )
+            if item.get("remaining_source") == "estimate":
+                text += "\n" + self.owner.labels["spool_usage_coverage"].format(
+                    known=item.get("known_usage_records", 0),
+                    unknown=item.get("unknown_usage_records", 0),
+                )
             if item.get("estimated_remaining_value") is not None:
                 text += f"\n{self.owner.labels['spool_value_estimate']}: {item['estimated_remaining_value']} {item['value_currency']}"
             if item.get("estimated_consumption_cost") is not None:
