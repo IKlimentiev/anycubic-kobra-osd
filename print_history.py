@@ -16,7 +16,7 @@ import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Callable, TextIO
 
 
 LOGGER = logging.getLogger(__name__)
@@ -63,7 +63,9 @@ def usage_grams(
         return float(match.group(1).replace(",", "."))
     if unit.lower() in {"g", "gram", "grams", "г", "гр"} and (match := NUMBER_PATTERN.fullmatch(value)):
         return float(match.group(1).replace(",", "."))
-    if unit.lower() in {"mm", "мм"} and density_g_cm3 is not None and (match := NUMBER_PATTERN.fullmatch(value)):
+    length = MILLIMETERS_PATTERN.fullmatch(value) or NUMBER_PATTERN.fullmatch(value)
+    if unit.lower() in {"mm", "мм"} and density_g_cm3 is not None and length:
+        match = length
         length_mm = float(match.group(1).replace(",", "."))
         return length_mm * math.pi * (diameter_mm / 2) ** 2 * density_g_cm3 / 1000
     return None
@@ -115,7 +117,7 @@ def read_history_records(path: Path | None = None) -> tuple["PrintRecord", ...]:
 
 
 def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> None:
-    """Write portable UTF-8 CSV without internal IDs or connection details."""
+    """Write UTF-8 CSV without record IDs or connection details; retain verified local spool links."""
     writer = csv.writer(stream, lineterminator="\n")
     writer.writerow(
         (
@@ -132,6 +134,7 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
             "feed_unit",
             "feed_slot",
             "feed_locations",
+            "feed_spool_ids",
             "printer",
             "progress",
         )
@@ -152,6 +155,7 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
                 record.feed_unit if record.feed_unit is not None else "",
                 record.feed_slot if record.feed_slot is not None else "",
                 ";".join(record.feed_locations),
+                ";".join(f"{location}={spool_id}" for location, spool_id in record.feed_spool_ids),
                 record.printer,
                 "" if record.progress is None else f"{record.progress:g}",
             )
@@ -165,6 +169,7 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
     timestamps: list[datetime] = []
     materials: dict[str, dict[str, Any]] = {}
     feeders: dict[str, dict[str, Any]] = {}
+    spools: dict[str, dict[str, Any]] = {}
     multi_feeder_records = 0
     raw_usage_records = 0
     gram_usage_records = 0
@@ -216,6 +221,29 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
             else:
                 slot_total["usage_mm_records"] += 1
                 slot_total["usage_mm"] += amount
+        for location, spool_id in record.feed_spool_ids:
+            spool_total = spools.setdefault(
+                spool_id,
+                {
+                    "records": 0,
+                    "usage_records": 0,
+                    "usage_grams": 0.0,
+                    "usage_mm_records": 0,
+                    "usage_mm": 0.0,
+                    "unattributed_records": 0,
+                },
+            )
+            spool_total["records"] += 1
+            if ambiguous_feeders or record.start_observed is not True or record.feed_locations != (location,):
+                spool_total["unattributed_records"] += 1
+            elif unit == "g":
+                spool_total["usage_records"] += 1
+                spool_total["usage_grams"] += amount
+            elif unit == "mm":
+                spool_total["usage_mm_records"] += 1
+                spool_total["usage_mm"] += amount
+            else:
+                spool_total["unattributed_records"] += 1
         match = DURATION_PATTERN.fullmatch(record.print_time.strip())
         if match:
             days, hours, minutes, seconds = match.groups()
@@ -251,6 +279,7 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
             {key: materials[key] for key in sorted(materials, key=str.casefold)}
         ),
         "feeders": _finalize_usage_groups({key: feeders[key] for key in sorted(feeders)}),
+        "spools": _finalize_usage_groups({key: spools[key] for key in sorted(spools)}),
         "multi_feeder_records": multi_feeder_records,
     }
 
@@ -332,7 +361,7 @@ def write_history_summary_csv(summary: dict[str, Any], stream: TextIO) -> None:
         - coverage.get("usage_in_millimeters_records", 0),
     )
     writer.writerow(("coverage", "unknown_usage", unknown_usage, unknown_usage, "prints", "local print history"))
-    for section in ("materials", "feeders"):
+    for section in ("materials", "feeders", "spools"):
         for name, values in sorted(summary.get(section, {}).items(), key=lambda item: item[0].casefold()):
             gram_records = values.get("usage_records", 0)
             writer.writerow(
@@ -474,6 +503,7 @@ class PrintRecord:
     feed_locations: tuple[str, ...] = ()
     start_observed: bool | None = None
     started_at: str = ""
+    feed_spool_ids: tuple[tuple[str, str], ...] = ()
 
     @classmethod
     def from_mapping(cls, value: Any) -> "PrintRecord | None":
@@ -500,6 +530,7 @@ class PrintRecord:
                 feed_unit=_bounded_optional_int(value.get("feed_unit")),
                 feed_slot=_bounded_optional_int(value.get("feed_slot")),
                 feed_locations=_feed_locations(value.get("feed_locations")),
+                feed_spool_ids=_feed_spool_ids(value.get("feed_spool_ids")),
                 start_observed=(
                     value.get("start_observed") if isinstance(value.get("start_observed"), bool) else None
                 ),
@@ -608,13 +639,15 @@ class PrintHistoryStore:
 class PrintHistoryTracker:
     """Turn observed active-to-terminal Snapshot transitions into one record."""
 
-    def __init__(self):
+    def __init__(self, assignment_provider: Callable[[], dict[str, tuple[str, str]]] | None = None):
         self._active_key: tuple[str, str, str] | None = None
         self._active_snapshot: Any = None
         self._active_feed_locations: set[str] = set()
         self._active_started_at = ""
         self._active_start_observed = False
         self._last_observed_active: bool | None = None
+        self._assignment_provider = assignment_provider
+        self._active_assignment_snapshot: dict[str, tuple[str, str]] = {}
         self._seen_events: set[tuple[Any, ...]] = set()
 
     @staticmethod
@@ -717,6 +750,7 @@ class PrintHistoryTracker:
                 self._active_feed_locations.clear()
                 self._active_started_at = (now or datetime.now(UTC)).astimezone(UTC).isoformat(timespec="seconds")
                 self._active_start_observed = self._last_observed_active is False
+                self._active_assignment_snapshot = self._current_assignments()
             self._active_feed_locations.update(
                 location for event in new_events if (location := self._feed_location(event)) is not None
             )
@@ -750,6 +784,16 @@ class PrintHistoryTracker:
             if location:
                 feed_locations.add(location)
         sorted_feed_locations = tuple(sorted(feed_locations))
+        completed_assignments = self._current_assignments()
+        stable_spool_ids = tuple(
+            (location, start_assignment[0])
+            for location in sorted_feed_locations
+            if location != "external"
+            and self._active_start_observed
+            and location in self._active_assignment_snapshot
+            and (start_assignment := self._active_assignment_snapshot[location])
+            == completed_assignments.get(location)
+        )
         single_ace_feed = sorted_feed_locations[0] if len(sorted_feed_locations) == 1 else ""
         if single_ace_feed.startswith("ace:"):
             _, feed_unit_text, feed_slot_text = single_ace_feed.split(":", maxsplit=2)
@@ -776,13 +820,24 @@ class PrintHistoryTracker:
             feed_unit=feed_unit,
             feed_slot=feed_slot,
             feed_locations=sorted_feed_locations,
+            feed_spool_ids=stable_spool_ids,
         )
         self._active_key = None
         self._active_snapshot = None
         self._active_feed_locations.clear()
         self._active_started_at = ""
         self._active_start_observed = False
+        self._active_assignment_snapshot.clear()
         return record
+
+    def _current_assignments(self) -> dict[str, tuple[str, str]]:
+        if self._assignment_provider is None:
+            return {}
+        try:
+            return self._assignment_provider()
+        except Exception:
+            LOGGER.debug("Could not snapshot spool assignments", exc_info=True)
+            return {}
 
     @staticmethod
     def _last_feed(snapshot: Any) -> Any | None:
@@ -813,3 +868,18 @@ def _feed_locations(value: Any) -> tuple[str, ...]:
         if location == "external" or re.fullmatch(r"ace:[0-8]:[0-4]", location):
             result.add(location)
     return tuple(sorted(result))
+
+
+def _feed_spool_ids(value: Any) -> tuple[tuple[str, str], ...]:
+    if not isinstance(value, (list, tuple)):
+        return ()
+    result: dict[str, str] = {}
+    for pair in value:
+        if not isinstance(pair, (list, tuple)) or len(pair) != 2:
+            continue
+        location = _feed_locations((pair[0],))
+        spool_id = _clean(pair[1], 40).lower()
+        if not location or not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", spool_id):
+            continue
+        result[location[0]] = spool_id
+    return tuple(sorted(result.items()))

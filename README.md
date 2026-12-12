@@ -156,6 +156,8 @@ python3 -m venv .venv
 365 дней либо без автоматической очистки). В окне истории можно удалить все
 записи после подтверждения. Сетевые payload, токены и адрес принтера в историю
 не сохраняются.
+Локальный ID физической катушки добавляется только если OSD наблюдал начало
+печати и назначение катушки не менялось до её завершения.
 
 Экспортируйте записи в CSV без запуска окна OSD:
 
@@ -277,8 +279,12 @@ OSD, не списывается автоматически: начало так
 Если известна масса филамента полной катушки, каталог показывает оценочную
 стоимость оставшегося материала пропорционально массе; валюты между собой не
 конвертируются. Без полной массы цена сохраняется, но оценка остатка не
-рассчитывается. Стоимость расхода печати появится только когда история сможет
-надёжно связать задание с физической катушкой.
+рассчитывается. Каталог также показывает оценочную стоимость распознанного
+расхода из заданий, когда OSD наблюдал начало печати и одна и та же катушка
+оставалась назначенной на подачу в начале и конце задания. Миллиметры
+пересчитываются только при заданной плотности. Неизвестный и multi-feeder
+расход не оценивается, а внешний держатель остаётся ручным; валюта покупки
+сохраняется без конвертации. Оценка расхода видна в GTK-каталоге и `--spool-list`.
 
 Команда выведет короткий код и полный UUID. Сформируйте HTML-лист этикеток
 формата 50 × 30 мм; в QR находится только локальный ID, а рядом напечатаны код,
@@ -634,6 +640,8 @@ Settings. Print lifecycle events appear through the freedesktop Notifications
 D-Bus service when available in the desktop session. Disable them in Advanced
 Settings or with `--no-notifications`. Printer IPs, tokens, and raw network
 payloads are not stored in the history file.
+The local physical spool ID is retained only when OSD observed the print start
+and the spool assignment stayed unchanged through completion.
 
 Export the records to CSV without opening the OSD window:
 
@@ -753,8 +761,12 @@ Store the purchase price with a three-letter currency code (`RUB`, `EUR`,
 the remaining material value in the same currency, proportional to its weight;
 it never converts between currencies. If full weight is missing, the purchase
 price is retained but no remainder value is calculated. Print consumption
-costs require reliable history links to physical spools and are not inferred
-from a feeder slot alone.
+costs are estimated for recognized history usage only when OSD observed the
+print start and the same physical spool assignment remained in place through
+completion. Millimeter usage is converted only with entered density. Unknown
+and multi-feeder usage is not priced, and external-holder usage remains manual.
+The estimated cost appears in the GTK catalogue and `--spool-list`; purchase
+currency is preserved and never converted.
 
 The command prints a short code and full UUID. Generate a printable HTML sheet
 of 50 × 30 mm labels; each QR contains only the local spool ID, with its code,

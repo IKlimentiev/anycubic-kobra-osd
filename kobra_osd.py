@@ -71,6 +71,7 @@ from spool_catalog import (
     change_spool_stock,
     find_spool,
     list_spools,
+    spool_assignment_snapshot,
     spool_events,
     unassign_external_spool,
     unassign_spool,
@@ -1508,6 +1509,15 @@ class GtkSpoolCatalog:
             )
             if item.get("estimated_remaining_value") is not None:
                 text += f"\n{self.owner.labels['spool_value_estimate']}: {item['estimated_remaining_value']} {item['value_currency']}"
+            if item.get("estimated_consumption_cost") is not None:
+                coverage = self.owner.labels["spool_consumption_coverage"].format(
+                    known=item.get("history_known_usage_records", 0),
+                    unknown=item.get("history_unknown_usage_records", 0),
+                )
+                text += (
+                    f"\n{self.owner.labels['spool_consumption_cost']}: "
+                    f"{item['estimated_consumption_cost']} {item['consumption_cost_currency']} ({coverage})"
+                )
             label.set_text(text)
             label.set_line_wrap(True)
             label.set_hexpand(True)
@@ -1593,7 +1603,9 @@ class GtkOSD:
         self.history_store = PrintHistoryStore(
             path=history_path, retention_days=getattr(args, "history_retention_days", 180)
         )
-        self.history_tracker = PrintHistoryTracker()
+        self.history_tracker = PrintHistoryTracker(
+            assignment_provider=lambda: spool_assignment_snapshot(printer_key=self.args.ip)
+        )
         self.area = self.Gtk.DrawingArea()
         self.area.set_size_request(self.WIDTH, self.CAMERA_HEIGHT if args.camera else self.COMPACT_HEIGHT)
         self.area.set_can_focus(True)

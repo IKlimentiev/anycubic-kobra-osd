@@ -16,7 +16,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
-from print_history import PrintRecord
+from print_history import PrintRecord, usage_grams
 from spool_inventory import (
     inventory_path,
     read_inventory,
@@ -173,6 +173,7 @@ def list_spools(
     assignments = payload["assignments"]
     result = []
     summaries = spool_summary(records, printer_key=printer_key)
+    consumption = _spool_consumption(records, spools)
     for spool_id, value in spools.items():
         if not isinstance(value, dict):
             continue
@@ -220,6 +221,14 @@ def list_spools(
                 item["unknown_usage_records"] = estimate["unknown_usage_records"]
         item["estimated_remaining_value"] = None
         item["value_currency"] = None
+        usage = consumption.get(item["id"], {})
+        item["history_usage_grams"] = usage.get("usage_grams")
+        item["history_known_usage_records"] = usage.get("known_records", 0)
+        item["history_unknown_usage_records"] = usage.get("unknown_records", 0)
+        item["history_usage_calculation"] = usage.get("calculation", "unknown")
+        item["history_usage_source"] = "stable_assignment_at_observed_print_start_and_end" if usage else "unknown"
+        item["estimated_consumption_cost"] = None
+        item["consumption_cost_currency"] = None
         price = item.get("purchase_price")
         currency = item.get("currency")
         full_weight = item.get("full_filament_grams")
@@ -236,11 +245,105 @@ def list_spools(
                         value.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), ".2f"
                     )
                     item["value_currency"] = str(currency)
+                    consumed_mass = Decimal(str(usage.get("usage_grams") or 0))
+                    if usage.get("known_records", 0) and consumed_mass.is_finite():
+                        cost = amount * consumed_mass / full_mass
+                        item["estimated_consumption_cost"] = format(
+                            cost.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), ".2f"
+                        )
+                        item["consumption_cost_currency"] = str(currency)
             except (InvalidOperation, TypeError, ValueError, ZeroDivisionError):
                 pass
         result.append(item)
     result.sort(key=lambda item: (str(item.get("material", "")).casefold(), item["label_code"]))
     return tuple(result)
+
+
+def _spool_consumption(
+    records: tuple[PrintRecord, ...], spools: dict[str, Any]
+) -> dict[str, dict[str, Any]]:
+    usage: dict[str, dict[str, Any]] = {}
+    for record in records:
+        assignments = dict(record.feed_spool_ids)
+        if record.start_observed is not True:
+            continue
+        if len(record.feed_locations) != 1:
+            for spool_id in assignments.values():
+                aggregate = usage.setdefault(
+                    spool_id,
+                    {"usage_grams": 0.0, "known_records": 0, "unknown_records": 0, "direct": 0, "converted": 0},
+                )
+                aggregate["unknown_records"] += 1
+            continue
+        location = record.feed_locations[0]
+        spool_id = assignments.get(location)
+        if not spool_id or location == "external":
+            continue
+        spool = spools.get(spool_id)
+        if not isinstance(spool, dict):
+            continue
+        aggregate = usage.setdefault(
+            spool_id,
+            {"usage_grams": 0.0, "known_records": 0, "unknown_records": 0, "direct": 0, "converted": 0},
+        )
+        try:
+            density = float(spool["density_g_cm3"]) if spool.get("density_g_cm3") is not None else None
+            diameter = float(spool.get("diameter_mm", 1.75))
+            grams = usage_grams(
+                record.material_usage,
+                record.material_usage_unit,
+                density_g_cm3=density,
+                diameter_mm=diameter,
+            )
+        except (TypeError, ValueError, OverflowError):
+            grams = None
+        if grams is None:
+            aggregate["unknown_records"] += 1
+        else:
+            aggregate["usage_grams"] += grams
+            aggregate["known_records"] += 1
+            if record.material_usage_unit.lower() in {"mm", "мм"}:
+                aggregate["converted"] += 1
+            else:
+                aggregate["direct"] += 1
+    for aggregate in usage.values():
+        aggregate["calculation"] = (
+            "mixed"
+            if aggregate["direct"] and aggregate["converted"]
+            else "reported_grams"
+            if aggregate["direct"]
+            else "length_to_grams"
+            if aggregate["converted"]
+            else "unknown"
+        )
+        if aggregate["known_records"]:
+            aggregate["usage_grams"] = round(aggregate["usage_grams"], 1)
+        else:
+            aggregate["usage_grams"] = None
+    return usage
+
+
+def spool_assignment_snapshot(*, printer_key: str = "", path: Path | None = None) -> dict[str, tuple[str, str]]:
+    """Return current physical spool assignments and their start timestamps."""
+    scope = _scope(printer_key)
+    payload = _read_payload(path)
+    result: dict[str, tuple[str, str]] = {}
+    for location in payload["assignments"].values():
+        if not isinstance(location, dict) or location.get("printer_scope") != scope:
+            continue
+        spool_id = str(location.get("spool_id") or "")
+        assigned_at = str(location.get("assigned_at") or "")
+        if not spool_id or not assigned_at:
+            continue
+        if location.get("feeder") == "external":
+            key = "external"
+        else:
+            try:
+                key = f"ace:{int(location['unit'])}:{int(location['slot'])}"
+            except (KeyError, TypeError, ValueError):
+                continue
+        result[key] = (spool_id, assigned_at)
+    return result
 
 
 def add_spool(
