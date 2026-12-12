@@ -157,7 +157,9 @@
 - [ ] Пройти GTK/позиционирование/уведомления на Cinnamon, GNOME, KDE Plasma и
   XFCE, на X11 и Wayland; отдельно установить ярлык на двух дистрибутивах.
 - [ ] Собрать прототип Flatpak/runtime и проверить совместимость Python 3.13,
-  GTK3, PyGObject, Secret Service и optional `ffmpeg` camera support.
+  GTK3, PyGObject, Secret Service и optional `ffmpeg` camera support. В текущем
+  окружении есть Flatpak 1.18.4 и remote Flathub, но нет `flatpak-builder` и
+  установленных runtimes; manifest без сборки не считать проверенным.
 
 ### P2 — сопровождение и типизация
 
@@ -184,10 +186,12 @@
   имя альтернативной Anycubic-модели и базовые поля задания. Это подтверждает
   работу общей схемы данных, но не заменяет проверку на Kobra X.
 
-Локальная проверка: wheel собран, в его metadata указано
-`License-Expression: MIT`, файл лицензии включён в архив; тесты дали
-94 passed и 1 GTK smoke skip, поскольку GTK не смог инициализировать дисплей;
-`git diff --check` прошёл.
+Исторический полный прогон до изменений 2026-12-12: 94 passed и 1 GTK smoke
+skip, поскольку GTK не смог инициализировать дисплей. После последующих
+изменений suite не запускался. 2026-12-12 wheel текущего коммита собран из
+чистого снимка в `/tmp`; Cloud-зависимость присутствует в metadata только как
+optional extra `cloud`. `ruff`, `py_compile` и `git diff --check` выполнены на
+затронутых Python-файлах/изменениях.
 
 ## Выполнено
 
