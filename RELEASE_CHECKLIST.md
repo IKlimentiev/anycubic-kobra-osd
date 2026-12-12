@@ -20,6 +20,8 @@
   `anycubic-cloud-api` только для `extra == "cloud"`.
 - [x] Wheel из чистого коммита `5cd3426` собран в `/tmp`; в архив вошёл
   `material_usage_import.py`, Cloud-зависимость осталась только в optional extra.
+- [x] Wheel из чистого коммита `3d51192` собран в `/tmp`; в архив вошёл
+  `material_usage_import.py` с отдельной сводкой provenance по источникам.
 - [x] GTK smoke и реальные RU/EN screenshots в X11: компактный OSD `520×470`, камера `520×780`, настройки `640×480`.
 - [x] Живой LAN/camera smoke на Kobra S1: handshake, печать, температуры, ACE и JPEG preview.
 - [x] user-systemd: `active/running` после установки и `inactive/dead`, `Result=success`, `ExecMainStatus=0` после SIGINT.
