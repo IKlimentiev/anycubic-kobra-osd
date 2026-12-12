@@ -70,7 +70,13 @@ from print_history import (
     write_history_csv,
     write_history_summary_csv,
 )
-from printer_files import extract_3mf_preview, filter_sort_file_records, format_file_catalog, list_printer_files
+from printer_files import (
+    extract_3mf_preview,
+    filter_sort_file_records,
+    format_file_catalog,
+    inspect_3mf_statistics,
+    list_printer_files,
+)
 from spool_catalog import (
     add_spool,
     assign_external_spool,
@@ -2695,6 +2701,9 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         "--extract-preview", metavar="3MF", help="извлечь PNG-превью из локального sliced .3mf файла"
     )
     history_actions.add_argument(
+        "--inspect-3mf", metavar="3MF", help="прочитать оценки времени и филамента из statistics metadata локального 3MF"
+    )
+    history_actions.add_argument(
         "--spool-set",
         nargs=3,
         metavar=("ACE", "SLOT", "GRAMS"),
@@ -2837,9 +2846,8 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
 
 def main() -> None:
     local_history_requested = any(
-        argument in {"--export-history", "--history-summary"}
-        or argument.startswith(("--export-history=", "--extract-preview="))
-        or argument in {"--extract-preview"}
+        argument in {"--export-history", "--history-summary", "--extract-preview", "--inspect-3mf"}
+        or argument.startswith(("--export-history=", "--extract-preview=", "--inspect-3mf="))
         or argument
         in {
             "--spool-list",
@@ -2877,6 +2885,8 @@ def main() -> None:
     args = parser.parse_args()
     if (args.files_search or args.files_sort or args.files_descending) and not args.list_files:
         parser.error("--files-* используются вместе с --list-files")
+    if args.preview_output and not args.extract_preview:
+        parser.error("--preview-output используется вместе с --extract-preview")
     if args.spool_reason and not (args.spool_set_weight or args.spool_stock_in or args.spool_stock_out):
         parser.error("--spool-reason используется вместе с командой корректировки/поступления/списания")
     if any(
@@ -3079,6 +3089,9 @@ def main() -> None:
         if not extract_3mf_preview(source, destination):
             parser.error("не удалось найти допустимую PNG-миниатюру в 3MF")
         print(destination)
+        return
+    if args.inspect_3mf:
+        print(json.dumps(inspect_3mf_statistics(Path(args.inspect_3mf).expanduser()), ensure_ascii=False, indent=2))
         return
     if args.spool_set:
         try:

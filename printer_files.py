@@ -6,6 +6,7 @@ import asyncio
 import base64
 import binascii
 import json
+import math
 import re
 import time
 import uuid
@@ -21,7 +22,9 @@ from anycubic_lan.client import command_topic
 
 MAX_FILE_RECORDS = 10_000
 MAX_PREVIEW_BYTES = 8 * 1024 * 1024
+MAX_STATS_BYTES = 2 * 1024 * 1024
 THUMBNAIL_LINE = re.compile(rb"^; thumbnail begin \d+x\d+ \d+\s*$", re.IGNORECASE)
+PLATE_STATS_FILE = re.compile(r"^Metadata/plate_(\d+)\.statistics\.json$", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -185,6 +188,106 @@ def extract_3mf_preview(source: Path, destination: Path) -> bool:
     except (OSError, zipfile.BadZipFile, KeyError, RuntimeError):
         return False
     return False
+
+
+def _finite_nonnegative_number(value: Any) -> int | float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        result = float(value)
+    except OverflowError:
+        return None
+    if not math.isfinite(result) or result < 0:
+        return None
+    return int(result) if result.is_integer() else result
+
+
+def inspect_3mf_statistics(source: Path) -> dict[str, Any]:
+    """Read optional OrcaSlicer-style plate estimates from a local 3MF archive.
+
+    A slicer estimate is only reported when its statistics file and matching
+    units are present. This does not infer actual printer consumption or ACE
+    slot assignments.
+    """
+    result: dict[str, Any] = {"file": source.name, "plates": []}
+    try:
+        with zipfile.ZipFile(source) as archive:
+            candidates: list[tuple[int, zipfile.ZipInfo]] = []
+            for info in archive.infolist():
+                match = PLATE_STATS_FILE.fullmatch(info.filename)
+                if match and len(match.group(1)) <= 4 and not info.is_dir():
+                    candidates.append((int(match.group(1)), info))
+            candidates.sort(key=lambda item: (item[0], item[1].filename))
+            plates: list[dict[str, Any]] = []
+            seen: set[int] = set()
+            for plate_number, info in candidates[:64]:
+                if plate_number < 1 or plate_number in seen or info.file_size > MAX_STATS_BYTES:
+                    continue
+                seen.add(plate_number)
+                try:
+                    payload = json.loads(archive.read(info))
+                except (UnicodeDecodeError, json.JSONDecodeError, KeyError, RuntimeError, zipfile.BadZipFile):
+                    continue
+                if not isinstance(payload, dict):
+                    continue
+                if type(payload.get("version")) is not int or payload["version"] != 1:
+                    continue
+                summary = payload.get("summary")
+                units = payload.get("units")
+                if not isinstance(summary, dict) or not isinstance(units, dict):
+                    continue
+                time_unit = units.get("time")
+                weight_unit = units.get("weight")
+                length_unit = units.get("length")
+                raw_filaments = summary.get("filaments")
+                filaments: list[dict[str, Any]] | None = None
+                if isinstance(raw_filaments, list):
+                    filaments = []
+                    for filament in raw_filaments[:64]:
+                        if not isinstance(filament, dict):
+                            continue
+                        filament_id = _finite_nonnegative_number(filament.get("id"))
+                        if filament_id is None or not float(filament_id).is_integer() or filament_id < 1:
+                            continue
+                        filaments.append(
+                            {
+                                "id": int(filament_id),
+                                "length_mm": _finite_nonnegative_number(filament.get("length"))
+                                if length_unit == "mm"
+                                else None,
+                                "weight_grams": _finite_nonnegative_number(filament.get("weight"))
+                                if weight_unit == "g"
+                                else None,
+                            }
+                        )
+                plates.append(
+                    {
+                        "plate": plate_number,
+                        "estimate_source": "slicer statistics metadata",
+                        "generator": payload.get("generator")[:120]
+                        if isinstance(payload.get("generator"), str)
+                        else None,
+                        "statistics_version": _finite_nonnegative_number(payload.get("version")),
+                        "units": {
+                            "time": time_unit if isinstance(time_unit, str) else None,
+                            "length": length_unit if isinstance(length_unit, str) else None,
+                            "weight": weight_unit if isinstance(weight_unit, str) else None,
+                        },
+                        "estimates": {
+                            "print_time_seconds": _finite_nonnegative_number(summary.get("time"))
+                            if time_unit == "s"
+                            else None,
+                            "filament_weight_grams": _finite_nonnegative_number(summary.get("weight"))
+                            if weight_unit == "g"
+                            else None,
+                            "filaments": filaments,
+                        },
+                    }
+                )
+            result["plates"] = plates
+    except (OSError, zipfile.BadZipFile, RuntimeError):
+        return result
+    return result
 
 
 def format_file_catalog(files: tuple[PrinterFile, ...]) -> str:

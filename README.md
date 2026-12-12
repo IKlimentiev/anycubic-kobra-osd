@@ -235,6 +235,19 @@ read-only запрос (LAN Mode):
 .venv/bin/kobra-osd --extract-preview model.gcode.3mf
 ```
 
+Если sliced 3MF содержит экспортированную slicer-ом
+`Metadata/plate_N.statistics.json`, можно прочитать оценки времени и расхода
+по plate:
+
+```bash
+.venv/bin/kobra-osd --inspect-3mf model.gcode.3mf
+```
+
+Это только оценки слайсера, не фактические показания принтера. В файле могут
+отсутствовать эти данные; тогда список `plates` пуст. ID филамента из slicer
+не сопоставляется автоматически с материалом или слотом ACE. Сейчас читается
+только версия statistics schema `1`; неизвестная версия остаётся без данных.
+
 В LAN-режиме кнопка управления в заголовке (или клавиша `C`) отправляет Pause,
 Resume, Stop, Finish подачи из ACE Pro, подсветку, целевую температуру сопла и
 стола и режим скорости печати по активному MQTT-соединению OSD. Stop, Finish
@@ -738,6 +751,18 @@ have its embedded preview extracted to PNG:
 ```bash
 .venv/bin/kobra-osd --extract-preview model.gcode.3mf
 ```
+
+If the sliced 3MF contains slicer-exported `Metadata/plate_N.statistics.json`,
+read its estimated time and filament usage by plate:
+
+```bash
+.venv/bin/kobra-osd --inspect-3mf model.gcode.3mf
+```
+
+These are slicer estimates, not readings from the printer. The metadata may be
+absent, in which case `plates` is empty. Slicer filament IDs are not mapped to
+material names or ACE slots. Only statistics schema version `1` is read;
+unknown versions remain unavailable.
 
 In LAN mode, the controls icon in the header (or `C`) sends Pause, Resume,
 Stop, ACE Pro feed Finish, light commands, nozzle and bed target temperatures,
