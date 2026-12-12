@@ -213,7 +213,7 @@ JSON также показывает покрытие истории: сколь
 и месту подачи; пустые значения остаются пустыми, когда измерения нет. Суммарный
 расход multi-feeder задания не распределяется по материалам или слотам.
 Импортированные значения находятся в JSON в `imported_material_usage`, а в CSV —
-в отдельной секции с явной пометкой источника.
+в отдельной секции с типом и описанием источника для каждого материала.
 
 Длительность суммируется только для записей в распознаваемом формате;
 неизвестные значения учитываются отдельно. Расход группируется только для
@@ -794,8 +794,9 @@ duration, reported usage, and usage expressible in grams or millimeters. The
 summary and CSV keep gram and millimeter totals separate by material and feeder;
 missing measurements stay blank. Job-wide usage from multi-feeder prints is not
 assigned to a material or slot.
-JSON includes imported data under `imported_material_usage`; CSV uses a separate
-`imported_material_usage` section with explicit source labeling.
+JSON includes imported data under `imported_material_usage`, grouped by source
+type and description for each material. CSV uses a separate
+`imported_material_usage` section with the same provenance.
 
 Durations are totaled only when they use a recognized format; unknown values
 are counted separately. If no duration is recognized, the JSON total is `null`

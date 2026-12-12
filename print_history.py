@@ -402,21 +402,22 @@ def write_history_summary_csv(
     writer.writerow(("coverage", "multi_feeder_records", summary.get("multi_feeder_records", 0), summary.get("multi_feeder_records", 0), "prints", "local print history"))
     if imported_usage:
         for material, values in sorted(imported_usage.get("materials", {}).items(), key=lambda item: item[0].casefold()):
-            for key, unit, count_key in (
-                ("usage_g", "grams", "usage_g_records"),
-                ("usage_mm", "millimeters", "usage_mm_records"),
-            ):
-                count = values.get(count_key, 0)
-                writer.writerow(
-                    (
-                        "imported_material_usage",
-                        material,
-                        count,
-                        values.get(key) if count else "",
-                        unit,
-                        "user-attributed measured/reported import; separate from printer history",
+            for source in values.get("sources", ()):
+                for key, unit, count_key in (
+                    ("usage_g", "grams", "usage_g_records"),
+                    ("usage_mm", "millimeters", "usage_mm_records"),
+                ):
+                    count = source.get(count_key, 0)
+                    writer.writerow(
+                        (
+                            "imported_material_usage",
+                            material,
+                            count,
+                            source.get(key) if count else "",
+                            unit,
+                            f"user-attributed {source['source_type']} import: {source['source']}",
+                        )
                     )
-                )
 
 
 def filter_history_records(

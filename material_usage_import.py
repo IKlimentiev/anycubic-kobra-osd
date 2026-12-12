@@ -191,6 +191,7 @@ def filter_usage_imports(
                 or record.get("unit") not in {"g", "mm"}
                 or record.get("source_type") not in {"measured", "reported"}
                 or not str(record.get("material", "")).strip()
+                or not str(record.get("source", "")).strip()
             ):
                 continue
         except (KeyError, TypeError, ValueError, InvalidOperation):
@@ -213,23 +214,55 @@ def summarize_imported_usage(records: tuple[dict[str, Any], ...]) -> dict[str, A
     materials: dict[str, dict[str, Any]] = {}
     for record in records:
         name = str(record["material"])
-        item = materials.setdefault(name, {"records": 0, "usage_g": 0.0, "usage_mm": 0.0,
-                                           "usage_g_records": 0, "usage_mm_records": 0})
+        item = materials.setdefault(
+            name,
+            {
+                "records": 0,
+                "usage_g": 0.0,
+                "usage_mm": 0.0,
+                "usage_g_records": 0,
+                "usage_mm_records": 0,
+                "sources": {},
+            },
+        )
         unit = str(record["unit"])
+        source_type = str(record["source_type"])
+        source = str(record["source"])
+        source_key = (source_type, source)
+        source_item = item["sources"].setdefault(
+            source_key,
+            {
+                "source_type": source_type,
+                "source": source,
+                "records": 0,
+                "usage_g": 0.0,
+                "usage_mm": 0.0,
+                "usage_g_records": 0,
+                "usage_mm_records": 0,
+            },
+        )
         item["records"] += 1
+        source_item["records"] += 1
         key = "usage_g" if unit == "g" else "usage_mm"
         count_key = "usage_g_records" if unit == "g" else "usage_mm_records"
         item[key] += float(record["usage"])
         item[count_key] += 1
+        source_item[key] += float(record["usage"])
+        source_item[count_key] += 1
     for item in materials.values():
-        if not item["usage_g_records"]:
-            item["usage_g"] = None
-        else:
-            item["usage_g"] = round(item["usage_g"], 3)
-        if not item["usage_mm_records"]:
-            item["usage_mm"] = None
-        else:
-            item["usage_mm"] = round(item["usage_mm"], 3)
+        for values in (item, *item["sources"].values()):
+            if not values["usage_g_records"]:
+                values["usage_g"] = None
+            else:
+                values["usage_g"] = round(values["usage_g"], 3)
+            if not values["usage_mm_records"]:
+                values["usage_mm"] = None
+            else:
+                values["usage_mm"] = round(values["usage_mm"], 3)
+        item["sources"] = [
+            item["sources"][key]
+            for key in sorted(item["sources"], key=lambda value: (value[0], value[1].casefold()))
+        ]
     return {"record_count": len(records), "materials": materials,
             "source_types": {kind: sum(record["source_type"] == kind for record in records)
                              for kind in ("measured", "reported")}}
