@@ -59,7 +59,14 @@ from domain import (
 from font_utils import parse_cinnamon_font_spec  # noqa: F401 - compatibility re-export
 from localization import UI_TEXT, settings_text
 from maintenance import maintenance_status, observe_print, record_service, set_interval
-from material_drying import add_profile, list_profiles, remove_profile
+from material_drying import (
+    add_profile,
+    list_drying_reminders,
+    list_profiles,
+    record_spool_drying,
+    remove_profile,
+    set_drying_reminder,
+)
 from print_history import (
     PrintHistoryStore,
     PrintHistoryTracker,
@@ -1636,6 +1643,8 @@ class GtkOSD:
         self._last_low_spool_check_at: float | None = None
         self._maintenance_notified: set[str] = set()
         self._last_maintenance_check_at: float | None = None
+        self._drying_reminder_notified: set[str] = set()
+        self._last_drying_reminder_check_at: float | None = None
         self._desktop_notifier = DesktopNotifier()
         self._history_lock = threading.Lock()
         self._last_notified_event: tuple[Any, ...] | None = None
@@ -1810,6 +1819,7 @@ class GtkOSD:
         history_changed = False
         self._check_low_spool_notifications()
         self._check_maintenance_notifications()
+        self._check_drying_reminder_notifications()
         while True:
             try:
                 phase, job, message = self._notification_updates.get_nowait()
@@ -1982,6 +1992,39 @@ class GtkOSD:
             self._desktop_notifier.notify(title, body, urgent=False)
             already_notified.add(component)
         self._maintenance_notified = already_notified
+
+    def _check_drying_reminder_notifications(self, *, force: bool = False) -> None:
+        if self._closing or not getattr(self.args, "notifications", False):
+            self._drying_reminder_notified.clear()
+            return
+        checked_at = time.monotonic()
+        if (
+            not force
+            and self._last_drying_reminder_check_at is not None
+            and checked_at - self._last_drying_reminder_check_at < 30
+        ):
+            return
+        self._last_drying_reminder_check_at = checked_at
+        try:
+            reminders = list_drying_reminders(list_spools())
+        except (OSError, ValueError, TypeError) as exc:
+            LOGGER.debug("Cannot check filament drying reminders: %s", type(exc).__name__)
+            return
+        due_ids = {str(item.get("spool_id") or "") for item in reminders if item.get("status") == "due"}
+        already_notified = self._drying_reminder_notified & due_ids
+        for item in reminders:
+            spool_id = str(item.get("spool_id") or "")
+            if not spool_id or item.get("status") != "due" or spool_id in already_notified:
+                continue
+            title = self.labels["notification_drying_due"]
+            name = item.get("label_code") or item.get("material") or self.labels["spool_title"]
+            body = self.labels["notification_drying_due_body"].format(
+                spool=name,
+                days=float(item.get("days_overdue") or 0),
+            )
+            self._desktop_notifier.notify(title, body, urgent=False)
+            already_notified.add(spool_id)
+        self._drying_reminder_notified = already_notified
 
     @staticmethod
     def _hex_rgba(color: str) -> tuple[float, float, float, float]:
@@ -2769,6 +2812,16 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     parser.add_argument("--drying-profile-sku", default="", metavar="SKU", help="SKU для профиля сушки")
     parser.add_argument("--drying-profile-notes", default="", metavar="TEXT", help="заметки к профилю сушки")
     history_actions.add_argument(
+        "--drying-reminder-set",
+        nargs=2,
+        metavar=("SPOOL_ID", "DAYS"),
+        help="задать пользовательский календарный интервал напоминания по катушке",
+    )
+    history_actions.add_argument("--drying-record", metavar="SPOOL_ID", help="записать факт сушки катушки сейчас")
+    history_actions.add_argument(
+        "--drying-reminder-list", action="store_true", help="показать календарные напоминания о сушке"
+    )
+    history_actions.add_argument(
         "--maintenance-set",
         nargs=2,
         metavar=("COMPONENT", "HOURS"),
@@ -2926,6 +2979,9 @@ def main() -> None:
             "--drying-profile-add",
             "--drying-profile-list",
             "--drying-profile-remove",
+            "--drying-reminder-set",
+            "--drying-record",
+            "--drying-reminder-list",
             "--maintenance-set",
             "--maintenance-done",
             "--maintenance-list",
@@ -2936,6 +2992,7 @@ def main() -> None:
                 "--extract-preview=",
                 "--inspect-3mf=",
                 "--drying-profile-remove=",
+                "--drying-record=",
                 "--maintenance-done=",
             )
         )
@@ -3070,6 +3127,26 @@ def main() -> None:
         except (ValueError, OSError) as exc:
             parser.error(f"не удалось удалить профиль сушки: {exc}")
         print(json.dumps(removed, ensure_ascii=False, indent=2))
+        return
+    if args.drying_reminder_set:
+        identifier, days = args.drying_reminder_set
+        try:
+            spool = find_spool(identifier)
+            reminder = set_drying_reminder(spool["id"], float(days.replace(",", ".")))
+        except (ValueError, OSError, TypeError) as exc:
+            parser.error(f"не удалось сохранить напоминание о сушке: {exc}")
+        print(json.dumps(reminder, ensure_ascii=False, indent=2))
+        return
+    if args.drying_record:
+        try:
+            spool = find_spool(args.drying_record)
+            reminder = record_spool_drying(spool["id"])
+        except (ValueError, OSError) as exc:
+            parser.error(f"не удалось записать сушку катушки: {exc}")
+        print(json.dumps(reminder, ensure_ascii=False, indent=2))
+        return
+    if args.drying_reminder_list:
+        print(json.dumps(list_drying_reminders(list_spools()), ensure_ascii=False, indent=2))
         return
     if args.maintenance_set:
         component, hours = args.maintenance_set

@@ -323,7 +323,8 @@ OSD, не списывается автоматически: начало так
 
 Справочник хранит только введённые пользователем режимы с обязательным
 источником (например, этикетка или datasheet). OSD не подставляет типовые
-значения, не управляет сушилкой и пока не выдаёт напоминаний:
+значения и не управляет сушилкой. Календарное напоминание можно отдельно
+настроить для каждой катушки:
 
 ```bash
 .venv/bin/kobra-osd --drying-profile-add MATERIAL TEMP_C HOURS "SOURCE" --drying-profile-brand BRAND --drying-profile-sku SKU
@@ -333,6 +334,18 @@ OSD, не списывается автоматически: начало так
 
 Замените поля-примеры данными своего материала и источника. Каталог сохраняется
 отдельно в пользовательской папке данных с правами только для владельца.
+
+Задайте собственный интервал в днях и зафиксируйте сушку, чтобы запустить
+календарный отсчёт. До первой записи сушки уведомление не назначается:
+
+```bash
+.venv/bin/kobra-osd --drying-reminder-set S-12AB34CD DAYS
+.venv/bin/kobra-osd --drying-record S-12AB34CD
+.venv/bin/kobra-osd --drying-reminder-list
+```
+
+Напоминание означает только наступление заданной даты; влажность филамента не
+измеряется и автоматически не выводится.
 
 ## Напоминания об обслуживании
 
@@ -870,8 +883,8 @@ the alert, or pass `--spool-low-threshold-grams 75` for a one-run override.
 ## Filament drying profiles
 
 The catalogue stores only user-entered schedules with a required source, such
-as a package label or datasheet. The OSD does not fill in generic values,
-control a dryer, or issue reminders yet:
+as a package label or datasheet. The OSD does not fill in generic values or
+control a dryer. A calendar reminder can be configured separately per spool:
 
 ```bash
 .venv/bin/kobra-osd --drying-profile-add MATERIAL TEMP_C HOURS "SOURCE" --drying-profile-brand BRAND --drying-profile-sku SKU
@@ -882,6 +895,18 @@ control a dryer, or issue reminders yet:
 Replace the example fields with values for your material and its source. The
 catalogue is stored separately in the user's data directory with owner-only
 permissions.
+
+Set a user-chosen interval in days and record a drying event to start the
+calendar. A reminder is not scheduled before the first drying record:
+
+```bash
+.venv/bin/kobra-osd --drying-reminder-set S-12AB34CD DAYS
+.venv/bin/kobra-osd --drying-record S-12AB34CD
+.venv/bin/kobra-osd --drying-reminder-list
+```
+
+The reminder only marks the user-set date; filament moisture is not measured or
+inferred.
 
 ## Maintenance reminders
 

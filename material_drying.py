@@ -8,7 +8,7 @@ import os
 import sys
 import tempfile
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +16,8 @@ from typing import Any
 PROFILE_VERSION = 1
 MAX_PROFILE_FILE_BYTES = 2 * 1024 * 1024
 MAX_PROFILES = 1000
+REMINDER_VERSION = 1
+MAX_REMINDERS = 1000
 
 
 def profile_path() -> Path:
@@ -150,3 +152,148 @@ def remove_profile(identifier: str, *, path: Path | None = None) -> dict[str, An
         raise ValueError("drying profile not found")
     _write(profiles, path)
     return dict(removed, id=key)
+
+
+def reminder_path() -> Path:
+    return profile_path().with_name("filament-drying-reminders.json")
+
+
+def _read_reminders(path: Path | None = None) -> dict[str, dict[str, Any]]:
+    source = path or reminder_path()
+    try:
+        if source.stat().st_size > MAX_PROFILE_FILE_BYTES:
+            return {}
+        payload = json.loads(source.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    if not isinstance(payload, dict) or payload.get("version") != REMINDER_VERSION:
+        return {}
+    reminders = payload.get("spools")
+    if not isinstance(reminders, dict):
+        return {}
+    return {str(key): value for key, value in list(reminders.items())[:MAX_REMINDERS] if isinstance(value, dict)}
+
+
+def _write_reminders(reminders: dict[str, dict[str, Any]], path: Path | None = None) -> None:
+    destination = path or reminder_path()
+    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        destination.parent.chmod(0o700)
+    except OSError:
+        pass
+    temp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=destination.parent, prefix=".drying-reminders-", suffix=".tmp", delete=False
+        ) as stream:
+            temp_path = Path(stream.name)
+            try:
+                os.fchmod(stream.fileno(), 0o600)
+            except (AttributeError, OSError):
+                try:
+                    temp_path.chmod(0o600)
+                except OSError:
+                    pass
+            json.dump({"version": REMINDER_VERSION, "spools": reminders}, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temp_path, destination)
+        temp_path = None
+    finally:
+        if temp_path is not None:
+            temp_path.unlink(missing_ok=True)
+
+
+def _spool_uuid(identifier: str) -> str:
+    try:
+        return str(uuid.UUID(identifier.strip()))
+    except (ValueError, AttributeError) as exc:
+        raise ValueError("spool ID must be a UUID") from exc
+
+
+def set_drying_reminder(identifier: str, interval_days: float, *, path: Path | None = None) -> dict[str, Any]:
+    spool_id = _spool_uuid(identifier)
+    if (
+        isinstance(interval_days, bool)
+        or not isinstance(interval_days, (int, float))
+        or not math.isfinite(interval_days)
+        or not 0 < interval_days <= 3650
+    ):
+        raise ValueError("drying reminder interval must be greater than 0 and at most 3650 days")
+    reminders = _read_reminders(path)
+    if spool_id not in reminders and len(reminders) >= MAX_REMINDERS:
+        raise ValueError(f"drying reminders are limited to {MAX_REMINDERS} spools")
+    current = reminders.get(spool_id, {})
+    record = {
+        **current,
+        "interval_days": round(float(interval_days), 2),
+    }
+    reminders[spool_id] = record
+    _write_reminders(reminders, path)
+    return dict(record, spool_id=spool_id)
+
+
+def record_spool_drying(identifier: str, *, path: Path | None = None) -> dict[str, Any]:
+    spool_id = _spool_uuid(identifier)
+    reminders = _read_reminders(path)
+    record = reminders.get(spool_id)
+    if record is None:
+        raise ValueError("set a drying reminder interval before recording a drying event")
+    record["last_dried_at"] = datetime.now(UTC).isoformat(timespec="seconds")
+    reminders[spool_id] = record
+    _write_reminders(reminders, path)
+    return dict(record, spool_id=spool_id)
+
+
+def list_drying_reminders(
+    spools: tuple[dict[str, Any], ...], *, now: datetime | None = None, path: Path | None = None
+) -> tuple[dict[str, Any], ...]:
+    reminders = _read_reminders(path)
+    spool_by_id = {str(item.get("id") or ""): item for item in spools}
+    current = now or datetime.now(UTC)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=UTC)
+    current = current.astimezone(UTC)
+    result: list[dict[str, Any]] = []
+    for spool_id, value in reminders.items():
+        spool = spool_by_id.get(spool_id, {})
+        raw_interval = value.get("interval_days")
+        if (
+            isinstance(raw_interval, bool)
+            or not isinstance(raw_interval, (int, float))
+            or not math.isfinite(raw_interval)
+            or not 0 < raw_interval <= 3650
+        ):
+            continue
+        last_dried = value.get("last_dried_at")
+        try:
+            last_dried_at = datetime.fromisoformat(last_dried) if isinstance(last_dried, str) else None
+        except ValueError:
+            last_dried_at = None
+        if last_dried_at is not None:
+            if last_dried_at.tzinfo is None:
+                last_dried_at = last_dried_at.replace(tzinfo=UTC)
+            last_dried_at = last_dried_at.astimezone(UTC)
+        interval = float(raw_interval)
+        try:
+            due_at = last_dried_at + timedelta(days=interval) if last_dried_at is not None else None
+        except OverflowError:
+            continue
+        due = due_at is not None and current >= due_at
+        result.append(
+            {
+                "spool_id": spool_id,
+                "label_code": str(spool.get("label_code") or ""),
+                "material": str(spool.get("material") or ""),
+                "manufacturer": str(spool.get("manufacturer") or ""),
+                "sku": str(spool.get("sku") or ""),
+                "interval_days": interval,
+                "last_dried_at": last_dried_at.isoformat(timespec="seconds") if last_dried_at else None,
+                "due_at": due_at.isoformat(timespec="seconds") if due_at else None,
+                "days_overdue": round(max(0.0, (current - due_at).total_seconds() / 86400), 2) if due else 0.0,
+                "status": "due" if due else "tracking" if last_dried_at else "waiting_for_first_drying",
+            }
+        )
+    result.sort(key=lambda item: (item["status"] != "due", str(item["material"]).casefold(), item["spool_id"]))
+    return tuple(result)
