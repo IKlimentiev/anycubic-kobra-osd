@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import math
 import os
 import sys
 import tempfile
@@ -144,8 +145,15 @@ def spool_summary(
     entries: dict[str, dict[str, Any]] | None = None,
     *,
     printer_key: str = "",
+    low_threshold_grams: float = LOW_SPOOL_GRAMS,
 ) -> tuple[dict[str, Any], ...]:
     inventory = entries if entries is not None else read_inventory()
+    try:
+        low_threshold_grams = float(low_threshold_grams)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("low spool threshold must be a number") from exc
+    if not math.isfinite(low_threshold_grams) or not 0 <= low_threshold_grams <= 10_000:
+        raise ValueError("low spool threshold must be between 0 and 10000 grams")
     scope = _printer_scope(printer_key)
     summary: list[dict[str, Any]] = []
     for key, item in sorted(inventory.items()):
@@ -246,7 +254,7 @@ def spool_summary(
                 "usage_calculation": calculation,
                 "density_g_cm3": density,
                 "diameter_mm": diameter,
-                "low": estimated <= LOW_SPOOL_GRAMS,
+                "low": low_threshold_grams > 0 and estimated <= low_threshold_grams,
                 "spool_id": item.get("spool_id"),
             }
         )

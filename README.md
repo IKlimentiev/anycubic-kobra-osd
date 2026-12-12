@@ -286,6 +286,14 @@ OSD, не списывается автоматически: начало так
 расход не оценивается, а внешний держатель остаётся ручным; валюта покупки
 сохраняется без конвертации. Оценка расхода видна в GTK-каталоге и `--spool-list`.
 
+Порог уведомления о малом остатке настраивается в «Настройки → Расширенные
+настройки»; по умолчанию это 50 г. Уведомление с пометкой «расчётный остаток»
+показывается один раз при переходе ниже порога и повторяется только после
+пополнения выше порога и нового снижения. Уведомляются только назначенные ACE-
+катушки с расчётным остатком; ручные и внешние остатки не трактуются как оценка.
+Порог `0` отключает это уведомление. Для разового запуска есть
+`--spool-low-threshold-grams 75`.
+
 Команда выведет короткий код и полный UUID. Сформируйте HTML-лист этикеток
 формата 50 × 30 мм; в QR находится только локальный ID, а рядом напечатаны код,
 материал и цвет:
@@ -343,7 +351,8 @@ OSD, не списывается автоматически: начало так
 
 Поддерживаются переменные окружения `KOBRA_MODE`, `KOBRA_IP`,
 `KOBRA_GEOMETRY`, `KOBRA_OPACITY`, `KOBRA_POLL`, `KOBRA_FULLSCREEN`,
-`KOBRA_CAMERA`, `KOBRA_CAMERA_URL`, `KOBRA_LANGUAGE` и `KOBRA_LOG_LEVEL`. Для Cloud используются
+`KOBRA_CAMERA`, `KOBRA_CAMERA_URL`, `KOBRA_LANGUAGE`, `KOBRA_LOG_LEVEL` и
+`KOBRA_SPOOL_LOW_THRESHOLD_GRAMS`. Для Cloud используются
 `ANYCUBIC_CLOUD_TOKEN`, `ANYCUBIC_CLOUD_AUTH_MODE`, `ANYCUBIC_CLOUD_REGION`,
 `ANYCUBIC_CLOUD_PRINTER_ID` и `ANYCUBIC_CLOUD_PRINTER_NAME`.
 
@@ -768,6 +777,13 @@ completion. Millimeter usage is converted only with entered density. Unknown
 and multi-feeder usage is not priced, and external-holder usage remains manual.
 The estimated cost appears in the GTK catalogue and `--spool-list`; purchase
 currency is preserved and never converted.
+
+Set the low-remainder alert threshold in Settings → Advanced settings; it
+defaults to 50 g. The notification says the remainder is estimated, appears
+once when an assigned ACE spool drops below the threshold, and repeats only
+after the remainder rises above it and drops again. Manual and external-holder
+remainders are not treated as estimates. Set the threshold to `0` to disable
+the alert, or pass `--spool-low-threshold-grams 75` for a one-run override.
 
 The command prints a short code and full UUID. Generate a printable HTML sheet
 of 50 × 30 mm labels; each QR contains only the local spool ID, with its code,

@@ -165,6 +165,7 @@ def list_spools(
     path: Path | None = None,
     records: tuple[PrintRecord, ...] = (),
     printer_key: str = "",
+    low_threshold_grams: float = 50.0,
 ) -> tuple[dict[str, Any], ...]:
     """List catalogue entries and safely expose legacy slot estimates."""
     payload = _read_payload(path)
@@ -172,7 +173,7 @@ def list_spools(
     spools.update(_legacy_spools(payload))
     assignments = payload["assignments"]
     result = []
-    summaries = spool_summary(records, printer_key=printer_key)
+    summaries = spool_summary(records, printer_key=printer_key, low_threshold_grams=low_threshold_grams)
     consumption = _spool_consumption(records, spools)
     for spool_id, value in spools.items():
         if not isinstance(value, dict):

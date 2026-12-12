@@ -39,6 +39,7 @@ class AppConfig:
     camera: bool = False
     notifications: bool = True
     history_retention_days: int = 180
+    spool_low_threshold_grams: float = 50.0
     language: str = "ru"
     log_level: str = "INFO"
 
@@ -61,6 +62,7 @@ ENVIRONMENT_KEYS = {
     "fullscreen": "KOBRA_FULLSCREEN",
     "camera": "KOBRA_CAMERA",
     "notifications": "KOBRA_NOTIFICATIONS",
+    "spool_low_threshold_grams": "KOBRA_SPOOL_LOW_THRESHOLD_GRAMS",
     "language": "KOBRA_LANGUAGE",
     "log_level": "KOBRA_LOG_LEVEL",
 }
@@ -144,6 +146,8 @@ def coerce_setting(key: str, value: Any) -> Any:
         if result not in {0, 30, 90, 180, 365}:
             raise ValueError("history retention must be 0, 30, 90, 180, or 365 days")
         return result
+    if key == "spool_low_threshold_grams":
+        return _float_value(value, minimum=0.0, maximum=10_000.0)
     if key in {"fullscreen", "camera", "notifications"}:
         return _bool_value(value)
     raise KeyError(key)

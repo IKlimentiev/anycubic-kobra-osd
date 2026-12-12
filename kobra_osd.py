@@ -23,7 +23,15 @@ from pathlib import Path
 from typing import Any, Callable
 
 from camera import CameraStream, build_camera_command, capture_camera_snapshot, read_ppm_frame  # noqa: F401 - compatibility re-exports
-from config import CONFIG_KEYS, config_from_mapping, load_settings, normalize_settings, save_settings, setting_default
+from config import (
+    CONFIG_KEYS,
+    coerce_setting,
+    config_from_mapping,
+    load_settings,
+    normalize_settings,
+    save_settings,
+    setting_default,
+)
 from desktop_notifications import DesktopNotifier
 from domain import (
     Snapshot,
@@ -562,6 +570,8 @@ class GtkSettingsDialog:
             ),
         )
         row = self._row(body, row, self.text["history_retention"], retention_combo, self._advanced_visibility)
+        low_spool_threshold = self._entry("spool_low_threshold_grams", self.owner.args.spool_low_threshold_grams)
+        row = self._row(body, row, self.text["spool_low_threshold"], low_spool_threshold, self._advanced_visibility)
 
         checks = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=self.G.CONTROL_GAP)
         fullscreen_check = self.Gtk.CheckButton(label=self.text["fullscreen"])
@@ -761,6 +771,9 @@ class GtkSettingsDialog:
         try:
             poll = int(self._entries["poll"].get_text().strip())
             opacity = float(self._entries["opacity"].get_text().strip())
+            spool_low_threshold_grams = float(
+                self._entries["spool_low_threshold_grams"].get_text().strip().replace(",", ".")
+            )
         except ValueError:
             self._notice(self.text["notice_check"], self.text["notice_numbers"], "warning")
             return
@@ -804,6 +817,7 @@ class GtkSettingsDialog:
             "language": self._combos["language"].get_active_id() or "ru",
             "log_level": self._combos["log_level"].get_active_id() or "INFO",
             "history_retention_days": int(self._combos["history_retention_days"].get_active_id() or "180"),
+            "spool_low_threshold_grams": spool_low_threshold_grams,
         }
         try:
             values = normalize_settings(values, strict=True)
@@ -1058,7 +1072,11 @@ class GtkPrintHistory:
         summary_text = self.owner.labels["history_statistics"].format(
             count=statistics["record_count"], materials=material_summary
         )
-        spools = spool_summary(records, printer_key=self.owner.args.ip)
+        spools = spool_summary(
+            records,
+            printer_key=self.owner.args.ip,
+            low_threshold_grams=self.owner.args.spool_low_threshold_grams,
+        )
         if spools:
             spool_lines = [
                 f"ACE {item['ace_unit']} · {item['slot']}: {item['estimated_remaining_grams']:.1f} g"
@@ -1236,6 +1254,7 @@ class GtkSpoolCatalog:
         except (OSError, ValueError, TypeError) as exc:
             LOGGER.warning("%s: %s", self.owner.labels["spool_error"], type(exc).__name__)
             self._notify(f"{self.owner.labels['spool_error']}: {exc}", error=True)
+        self.owner._check_low_spool_notifications(force=True)
         self.refresh()
 
     def _assign_ace(self, *_args: Any) -> None:
@@ -1415,7 +1434,11 @@ class GtkSpoolCatalog:
             spool_id = find_spool(identifier)["id"]
             spool = next(
                 item
-                for item in list_spools(records=self._records(), printer_key=self.owner.args.ip)
+                for item in list_spools(
+                    records=self._records(),
+                    printer_key=self.owner.args.ip,
+                    low_threshold_grams=self.owner.args.spool_low_threshold_grams,
+                )
                 if item["id"] == spool_id
             )
         except ValueError as exc:
@@ -1473,7 +1496,11 @@ class GtkSpoolCatalog:
             return False
         for child in self.listbox.get_children():
             self.listbox.remove(child)
-        spools = list_spools(records=self._records(), printer_key=self.owner.args.ip)
+        spools = list_spools(
+            records=self._records(),
+            printer_key=self.owner.args.ip,
+            low_threshold_grams=self.owner.args.spool_low_threshold_grams,
+        )
         if not spools:
             empty = self.Gtk.Label(label=self.owner.labels["spool_empty_catalog"], xalign=0)
             empty.set_margin_top(12)
@@ -1597,6 +1624,8 @@ class GtkOSD:
         self._updates: queue.Queue[Snapshot] = queue.Queue(maxsize=1)
         self._history_updates: queue.SimpleQueue[PrintRecord] = queue.SimpleQueue()
         self._notification_updates: queue.SimpleQueue[tuple[str, str, str]] = queue.SimpleQueue()
+        self._low_spool_notified: set[str] = set()
+        self._last_low_spool_check_at: float | None = None
         self._desktop_notifier = DesktopNotifier()
         self._history_lock = threading.Lock()
         self._last_notified_event: tuple[Any, ...] | None = None
@@ -1634,6 +1663,7 @@ class GtkOSD:
         self.area.grab_focus()
         self._install_timers()
         self._start_workers()
+        self._check_low_spool_notifications(force=True)
         type(self)._instances += 1
 
     def _install_css(self) -> None:
@@ -1768,6 +1798,7 @@ class GtkOSD:
     def _drain_updates(self) -> bool:
         changed = False
         history_changed = False
+        self._check_low_spool_notifications()
         while True:
             try:
                 phase, job, message = self._notification_updates.get_nowait()
@@ -1804,6 +1835,8 @@ class GtkOSD:
                 self._last_snapshot_at = time.monotonic()
         if history_changed and self.history_window is not None:
             self.history_window.refresh()
+        if history_changed:
+            self._check_low_spool_notifications(force=True)
         latest_frame = None
         try:
             while True:
@@ -1851,6 +1884,52 @@ class GtkOSD:
         if message:
             body += f" · {message[:160]}"
         self._desktop_notifier.notify(title, body, urgent=phase == "failed")
+
+    def _check_low_spool_notifications(self, *, force: bool = False) -> None:
+        if self._closing or not getattr(self.args, "notifications", False):
+            self._low_spool_notified.clear()
+            return
+        checked_at = time.monotonic()
+        if not force and self._last_low_spool_check_at is not None and checked_at - self._last_low_spool_check_at < 30:
+            return
+        self._last_low_spool_check_at = checked_at
+        threshold = float(getattr(self.args, "spool_low_threshold_grams", 50.0))
+        if threshold <= 0:
+            self._low_spool_notified.clear()
+            return
+        try:
+            spools = list_spools(
+                records=self.history_store.records,
+                printer_key=self.args.ip,
+                low_threshold_grams=threshold,
+            )
+        except (OSError, ValueError, TypeError) as exc:
+            LOGGER.debug("Cannot check estimated spool levels: %s", type(exc).__name__)
+            return
+        low_spool_ids = {
+            str(item.get("id") or "")
+            for item in spools
+            if item.get("remaining_source") == "estimate" and item.get("low")
+        }
+        already_notified = self._low_spool_notified & low_spool_ids
+        for spool in spools:
+            spool_id = str(spool.get("id") or "")
+            if not spool_id or spool.get("remaining_source") != "estimate" or not spool.get("low"):
+                continue
+            if spool_id in already_notified:
+                continue
+            title = self.labels["notification_spool_low"]
+            name = spool.get("label_code") or spool.get("material") or self.labels["spool_title"]
+            body = self.labels["notification_spool_low_body"].format(
+                spool=name,
+                grams=float(spool.get("remaining_grams", 0)),
+            )
+            try:
+                self._desktop_notifier.notify(title, body, urgent=False)
+                already_notified.add(spool_id)
+            except Exception as exc:
+                LOGGER.debug("Cannot send low spool notification: %s", type(exc).__name__)
+        self._low_spool_notified = already_notified
 
     @staticmethod
     def _hex_rgba(color: str) -> tuple[float, float, float, float]:
@@ -2536,6 +2615,7 @@ class GtkOSD:
             self._apply_window_geometry()
         self._last_snapshot_at = None
         self._start_workers()
+        self._check_low_spool_notifications(force=True)
         self.area.queue_draw()
 
     def close(self) -> None:
@@ -2569,6 +2649,12 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
 
     def default(key: str, fallback: Any) -> Any:
         return setting_default(key, stored) if key in CONFIG_KEYS else fallback
+
+    def low_spool_threshold(value: str) -> float:
+        try:
+            return coerce_setting("spool_low_threshold_grams", value)
+        except ValueError as exc:
+            raise argparse.ArgumentTypeError(str(exc)) from exc
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {APP_VERSION}")
@@ -2711,6 +2797,12 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     parser.add_argument("--camera-url", default=default("camera_url", ""), help="URL локального видеопотока")
     parser.add_argument("--opacity", type=float, default=default("opacity", 0.84))
     parser.add_argument("--poll", type=int, default=default("poll", 15))
+    parser.add_argument(
+        "--spool-low-threshold-grams",
+        type=low_spool_threshold,
+        default=default("spool_low_threshold_grams", 50.0),
+        help="порог уведомления о расчётном остатке катушки, г; 0 отключает",
+    )
     fullscreen = parser.add_mutually_exclusive_group()
     fullscreen.add_argument("--fullscreen", dest="fullscreen", action="store_true")
     fullscreen.add_argument("--no-fullscreen", dest="fullscreen", action="store_false")
@@ -2845,7 +2937,11 @@ def main() -> None:
         return
     if args.spool_list:
         records = read_history_records(printer_history_path(args.ip)) if args.ip else read_history_records()
-        output = list_spools(records=records, printer_key=args.ip)
+        output = list_spools(
+            records=records,
+            printer_key=args.ip,
+            low_threshold_grams=args.spool_low_threshold_grams,
+        )
         print(json.dumps(output, ensure_ascii=False, indent=2))
         return
     if args.spool_ledger:
@@ -3017,7 +3113,17 @@ def main() -> None:
         parser.error("параметры --spool-material-brand, --spool-sku и --spool-notes используются вместе с --spool-add")
     if args.spool_summary:
         records = read_history_records(printer_history_path(args.ip)) if args.ip else read_history_records()
-        print(json.dumps(spool_summary(records, printer_key=args.ip), ensure_ascii=False, indent=2))
+        print(
+            json.dumps(
+                spool_summary(
+                    records,
+                    printer_key=args.ip,
+                    low_threshold_grams=args.spool_low_threshold_grams,
+                ),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return
     if args.camera_snapshot:
         if not args.camera_url:
