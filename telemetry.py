@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+from dataclasses import replace
 import logging
 import random
 import threading
@@ -23,6 +24,7 @@ from anycubic_lan import AnycubicLanClient, handshake, parse_message
 from domain import TelemetryEvent, report_event
 from errors import AuthenticationError, DependencyError, KobraError, NetworkError, PayloadError, classify_error
 from observability import RuntimeMetrics
+from acepro import FilamentPath, parse_acepro_status
 
 
 LOGGER = logging.getLogger(__name__)
@@ -233,6 +235,18 @@ class Monitor:
                 return
             await asyncio.sleep(min(0.25, remaining))
 
+    async def _acepro_path(self) -> FilamentPath:
+        """Poll ACEPRO's read-only Moonraker status endpoint, if installed."""
+        timeout = aiohttp.ClientTimeout(total=3)
+        try:
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(f"http://{self.ip}:7125/server/ace/status") as response:
+                    if response.status != 200:
+                        return FilamentPath()
+                    return parse_acepro_status(await response.json(content_type=None))
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            return FilamentPath()
+
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
         backoff = ReconnectBackoff()
@@ -244,6 +258,7 @@ class Monitor:
                     info = await handshake(session, self.ip)
                 events: deque[TelemetryEvent] = deque(maxlen=40)
                 latest_event: list[TelemetryEvent | None] = [None]
+                latest_path: list[FilamentPath] = [FilamentPath()]
 
                 def report_listener(report: Any) -> None:
                     event = report_event(report)
@@ -268,6 +283,7 @@ class Monitor:
                         latest_event[0],
                         tuple(events),
                     )
+                    snapshot = replace(snapshot, filament_path=latest_path[0])
                     # Keep protocol state words visible in DEBUG logs while
                     # the normalized UI remains fully localized. This makes
                     # firmware-specific phases discoverable without logging
@@ -300,6 +316,15 @@ class Monitor:
                 self.last_error = None
                 while not self.stop_event.is_set():
                     await client.query_all()
+                    latest_path[0] = await self._acepro_path()
+                    state = getattr(client, "state", None)
+                    if state is not None and _lan_snapshot is not None:
+                        self.publish(
+                            replace(
+                                _lan_snapshot(state, latest_event[0], tuple(events)),
+                                filament_path=latest_path[0],
+                            )
+                        )
                     await self._wait(self.poll)
             except Exception as exc:  # connection failures must not kill the OSD
                 if self.stop_event.is_set():

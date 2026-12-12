@@ -6,8 +6,8 @@
 
 **Компактный монитор Anycubic FDM-принтеров для Linux с GTK 3.** Он получает
 телеметрию по LAN или через Anycubic Cloud и показывает ход печати,
-температуры, ACE и локальную историю заданий. Приложение не отправляет
-принтеру управляющие команды. Основная модель проекта — Kobra S1; поддержка
+температуры, ACE и локальную историю заданий. Управляющие команды отправляются
+только по явному действию пользователя. Основная модель проекта — Kobra S1; поддержка
 других моделей зависит от совместимости их протокола и полей телеметрии.
 Проект распространяется по лицензии [MIT](LICENSE): использование,
 изменение и распространение разрешены при сохранении уведомления о лицензии.
@@ -32,6 +32,8 @@
 - LAN-телеметрия и опрос Anycubic Cloud;
 - прогресс, ETA, имя файла, слои, температура сопла и стола, скорость и материал;
 - состояние ACE и слотов филамента, если эти данные передаёт принтер;
+- путь филамента ACEPRO через RDM и датчик головки, если ACEPRO доступен по
+  Moonraker на порту 7125;
 - локальное окно истории с результатом, длительностью и расходом материала;
 - каталог физических катушек с уникальными ID, привязкой к ACE/внешней подаче и
   печатными QR-этикетками;
@@ -97,6 +99,13 @@ python3 -m venv .venv
 ```bash
 .venv/bin/kobra-osd --ip 192.168.1.50
 ```
+
+В LAN-режиме OSD дополнительно выполняет только GET-запрос к
+`http://<IP-принтера>:7125/server/ace/status`. Если установлен компонент
+Moonraker из ACEPRO, верхняя линия блока ACE показывает положение филамента по
+ACEPRO и датчикам RDM/головки. Если endpoint недоступен или датчиков нет,
+положение остаётся неизвестным; базовая телеметрия Anycubic продолжает работать.
+OSD не вызывает ACEPRO-команды и не меняет состояние принтера.
 
 Для локального GTK smoke-теста в CI или Xvfb установите дополнительную группу
 `.venv/bin/pip install -e '.[dev,gui]'`. В обычной графической сессии Linux
@@ -621,8 +630,8 @@ systemctl --user enable --now kobra-osd.service
 
 **A compact monitor for Anycubic FDM printers on Linux with GTK 3.** It reads
 printer telemetry over LAN or Anycubic Cloud and shows print progress,
-temperatures, ACE status, and a local print history. The app sends no printer
-control commands. Kobra S1 is the project's primary model; support for other
+temperatures, ACE status, and a local print history. Printer controls send
+commands only after an explicit user action. Kobra S1 is the project's primary model; support for other
 models depends on protocol and telemetry compatibility. The project is released
 under the [MIT License](LICENSE), which permits use, modification, and
 redistribution while retaining the copyright and license notice.
@@ -647,6 +656,8 @@ history entries are demonstration data.
 - LAN telemetry and Anycubic Cloud polling;
 - print progress, ETA, job name, layers, nozzle and bed temperatures, speed, and material;
 - ACE status and filament slots when reported by the printer;
+- optional ACEPRO filament path from Moonraker, using its saved filament position
+  and configured RDM/toolhead sensors;
 - local print history with result, duration, and material usage;
 - a physical spool catalogue with unique IDs, ACE/external-feed assignments,
   and printable QR labels;
@@ -660,6 +671,12 @@ ACE data, and recent protocol events. The camera is available in LAN mode only.
 Cloud telemetry currently uses API polling.
 See [the printer compatibility matrix](PRINTER_COMPATIBILITY.md) for the
 evidence level and limitations for models beyond the Kobra S1.
+
+In LAN mode, OSD also makes a read-only GET request to
+`http://<printer-IP>:7125/server/ace/status`. When ACEPRO's Moonraker component
+is installed, the ACE card shows filament progression through ACE, RDM, and the
+toolhead. Missing endpoint or sensor data is displayed as unknown. OSD does not
+call ACEPRO commands or change printer state.
 
 ## Requirements
 

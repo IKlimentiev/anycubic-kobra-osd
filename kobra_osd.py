@@ -2396,6 +2396,35 @@ class GtkOSD:
             " · ".join(f"A{index} {value}" for index, value in enumerate(snapshot.ace_temperatures, 1)) or "—"
         )
         self._text(cr, ace_temp_text, *self.G.ACE_TEMP, 8, self.MUTED, anchor="ne")
+        path = snapshot.filament_path
+        path_position = getattr(path, "position", "unknown")
+        path_available = bool(getattr(path, "available", False))
+        path_index = {"ace": 0, "hub": 1, "toolhead": 2, "extruder": 2}.get(path_position, -1)
+        path_nodes = self.G.ACE_PATH_NODES
+        for index in range(len(path_nodes) - 1):
+            x1 = path_nodes[index]
+            x2 = path_nodes[index + 1]
+            self._set_source(cr, self.GREEN if path_available and path_index > index else self.BORDER)
+            cr.set_line_width(2)
+            cr.move_to(x1 + 4, self.G.ACE_PATH_Y)
+            cr.line_to(x2 - 4, self.G.ACE_PATH_Y)
+            cr.stroke()
+        for index, node_x in enumerate(path_nodes):
+            if not path_available:
+                node_color = self.BORDER
+            elif index <= path_index:
+                node_color = self.GREEN
+            else:
+                node_color = self.MUTED
+            self._set_source(cr, node_color)
+            cr.arc(node_x, self.G.ACE_PATH_Y, 4, 0, math.tau)
+            cr.fill()
+            node_label = (
+                "ACE" if index == 0 else
+                self.labels["ace_path_hub"] if index == 1 else
+                self.labels["ace_path_extruder"]
+            )
+            self._text(cr, node_label, node_x, self.G.ACE_PATH_LABEL_Y, 6, self.MUTED, bold=True, anchor="center")
         for slot in range(4):
             self._text(
                 cr,

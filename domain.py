@@ -191,6 +191,7 @@ class Snapshot:
     ace_boxes: tuple[tuple[str, str, tuple[tuple[int, int, int] | None, ...], int | None], ...] = ()
     ace_statuses: tuple[AceStatus, ...] = ()
     ace_details: tuple[AceBoxDetail, ...] = ()
+    filament_path: Any = None
     device_errors: tuple[DeviceError, ...] = ()
     last_event: TelemetryEvent | None = None
     event_history: tuple[TelemetryEvent, ...] = ()

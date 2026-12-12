@@ -49,6 +49,7 @@ ignore = ["E501"]
 
 [tool.setuptools]
 py-modules = [
+    "acepro",
     "camera",
     "config",
     "desktop_notifications",
