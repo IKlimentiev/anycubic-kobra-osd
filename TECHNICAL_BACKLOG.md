@@ -204,10 +204,11 @@
 
 Исторический полный прогон до изменений 2026-12-12: 94 passed и 1 GTK smoke
 skip, поскольку GTK не смог инициализировать дисплей. После последующих
-изменений suite не запускался. 2026-12-12 wheel текущего коммита собран из
-чистого снимка в `/tmp`; Cloud-зависимость присутствует в metadata только как
-optional extra `cloud`. `ruff`, `py_compile` и `git diff --check` выполнены на
-затронутых Python-файлах/изменениях.
+изменений suite не запускался. 2026-12-12 wheel из чистого коммита `27995cc`
+собран в `/tmp`; `maintenance.py` и `material_drying.py` вошли в wheel, а
+Cloud-зависимость присутствует в metadata только как optional extra `cloud`.
+`ruff`, `py_compile` и `git diff --check` выполнены на затронутых Python-файлах/
+изменениях.
 
 ## Выполнено
 
