@@ -58,6 +58,7 @@ from domain import (
 )
 from font_utils import parse_cinnamon_font_spec  # noqa: F401 - compatibility re-export
 from localization import UI_TEXT, settings_text
+from maintenance import maintenance_status, observe_print, record_service, set_interval
 from material_drying import add_profile, list_profiles, remove_profile
 from print_history import (
     PrintHistoryStore,
@@ -1633,6 +1634,8 @@ class GtkOSD:
         self._notification_updates: queue.SimpleQueue[tuple[str, str, str]] = queue.SimpleQueue()
         self._low_spool_notified: set[str] = set()
         self._last_low_spool_check_at: float | None = None
+        self._maintenance_notified: set[str] = set()
+        self._last_maintenance_check_at: float | None = None
         self._desktop_notifier = DesktopNotifier()
         self._history_lock = threading.Lock()
         self._last_notified_event: tuple[Any, ...] | None = None
@@ -1806,6 +1809,7 @@ class GtkOSD:
         changed = False
         history_changed = False
         self._check_low_spool_notifications()
+        self._check_maintenance_notifications()
         while True:
             try:
                 phase, job, message = self._notification_updates.get_nowait()
@@ -1822,6 +1826,13 @@ class GtkOSD:
                 history_changed = True
             except OSError as exc:
                 LOGGER.warning("Cannot save print history: %s", exc)
+                continue
+            try:
+                observe_print(completed_print, printer_key=self.args.ip)
+            except (OSError, ValueError, TypeError) as exc:
+                LOGGER.warning("Cannot update maintenance counters: %s", type(exc).__name__)
+        if history_changed:
+            self._check_maintenance_notifications(force=True)
         latest = None
         try:
             while True:
@@ -1937,6 +1948,40 @@ class GtkOSD:
             except Exception as exc:
                 LOGGER.debug("Cannot send low spool notification: %s", type(exc).__name__)
         self._low_spool_notified = already_notified
+
+    def _check_maintenance_notifications(self, *, force: bool = False) -> None:
+        if self._closing or not getattr(self.args, "notifications", False):
+            self._maintenance_notified.clear()
+            return
+        checked_at = time.monotonic()
+        if (
+            not force
+            and self._last_maintenance_check_at is not None
+            and checked_at - self._last_maintenance_check_at < 30
+        ):
+            return
+        self._last_maintenance_check_at = checked_at
+        try:
+            schedules = maintenance_status(printer_key=self.args.ip)
+        except (OSError, ValueError, TypeError) as exc:
+            LOGGER.debug("Cannot check maintenance reminders: %s", type(exc).__name__)
+            return
+        due_components = {str(item.get("component") or "") for item in schedules if item.get("status") == "due"}
+        already_notified = self._maintenance_notified & due_components
+        for item in schedules:
+            component = str(item.get("component") or "")
+            if not component or item.get("status") != "due" or component in already_notified:
+                continue
+            title = self.labels["notification_maintenance_due"]
+            body = self.labels["notification_maintenance_due_body"].format(
+                component=component,
+                hours=float(item.get("observed_print_hours") or 0),
+                interval=float(item.get("interval_hours") or 0),
+                unknown=int(item.get("unknown_duration_records") or 0),
+            )
+            self._desktop_notifier.notify(title, body, urgent=False)
+            already_notified.add(component)
+        self._maintenance_notified = already_notified
 
     @staticmethod
     def _hex_rgba(color: str) -> tuple[float, float, float, float]:
@@ -2723,6 +2768,18 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     parser.add_argument("--drying-profile-brand", default="", metavar="BRAND", help="бренд для профиля сушки")
     parser.add_argument("--drying-profile-sku", default="", metavar="SKU", help="SKU для профиля сушки")
     parser.add_argument("--drying-profile-notes", default="", metavar="TEXT", help="заметки к профилю сушки")
+    history_actions.add_argument(
+        "--maintenance-set",
+        nargs=2,
+        metavar=("COMPONENT", "HOURS"),
+        help="задать ручной интервал напоминания по записанным OSD часам печати",
+    )
+    history_actions.add_argument(
+        "--maintenance-done", metavar="COMPONENT", help="записать обслуживание и начать новый локальный отсчёт"
+    )
+    history_actions.add_argument(
+        "--maintenance-list", action="store_true", help="показать ручные интервалы и покрытие истории OSD"
+    )
     history_actions.add_argument("--spool-list", action="store_true", help="показать локальный каталог катушек")
     history_actions.add_argument(
         "--spool-ledger", metavar="ID", help="показать журнал перемещений и взвешивания катушки"
@@ -2869,9 +2926,18 @@ def main() -> None:
             "--drying-profile-add",
             "--drying-profile-list",
             "--drying-profile-remove",
+            "--maintenance-set",
+            "--maintenance-done",
+            "--maintenance-list",
         }
         or argument.startswith(
-            ("--export-history=", "--extract-preview=", "--inspect-3mf=", "--drying-profile-remove=")
+            (
+                "--export-history=",
+                "--extract-preview=",
+                "--inspect-3mf=",
+                "--drying-profile-remove=",
+                "--maintenance-done=",
+            )
         )
         or argument
         in {
@@ -3004,6 +3070,34 @@ def main() -> None:
         except (ValueError, OSError) as exc:
             parser.error(f"не удалось удалить профиль сушки: {exc}")
         print(json.dumps(removed, ensure_ascii=False, indent=2))
+        return
+    if args.maintenance_set:
+        component, hours = args.maintenance_set
+        try:
+            schedule = set_interval(
+                component,
+                float(hours.replace(",", ".")),
+                printer_key=args.ip,
+            )
+        except (ValueError, OSError, TypeError) as exc:
+            parser.error(f"не удалось сохранить интервал обслуживания: {exc}")
+        print(json.dumps(schedule, ensure_ascii=False, indent=2))
+        return
+    if args.maintenance_done:
+        try:
+            schedule = record_service(args.maintenance_done, printer_key=args.ip)
+        except (ValueError, OSError) as exc:
+            parser.error(f"не удалось записать обслуживание: {exc}")
+        print(json.dumps(schedule, ensure_ascii=False, indent=2))
+        return
+    if args.maintenance_list:
+        print(
+            json.dumps(
+                maintenance_status(printer_key=args.ip),
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return
     if args.spool_list:
         records = read_history_records(printer_history_path(args.ip)) if args.ip else read_history_records()

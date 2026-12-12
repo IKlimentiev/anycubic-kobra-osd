@@ -334,6 +334,23 @@ OSD, не списывается автоматически: начало так
 Замените поля-примеры данными своего материала и источника. Каталог сохраняется
 отдельно в пользовательской папке данных с правами только для владельца.
 
+## Напоминания об обслуживании
+
+Задайте собственный интервал печати для компонента, посмотрите покрытие
+локальной истории и зафиксируйте обслуживание после выполнения работы:
+
+```bash
+.venv/bin/kobra-osd --maintenance-set COMPONENT HOURS --ip PRINTER_IP
+.venv/bin/kobra-osd --maintenance-list --ip PRINTER_IP
+.venv/bin/kobra-osd --maintenance-done COMPONENT --ip PRINTER_IP
+```
+
+Добавление интервала запускает новый отсчёт, но не означает, что компонент уже
+обслужен. Учитываются только задания, старт которых OSD наблюдал и для которых
+распознана сообщённая длительность. Печать при выключенном OSD не попадает в
+счётчик; это не lifetime-счётчик принтера. Записи с неизвестными значениями
+показываются отдельно. Интервалы не выводятся из температуры или кодов ошибок.
+
 Команда выведет короткий код и полный UUID. Сформируйте HTML-лист этикеток
 формата 50 × 30 мм; в QR находится только локальный ID, а рядом напечатаны код,
 материал и цвет:
@@ -865,6 +882,23 @@ control a dryer, or issue reminders yet:
 Replace the example fields with values for your material and its source. The
 catalogue is stored separately in the user's data directory with owner-only
 permissions.
+
+## Maintenance reminders
+
+Set a user-chosen print-hour interval for a component, inspect local history
+coverage, and record service after doing the work:
+
+```bash
+.venv/bin/kobra-osd --maintenance-set COMPONENT HOURS --ip PRINTER_IP
+.venv/bin/kobra-osd --maintenance-list --ip PRINTER_IP
+.venv/bin/kobra-osd --maintenance-done COMPONENT --ip PRINTER_IP
+```
+
+Adding an interval starts tracking; it does not claim the component was already
+serviced. Only jobs whose start OSD observed and whose reported duration it
+recognized contribute. Prints while OSD is off are absent, so this is not a
+printer lifetime counter. Unknown records are shown separately. Intervals are
+not inferred from temperature or error codes.
 
 The command prints a short code and full UUID. Generate a printable HTML sheet
 of 50 × 30 mm labels; each QR contains only the local spool ID, with its code,
