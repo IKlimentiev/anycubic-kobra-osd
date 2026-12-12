@@ -119,6 +119,8 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
     writer.writerow(
         (
             "completed_at_utc",
+            "started_at_utc",
+            "start_observed",
             "outcome",
             "job",
             "print_time",
@@ -137,6 +139,8 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
         writer.writerow(
             (
                 record.completed_at,
+                record.started_at or "",
+                "" if record.start_observed is None else str(record.start_observed).lower(),
                 record.outcome,
                 record.job,
                 record.print_time,
@@ -369,6 +373,8 @@ class PrintRecord:
     material_usage_unit: str = ""
     material_usage_source: str = ""
     feed_locations: tuple[str, ...] = ()
+    start_observed: bool | None = None
+    started_at: str = ""
 
     @classmethod
     def from_mapping(cls, value: Any) -> "PrintRecord | None":
@@ -384,6 +390,7 @@ class PrintRecord:
                 job=_clean(value.get("job"), 240) or "—",
                 outcome=_clean(value.get("outcome"), 24),
                 completed_at=_clean(value.get("completed_at"), 40),
+                started_at=_clean(value.get("started_at"), 40),
                 print_time=_clean(value.get("print_time"), 48) or "—",
                 material=_clean(value.get("material"), 80) or "—",
                 material_usage=_clean(value.get("material_usage"), 80) or "—",
@@ -394,8 +401,13 @@ class PrintRecord:
                 feed_unit=_bounded_optional_int(value.get("feed_unit")),
                 feed_slot=_bounded_optional_int(value.get("feed_slot")),
                 feed_locations=_feed_locations(value.get("feed_locations")),
+                start_observed=(
+                    value.get("start_observed") if isinstance(value.get("start_observed"), bool) else None
+                ),
             )
             datetime.fromisoformat(record.completed_at)
+            if record.started_at:
+                datetime.fromisoformat(record.started_at)
             if not record.record_id or record.outcome not in {"completed", "cancelled", "failed"}:
                 return None
             if record.progress is not None:
@@ -501,6 +513,9 @@ class PrintHistoryTracker:
         self._active_key: tuple[str, str, str] | None = None
         self._active_snapshot: Any = None
         self._active_feed_locations: set[str] = set()
+        self._active_started_at = ""
+        self._active_start_observed = False
+        self._last_observed_active: bool | None = None
         self._seen_events: set[tuple[Any, ...]] = set()
 
     @staticmethod
@@ -595,16 +610,22 @@ class PrintHistoryTracker:
 
     def observe(self, snapshot: Any, *, now: datetime | None = None, usage_source: str = "") -> PrintRecord | None:
         new_events = self._new_events(snapshot, self._seen_events)
-        if self._is_active(snapshot):
+        is_active = self._is_active(snapshot)
+        if is_active:
             identity = self._identity(snapshot)
             if self._active_key != identity:
                 self._active_key = identity
                 self._active_feed_locations.clear()
+                self._active_started_at = (now or datetime.now(UTC)).astimezone(UTC).isoformat(timespec="seconds")
+                self._active_start_observed = self._last_observed_active is False
             self._active_feed_locations.update(
                 location for event in new_events if (location := self._feed_location(event)) is not None
             )
             self._active_snapshot = snapshot
+            self._last_observed_active = True
             return None
+
+        self._last_observed_active = False
 
         outcome = self._outcome(snapshot)
         if not outcome or self._active_snapshot is None:
@@ -644,6 +665,8 @@ class PrintHistoryTracker:
             job=self._value(getattr(source, "job", "")) or "—",
             outcome=outcome,
             completed_at=stamp.astimezone(UTC).isoformat(timespec="seconds"),
+            started_at=self._active_started_at,
+            start_observed=self._active_start_observed,
             print_time=self._value(getattr(source, "print_time", "")) or "—",
             material=self._value(getattr(source, "filament_material", "")) or "—",
             material_usage=self._value(getattr(source, "supplies_usage", "")) or "—",
@@ -658,6 +681,8 @@ class PrintHistoryTracker:
         self._active_key = None
         self._active_snapshot = None
         self._active_feed_locations.clear()
+        self._active_started_at = ""
+        self._active_start_observed = False
         return record
 
     @staticmethod

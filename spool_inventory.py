@@ -190,6 +190,22 @@ def spool_summary(
                 continue
             if completed <= baseline:
                 continue
+            start_observed = getattr(record, "start_observed", None)
+            if start_observed is False:
+                unknown_records += 1
+                continue
+            started_at = str(getattr(record, "started_at", "") or "")
+            if started_at:
+                try:
+                    started = datetime.fromisoformat(started_at)
+                    if started.tzinfo is None:
+                        started = started.replace(tzinfo=UTC)
+                except ValueError:
+                    unknown_records += 1
+                    continue
+                if started <= baseline:
+                    unknown_records += 1
+                    continue
             grams = usage_grams(
                 record.material_usage,
                 record.material_usage_unit,

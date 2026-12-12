@@ -254,6 +254,11 @@ IP разрешается указать несколько раз; для ка�
 После замены катушки задайте её новый остаток той же командой. Для печатей,
 где слот или расход не был передан, оценка не уменьшается. Формула использует
 диаметр, по умолчанию 1.75 мм; его можно задать флагом `--filament-diameter`.
+Текущая LAN-модель сообщает один суммарный `supplies_usage`, не расход по
+материалам. Печать с несколькими наблюдавшимися подачами остаётся неизвестной
+для каждой затронутой катушки. Расход задания, уже шедшего при подключении
+OSD, не списывается автоматически: начало такой печати не подтверждено
+наблюдением перехода из простоя.
 
 Чтобы различать катушки одного цвета, заведите каждую отдельно. Каталог хранит
 уникальный ID, материал, цвет, производителя, артикул, остаток, диаметр и
@@ -722,6 +727,10 @@ not need density:
 Reset the baseline after replacing a spool. Prints without a reported feed slot
 or recognized usage unit do not change the estimate. Conversion uses 1.75 mm
 filament by default; override it with `--filament-diameter` if needed.
+The current LAN model reports one aggregate `supplies_usage` value, not usage
+per material. Prints with multiple observed feed locations remain unknown for
+each affected spool. Usage from a print already active when OSD connects is not
+deducted automatically because its start was not observed from an idle state.
 
 Create a separate catalogue entry for each spool, including spools with the
 same color. The local record can include material, color, manufacturer, SKU,
