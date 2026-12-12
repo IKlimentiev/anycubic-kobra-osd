@@ -108,8 +108,15 @@
 
 #### Sprint 14 — Cloud realtime и расширенная аналитика (P2, исследовательский)
 
-- [ ] Сначала проверить лицензионные и packaging-варианты Cloud MQTT. Только
-  после решения — прототип realtime-адаптера с polling fallback и тем же
+- [x] Проверить лицензию и packaging-вариант Cloud-зависимости: установленный
+  `anycubic-cloud-api 0.4.38` помечен GPL-3.0-or-later. Он вынесен в optional
+  extra `cloud` и `requirements-cloud.txt`, поэтому базовая установка его не
+  подтягивает. GNU относит Expat/MIT к GPLv3-совместимым лицензиям, но это не
+  заменяет проверку условий распространения конкретной комбинированной сборки.
+  Источники: [PyPI 0.4.38](https://pypi.org/project/anycubic-cloud-api/0.4.38/),
+  [GNU GPLv3 compatibility guide](https://www.gnu.org/licenses/quick-guide-gplv3.pdf).
+- [ ] Перед распространением комбинированной Cloud-сборки подтвердить лицензионные
+  обязанности. После решения — realtime-адаптер с polling fallback и тем же
   нормализованным `Snapshot`.
 - [ ] Сверить, какие события фактически дают облако и MQTT: multi-material
   расход, завершённые задания, изменения слотов и принтеры вне LAN Mode.

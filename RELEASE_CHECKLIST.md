@@ -26,6 +26,9 @@
 
 1. Установить системные GTK3/PyGObject и `ffmpeg`.
 2. Создать `.venv`, установить `.[dev]` (для GTK smoke также `.[gui]`).
+   Для Cloud установить `.[cloud]` отдельно: extra подтягивает
+   `anycubic-cloud-api` под GPL-3.0-or-later; перед распространением такой
+   комбинированной сборки требуется отдельная проверка лицензионных условий.
 3. Проверить LAN Mode, IP и команду `./.venv/bin/python kobra_osd.py --ip PRINTER_IP`.
 4. Для меню приложений выполнить `bash scripts/install-desktop-entry.sh`;
    для автозапуска добавить `--autostart`.

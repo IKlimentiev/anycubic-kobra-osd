@@ -104,6 +104,10 @@ python3 -m venv .venv
 
 Если нужен только runtime без инструментов разработки, используйте
 `.venv/bin/pip install -r requirements.txt`.
+Для Cloud установите дополнительный пакет `.venv/bin/pip install '.[cloud]'`
+или `pip install -r requirements-cloud.txt`. Extra включает
+`anycubic-cloud-api` под GPL-3.0-or-later; он не устанавливается базовой
+командой.
 
 Для запуска из меню приложений после установки выполните
 `bash scripts/install-desktop-entry.sh`. Удалите ярлык файлом
@@ -383,6 +387,8 @@ OSD, не списывается автоматически: начало так
 
 По умолчанию используется LAN-режим. Для облака токен передаётся через
 переменную окружения, чтобы он не попадал в историю shell и список процессов:
+Перед запуском установите Cloud extra командой `.venv/bin/pip install '.[cloud]'`;
+он содержит GPL-3.0-or-later зависимость и не входит в базовую установку.
 
 ```bash
 export ANYCUBIC_CLOUD_TOKEN='вставьте_токен_сюда'
@@ -638,7 +644,9 @@ For development tools and the GTK smoke-test dependency:
 
 The settings window can save the connection profile. For Cloud mode, set the
 token through the UI, Secret Service, or an environment variable; do not pass it
-as a command-line argument:
+as a command-line argument. Install the optional Cloud extra first with
+`.venv/bin/pip install '.[cloud]'`; it includes a GPL-3.0-or-later dependency
+and is not part of the base install.
 
 ```bash
 export ANYCUBIC_CLOUD_TOKEN='your-token'

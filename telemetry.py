@@ -381,7 +381,7 @@ class CloudMonitor:
         try:
             from anycubic_cloud_api import AnycubicAuthMode, AnycubicMQTTAPI
         except ImportError as exc:
-            error = DependencyError("Установите anycubic-cloud-api")
+            error = DependencyError("Установите Cloud extra: pip install 'kobra-s1-osd[cloud]'")
             self.last_error = error
             self.publish(_snapshot(status="Нет связи", error=str(error)))
             LOGGER.error("Cloud mode dependency is unavailable: %s", exc)
