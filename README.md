@@ -188,6 +188,9 @@ JSON-сводку:
 
 JSON также показывает покрытие истории: сколько записей содержит материал,
 распознанную длительность, сообщённый расход и расход, выраженный в граммах.
+Сводка и CSV группируют распознанные граммы и миллиметры отдельно по материалу
+и месту подачи; пустые значения остаются пустыми, когда измерения нет. Суммарный
+расход multi-feeder задания не распределяется по материалам или слотам.
 
 Длительность суммируется только для записей в распознаваемом формате;
 неизвестные значения учитываются отдельно. Расход группируется только для
@@ -661,7 +664,10 @@ recorded printer model, or part of a job name to either summary or CSV export:
 ```
 
 The JSON summary also reports coverage: records with a material, recognized
-duration, reported usage, and usage expressible in grams.
+duration, reported usage, and usage expressible in grams or millimeters. The
+summary and CSV keep gram and millimeter totals separate by material and feeder;
+missing measurements stay blank. Job-wide usage from multi-feeder prints is not
+assigned to a material or slot.
 
 Durations are totaled only when they use a recognized format; unknown values
 are counted separately. Each history record keeps the reported usage value,

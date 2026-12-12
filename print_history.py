@@ -50,6 +50,7 @@ TERMINAL_OUTCOMES = {
 MISSING = {"", "—", "-", "none", "null"}
 DURATION_PATTERN = re.compile(r"(?:(\d+)\s+(?:days?|д)\s*,?\s*)?(\d+):([0-5]\d):([0-5]\d)$", re.IGNORECASE)
 GRAMS_PATTERN = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*(?:g|grams?|г|гр)\s*$", re.IGNORECASE)
+MILLIMETERS_PATTERN = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*(?:mm|мм)\s*$", re.IGNORECASE)
 NUMBER_PATTERN = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*$")
 
 
@@ -167,6 +168,7 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
     multi_feeder_records = 0
     raw_usage_records = 0
     gram_usage_records = 0
+    millimeter_usage_records = 0
     for record in records:
         outcomes[record.outcome] += 1
         if len(record.feed_locations) > 1:
@@ -174,20 +176,46 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
         material = record.material.strip()
         if record.material_usage.strip() not in MISSING:
             raw_usage_records += 1
-        if usage_grams(record.material_usage, record.material_usage_unit) is not None:
+        amount, unit = _reported_usage(record.material_usage, record.material_usage_unit)
+        if unit == "g":
             gram_usage_records += 1
+        elif unit == "mm":
+            millimeter_usage_records += 1
+        ambiguous_feeders = len(record.feed_locations) > 1
         if material and material not in {"—", "-"}:
-            aggregate = materials.setdefault(material, {"records": 0, "usage_records": 0, "usage_grams": 0.0})
+            aggregate = materials.setdefault(
+                material,
+                {
+                    "records": 0,
+                    "usage_records": 0,
+                    "usage_grams": 0.0,
+                    "usage_mm_records": 0,
+                    "usage_mm": 0.0,
+                    "unattributed_records": 0,
+                },
+            )
             aggregate["records"] += 1
-            grams = usage_grams(record.material_usage, record.material_usage_unit)
-            if grams is not None:
+            if ambiguous_feeders:
+                aggregate["unattributed_records"] += 1
+            elif unit == "g":
                 aggregate["usage_records"] += 1
-                aggregate["usage_grams"] += grams
-                if len(record.feed_locations) <= 1 and record.feed_unit is not None and record.feed_slot is not None:
-                    feeder = f"ACE {record.feed_unit} · slot {record.feed_slot}"
-                    slot_total = feeders.setdefault(feeder, {"records": 0, "usage_grams": 0.0})
-                    slot_total["records"] += 1
-                    slot_total["usage_grams"] += grams
+                aggregate["usage_grams"] += amount
+            elif unit == "mm":
+                aggregate["usage_mm_records"] += 1
+                aggregate["usage_mm"] += amount
+        feeder_key = _single_feeder_key(record)
+        if feeder_key and not ambiguous_feeders and unit in {"g", "mm"}:
+            slot_total = feeders.setdefault(
+                feeder_key,
+                {"records": 0, "usage_records": 0, "usage_grams": 0.0, "usage_mm_records": 0, "usage_mm": 0.0},
+            )
+            slot_total["records"] += 1
+            if unit == "g":
+                slot_total["usage_records"] += 1
+                slot_total["usage_grams"] += amount
+            else:
+                slot_total["usage_mm_records"] += 1
+                slot_total["usage_mm"] += amount
         match = DURATION_PATTERN.fullmatch(record.print_time.strip())
         if match:
             days, hours, minutes, seconds = match.groups()
@@ -216,12 +244,51 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
             "duration_records": len(durations),
             "reported_usage_records": raw_usage_records,
             "usage_in_grams_records": gram_usage_records,
+            "usage_in_millimeters_records": millimeter_usage_records,
             "total_records": len(records),
         },
-        "materials": {key: materials[key] for key in sorted(materials, key=str.casefold)},
-        "feeders": {key: feeders[key] for key in sorted(feeders)},
+        "materials": _finalize_usage_groups(
+            {key: materials[key] for key in sorted(materials, key=str.casefold)}
+        ),
+        "feeders": _finalize_usage_groups({key: feeders[key] for key in sorted(feeders)}),
         "multi_feeder_records": multi_feeder_records,
     }
+
+
+def _reported_usage(value: str, unit: str) -> tuple[float | None, str]:
+    """Return a raw supported quantity and its explicit unit without conversion."""
+    grams = usage_grams(value, unit)
+    if grams is not None:
+        return grams, "g"
+    if unit.lower() in {"mm", "мм"} and (match := MILLIMETERS_PATTERN.fullmatch(value)):
+        return float(match.group(1).replace(",", ".")), "mm"
+    if unit.lower() in {"mm", "мм"} and (match := NUMBER_PATTERN.fullmatch(value)):
+        return float(match.group(1).replace(",", ".")), "mm"
+    return None, ""
+
+
+def _single_feeder_key(record: "PrintRecord") -> str:
+    if len(record.feed_locations) == 1:
+        location = record.feed_locations[0]
+        match = re.fullmatch(r"ace:(\d+):(\d+)", location)
+        if match:
+            return f"ACE {match.group(1)} · slot {match.group(2)}"
+        return "External holder" if location == "external" else ""
+    if not record.feed_locations and record.feed_unit is not None and record.feed_slot is not None:
+        return f"ACE {record.feed_unit} · slot {record.feed_slot}"
+    return ""
+
+
+def _finalize_usage_groups(groups: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    finalized: dict[str, dict[str, Any]] = {}
+    for name, values in groups.items():
+        item = dict(values)
+        if not item.get("usage_records", 0):
+            item["usage_grams"] = None
+        if not item.get("usage_mm_records", 0):
+            item["usage_mm"] = None
+        finalized[name] = item
+    return finalized
 
 
 def write_history_summary_csv(summary: dict[str, Any], stream: TextIO) -> None:
@@ -254,19 +321,51 @@ def write_history_summary_csv(summary: dict[str, Any], stream: TextIO) -> None:
         ("duration_records", "duration"),
         ("reported_usage_records", "reported_usage"),
         ("usage_in_grams_records", "usage_in_grams"),
+        ("usage_in_millimeters_records", "usage_in_millimeters"),
     ):
         count = coverage.get(key, 0)
         writer.writerow(("coverage", label, count, count, "prints", "local print history"))
+    unknown_usage = max(
+        0,
+        summary.get("record_count", 0)
+        - coverage.get("usage_in_grams_records", 0)
+        - coverage.get("usage_in_millimeters_records", 0),
+    )
+    writer.writerow(("coverage", "unknown_usage", unknown_usage, unknown_usage, "prints", "local print history"))
     for section in ("materials", "feeders"):
         for name, values in sorted(summary.get(section, {}).items(), key=lambda item: item[0].casefold()):
+            gram_records = values.get("usage_records", 0)
             writer.writerow(
                 (
                     section,
                     name,
-                    values.get("records", 0),
-                    values.get("usage_grams", 0),
+                    gram_records,
+                    values.get("usage_grams", 0) if gram_records else "",
                     "grams",
-                    "derived from reported printer usage",
+                    "reported printer usage",
+                )
+            )
+            if values.get("unattributed_records", 0):
+                count = values["unattributed_records"]
+                writer.writerow(
+                    (
+                        section,
+                        f"{name} (unattributed multi-feeder usage)",
+                        count,
+                        count,
+                        "prints",
+                        "reported usage not allocated across feed locations",
+                    )
+                )
+            millimeter_records = values.get("usage_mm_records", 0)
+            writer.writerow(
+                (
+                    section,
+                    name,
+                    millimeter_records,
+                    values.get("usage_mm", 0) if millimeter_records else "",
+                    "millimeters",
+                    "reported printer usage",
                 )
             )
     writer.writerow(("coverage", "multi_feeder_records", summary.get("multi_feeder_records", 0), summary.get("multi_feeder_records", 0), "prints", "local print history"))
