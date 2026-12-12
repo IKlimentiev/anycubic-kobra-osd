@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import copy
+from collections import deque
 from importlib.metadata import PackageNotFoundError, version as package_version
 import json
 import logging
@@ -898,6 +899,16 @@ class GtkTelemetryDetails:
         self.text.set_line_wrap_mode(owner.Pango.WrapMode.WORD_CHAR)
         self.text.set_max_width_chars(90)
         self.text.get_style_context().add_class("kobra-detail-text")
+        charts = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
+        self.thermal_chart = self.Gtk.DrawingArea()
+        self.thermal_chart.set_size_request(-1, 112)
+        self.thermal_chart.connect("draw", lambda area, cr: owner._draw_live_chart(area, cr, "thermal"))
+        self.progress_chart = self.Gtk.DrawingArea()
+        self.progress_chart.set_size_request(-1, 86)
+        self.progress_chart.connect("draw", lambda area, cr: owner._draw_live_chart(area, cr, "progress"))
+        charts.pack_start(self.thermal_chart, False, False, 0)
+        charts.pack_start(self.progress_chart, False, False, 0)
+        root.pack_start(charts, False, False, 0)
         scrolled.add(self.text)
         root.pack_start(scrolled, True, True, 0)
         self.window.add(root)
@@ -927,6 +938,8 @@ class GtkTelemetryDetails:
                 duration_formatter=self.owner._display_duration,
             )
         )
+        self.thermal_chart.queue_draw()
+        self.progress_chart.queue_draw()
         return True
 
 
@@ -1659,6 +1672,8 @@ class GtkOSD:
         self._camera_pixbuf: Any = None
         self._camera_visible = True
         self._last_snapshot_at: float | None = None
+        self._live_samples: deque[tuple[float, float | None, float | None, float | None, float | None, float | None]] = deque(maxlen=240)
+        self._last_live_sample_at: float | None = None
         self.snapshot = Snapshot()
         self.history_store = PrintHistoryStore(
             path=history_path, retention_days=getattr(args, "history_retention_days", 180)
@@ -1859,6 +1874,20 @@ class GtkOSD:
         if latest is not None:
             changed = True
             self.snapshot = latest
+            sample_time = time.monotonic()
+            if self._last_live_sample_at is None or sample_time - self._last_live_sample_at >= 10:
+                self._live_samples.append((
+                    sample_time,
+                    self._chart_number(latest.nozzle),
+                    self._chart_number(latest.nozzle_target),
+                    self._chart_number(latest.bed),
+                    self._chart_number(latest.bed_target),
+                    progress_value(latest.progress),
+                ))
+                self._last_live_sample_at = sample_time
+            if self.details_window is not None:
+                self.details_window.thermal_chart.queue_draw()
+                self.details_window.progress_chart.queue_draw()
             model_name = printer_display_name(latest, "")
             title = f"Anycubic OSD · {model_name}" if model_name else "Anycubic OSD"
             if getattr(self.args, "multi_printer", False):
@@ -2037,6 +2066,72 @@ class GtkOSD:
     def _hex_rgba(color: str) -> tuple[float, float, float, float]:
         color = color.lstrip("#")
         return tuple(int(color[index : index + 2], 16) / 255 for index in (0, 2, 4)) + (1.0,)  # type: ignore[return-value]
+
+    @staticmethod
+    def _chart_number(value: Any) -> float | None:
+        match = re.search(r"-?\d+(?:\.\d+)?", str(value))
+        return float(match.group()) if match else None
+
+    def _draw_live_chart(self, area: Any, cr: Any, kind: str) -> bool:
+        width, height = area.get_allocated_width(), area.get_allocated_height()
+        cr.set_source_rgba(*self._hex_rgba(self.PANEL))
+        cr.rectangle(0, 0, width, height)
+        cr.fill()
+        title_key = "live_thermal" if kind == "thermal" else "live_progress"
+        layout = area.create_pango_layout(self.labels[title_key])
+        desc = self.Pango.FontDescription("Sans 9")
+        layout.set_font_description(desc)
+        self._set_source(cr, self.TEXT)
+        cr.move_to(8, 4)
+        self.PangoCairo.show_layout(cr, layout)
+        left, right, top, bottom = 38, max(40, width - 10), 25, height - 20
+        self._set_source(cr, self.BORDER)
+        cr.set_line_width(1)
+        cr.move_to(left, top)
+        cr.line_to(left, bottom)
+        cr.line_to(right, bottom)
+        cr.stroke()
+        samples = tuple(self._live_samples)
+        series = (
+            ((1, self.ACCENT, False), (2, self.AMBER, False), (3, self.ACCENT, True), (4, self.AMBER, True))
+            if kind == "thermal" else ((5, self.GREEN, False),)
+        )
+        maximum = 300.0 if kind == "thermal" else 100.0
+        value_columns = tuple(item[0] for item in series if not item[2])
+        observed = sum(any(sample[column] is not None for column in value_columns) for sample in samples)
+        if observed < 2:
+            layout = area.create_pango_layout(self.labels["live_chart_insufficient"])
+            layout.set_font_description(self.Pango.FontDescription("Sans 8"))
+            self._set_source(cr, self.MUTED)
+            cr.move_to(left + 8, (top + bottom) / 2)
+            self.PangoCairo.show_layout(cr, layout)
+        for column, color, dashed in series:
+            cr.new_path()
+            cr.set_dash((3, 3) if dashed else ())
+            self._set_source(cr, color)
+            cr.set_line_width(1.5 if not dashed else 1)
+            started = False
+            for index, sample in enumerate(samples):
+                value = sample[column]
+                if value is None:
+                    started = False
+                    continue
+                x = left + (right - left) * index / max(1, len(samples) - 1)
+                y = bottom - (bottom - top) * min(maximum, max(0.0, value)) / maximum
+                if started:
+                    cr.line_to(x, y)
+                else:
+                    cr.move_to(x, y)
+                    started = True
+            cr.stroke()
+        cr.set_dash(())
+        footer = self.labels["live_chart_session"]
+        layout = area.create_pango_layout(footer)
+        layout.set_font_description(self.Pango.FontDescription("Sans 7"))
+        self._set_source(cr, self.MUTED)
+        cr.move_to(left, height - 13)
+        self.PangoCairo.show_layout(cr, layout)
+        return False
 
     @classmethod
     def _set_source(cls, cr: Any, color: str) -> None:
