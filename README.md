@@ -169,6 +169,10 @@ OSD не вызывает ACEPRO-команды и не меняет состо�
 принтером расход с единицами, LAN/Cloud-источник и модель принтера. Запись появляется, если OSD наблюдал
 активное задание и его завершение; задания, целиком прошедшие при закрытом
 приложении, в историю не попадут.
+Вверху окна также отображаются дневные графики за последние 14 дней: исходы
+заданий, средняя длительность и расход. Граммы и миллиметры показаны раздельно;
+подписи указывают количество известных и отсутствующих значений. Задания без
+даты не попадают в дневные столбцы.
 События печати выводятся через freedesktop Notifications D-Bus service, если он
 доступен в графической сессии. Уведомления можно отключить в расширенных
 настройках или флагом `--no-notifications`.
@@ -765,7 +769,11 @@ toggles the camera preview, and `Esc` closes the OSD.
 History is stored locally in `~/.local/share/kobra-osd/print-history.json` on
 Linux. It records a job only when the OSD observes both an active print and its
 terminal state, so jobs completed while the app is closed are not added. The
-history window can clear saved entries, and retention can be configured in
+history window also shows daily charts for the latest 14 days: job outcomes,
+average duration, and material usage. Grams and millimeters use separate charts;
+each chart shows known and missing record counts with missing percentages.
+Undated jobs are excluded from daily bars. The history window can clear saved
+entries, and retention can be configured in
 Settings. Print lifecycle events appear through the freedesktop Notifications
 D-Bus service when available in the desktop session. Disable them in Advanced
 Settings or with `--no-notifications`. Printer IPs, tokens, and raw network

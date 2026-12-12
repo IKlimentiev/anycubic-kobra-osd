@@ -19,7 +19,7 @@ import sysconfig
 import threading
 import time
 import webbrowser
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -995,6 +995,10 @@ class GtkPrintHistory:
         self.statistics_text.set_hexpand(True)
         self.statistics_text.get_style_context().add_class("kobra-muted")
         summary.pack_start(self.statistics_text, False, False, 0)
+        self.chart = self.Gtk.DrawingArea()
+        self.chart.set_size_request(-1, 216)
+        self.chart.connect("draw", self._draw_history)
+        summary.pack_start(self.chart, False, False, 0)
         root.pack_start(summary, False, False, 0)
 
         self.listbox = self.Gtk.ListBox()
@@ -1120,6 +1124,7 @@ class GtkPrintHistory:
             ]
             summary_text += "\n" + " · ".join(spool_lines)
         self.statistics_text.set_text(summary_text)
+        self.chart.queue_draw()
         for child in self.listbox.get_children():
             self.listbox.remove(child)
         for record in records:
@@ -1139,6 +1144,116 @@ class GtkPrintHistory:
             self.listbox.add(row)
         self.listbox.show_all()
         return True
+
+    def _draw_history(self, area: Any, cr: Any) -> bool:
+        width, height = area.get_allocated_width(), area.get_allocated_height()
+        cr.set_source_rgba(*self.owner._hex_rgba(self.owner.PANEL))
+        cr.rectangle(0, 0, width, height)
+        cr.fill()
+        records = self.owner.history_store.records
+        parsed: list[tuple[PrintRecord, datetime.date | None, int | None, float | None, str | None]] = []
+        for record in records:
+            try:
+                day = datetime.fromisoformat(record.completed_at).astimezone().date()
+            except ValueError:
+                day = None
+            duration_match = re.fullmatch(r"(?:(\d+)\s+(?:days?|д)\s*,?\s*)?(\d+):([0-5]\d):([0-5]\d)", record.print_time.strip(), re.I)
+            seconds = None
+            if duration_match:
+                days, hours, minutes, secs = duration_match.groups()
+                seconds = int(days or 0) * 86400 + int(hours) * 3600 + int(minutes) * 60 + int(secs)
+            usage_match = re.search(r"\d+(?:\.\d+)?", record.material_usage)
+            usage = float(usage_match.group()) if usage_match else None
+            unit = record.material_usage_unit.lower()
+            if unit not in {"g", "mm"}:
+                unit = None
+            parsed.append((record, day, seconds, usage if unit else None, unit))
+        dated = [item[1] for item in parsed if item[1] is not None]
+        if not dated:
+            self._history_chart_text(area, cr, self.owner.labels["history_chart_empty"], 10, height / 2)
+            return False
+        last_day = max(dated)
+        days = [last_day - timedelta(days=13 - index) for index in range(14)]
+        plot_left, plot_right = 112, width - 18
+        row_height = 49
+        sections = (
+            ("history_chart_jobs", 0),
+            ("history_chart_duration", 1),
+            ("history_chart_grams", 2),
+            ("history_chart_mm", 3),
+        )
+        colors = (self.owner.GREEN, self.owner.AMBER, self.owner.RED)
+        for row, (title_key, section) in enumerate(sections):
+            y0 = row * row_height
+            subset = [item for item in parsed if item[1] in days]
+            if section == 0:
+                known = len(subset)
+                unknown = sum(item[1] is None for item in parsed)
+                missing = f"{unknown} ({unknown * 100 / max(1, len(parsed)):.0f}%)"
+                title = self.owner.labels[title_key].format(known=known, unknown=missing)
+                maxima = max(1, max((sum(1 for item in subset if item[1] == day) for day in days), default=0))
+            elif section == 1:
+                valid = [item for item in subset if item[2] is not None]
+                unknown = len(subset) - len(valid)
+                missing = f"{unknown} ({unknown * 100 / max(1, len(subset)):.0f}%)"
+                title = self.owner.labels[title_key].format(known=len(valid), unknown=missing)
+                maxima = max(1, max((item[2] or 0 for item in valid), default=0))
+            else:
+                target_unit = "g" if section == 2 else "mm"
+                valid = [item for item in subset if item[3] is not None and item[4] == target_unit]
+                unknown_usage = sum(item[3] is None for item in subset)
+                missing = f"{unknown_usage} ({unknown_usage * 100 / max(1, len(subset)):.0f}%)"
+                title = self.owner.labels[title_key].format(known=len(valid), unknown=missing)
+                maxima = max(1, max((sum(item[3] or 0 for item in valid if item[1] == day) for day in days), default=0))
+            self._history_chart_text(area, cr, title, 4, y0 + 5, size=8)
+            chart_top, chart_bottom = y0 + 19, y0 + row_height - 11
+            self.owner._set_source(cr, self.owner.BORDER)
+            cr.set_line_width(1)
+            cr.move_to(plot_left, chart_bottom)
+            cr.line_to(plot_right, chart_bottom)
+            cr.stroke()
+            step = (plot_right - plot_left) / len(days)
+            bar_width = max(2, step * 0.62)
+            for index, day in enumerate(days):
+                x = plot_left + (index + 0.5) * step
+                if section == 0:
+                    base = chart_bottom
+                    for color, outcome in zip(colors, ("completed", "cancelled", "failed")):
+                        value = sum(1 for item in subset if item[1] == day and item[0].outcome == outcome)
+                        bar_height = (chart_bottom - chart_top) * value / maxima
+                        self.owner._set_source(cr, color)
+                        cr.rectangle(x - bar_width / 2, base - bar_height, bar_width, bar_height)
+                        cr.fill()
+                        base -= bar_height
+                elif section == 1:
+                    values = [item[2] for item in subset if item[1] == day and item[2] is not None]
+                    if values:
+                        value = sum(values) / len(values)
+                        bar_height = (chart_bottom - chart_top) * value / maxima
+                        self.owner._set_source(cr, self.owner.ACCENT)
+                        cr.rectangle(x - bar_width / 2, chart_bottom - bar_height, bar_width, bar_height)
+                        cr.fill()
+                else:
+                    target_unit = "g" if section == 2 else "mm"
+                    value = sum(item[3] or 0 for item in subset if item[1] == day and item[4] == target_unit)
+                    if value:
+                        bar_height = (chart_bottom - chart_top) * value / maxima
+                        self.owner._set_source(cr, self.owner.ACCENT if section == 2 else self.owner.MUTED)
+                        cr.rectangle(x - bar_width / 2, chart_bottom - bar_height, bar_width, bar_height)
+                        cr.fill()
+                if index % 2 == 0:
+                    self._history_chart_text(area, cr, day.strftime("%m-%d"), x, chart_bottom + 1, size=6, centered=True)
+        return False
+
+    def _history_chart_text(self, area: Any, cr: Any, text: str, x: float, y: float, *, size: int = 8, centered: bool = False) -> None:
+        layout = area.create_pango_layout(str(text))
+        layout.set_font_description(self.owner.Pango.FontDescription(f"Sans {size}"))
+        if centered:
+            text_width, _ = layout.get_pixel_size()
+            x -= text_width / 2
+        self.owner._set_source(cr, self.owner.TEXT if size > 6 else self.owner.MUTED)
+        cr.move_to(x, y)
+        self.owner.PangoCairo.show_layout(cr, layout)
 
     def _confirm_clear(self, *_args: Any) -> None:
         dialog = self.Gtk.MessageDialog(
