@@ -58,6 +58,7 @@ from domain import (
 )
 from font_utils import parse_cinnamon_font_spec  # noqa: F401 - compatibility re-export
 from localization import UI_TEXT, settings_text
+from material_drying import add_profile, list_profiles, remove_profile
 from print_history import (
     PrintHistoryStore,
     PrintHistoryTracker,
@@ -2709,6 +2710,19 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         metavar=("ACE", "SLOT", "GRAMS"),
         help="задать текущий остаток катушки, например --spool-set 1 2 640",
     )
+    history_actions.add_argument(
+        "--drying-profile-add",
+        nargs=4,
+        metavar=("MATERIAL", "TEMP_C", "HOURS", "SOURCE"),
+        help="сохранить пользовательский режим сушки из указанного источника",
+    )
+    history_actions.add_argument(
+        "--drying-profile-list", action="store_true", help="показать ручной справочник режимов сушки"
+    )
+    history_actions.add_argument("--drying-profile-remove", metavar="UUID", help="удалить режим сушки по UUID")
+    parser.add_argument("--drying-profile-brand", default="", metavar="BRAND", help="бренд для профиля сушки")
+    parser.add_argument("--drying-profile-sku", default="", metavar="SKU", help="SKU для профиля сушки")
+    parser.add_argument("--drying-profile-notes", default="", metavar="TEXT", help="заметки к профилю сушки")
     history_actions.add_argument("--spool-list", action="store_true", help="показать локальный каталог катушек")
     history_actions.add_argument(
         "--spool-ledger", metavar="ID", help="показать журнал перемещений и взвешивания катушки"
@@ -2846,8 +2860,19 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
 
 def main() -> None:
     local_history_requested = any(
-        argument in {"--export-history", "--history-summary", "--extract-preview", "--inspect-3mf"}
-        or argument.startswith(("--export-history=", "--extract-preview=", "--inspect-3mf="))
+        argument
+        in {
+            "--export-history",
+            "--history-summary",
+            "--extract-preview",
+            "--inspect-3mf",
+            "--drying-profile-add",
+            "--drying-profile-list",
+            "--drying-profile-remove",
+        }
+        or argument.startswith(
+            ("--export-history=", "--extract-preview=", "--inspect-3mf=", "--drying-profile-remove=")
+        )
         or argument
         in {
             "--spool-list",
@@ -2889,6 +2914,8 @@ def main() -> None:
         parser.error("--preview-output используется вместе с --extract-preview")
     if args.spool_reason and not (args.spool_set_weight or args.spool_stock_in or args.spool_stock_out):
         parser.error("--spool-reason используется вместе с командой корректировки/поступления/списания")
+    if any((args.drying_profile_brand, args.drying_profile_sku, args.drying_profile_notes)) and not args.drying_profile_add:
+        parser.error("--drying-profile-brand/sku/notes используются вместе с --drying-profile-add")
     if any(
         (
             args.history_since,
@@ -2951,6 +2978,32 @@ def main() -> None:
             write_history_summary_csv(summary, sys.stdout)
         else:
             print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return
+    if args.drying_profile_add:
+        material, temperature, duration, source = args.drying_profile_add
+        try:
+            profile = add_profile(
+                material,
+                float(temperature.replace(",", ".")),
+                float(duration.replace(",", ".")),
+                source=source,
+                manufacturer=args.drying_profile_brand,
+                sku=args.drying_profile_sku,
+                notes=args.drying_profile_notes,
+            )
+        except (ValueError, OSError, TypeError) as exc:
+            parser.error(f"не удалось сохранить профиль сушки: {exc}")
+        print(json.dumps(profile, ensure_ascii=False, indent=2))
+        return
+    if args.drying_profile_list:
+        print(json.dumps(list_profiles(), ensure_ascii=False, indent=2))
+        return
+    if args.drying_profile_remove:
+        try:
+            removed = remove_profile(args.drying_profile_remove)
+        except (ValueError, OSError) as exc:
+            parser.error(f"не удалось удалить профиль сушки: {exc}")
+        print(json.dumps(removed, ensure_ascii=False, indent=2))
         return
     if args.spool_list:
         records = read_history_records(printer_history_path(args.ip)) if args.ip else read_history_records()

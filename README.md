@@ -319,6 +319,21 @@ OSD, не списывается автоматически: начало так
 Порог `0` отключает это уведомление. Для разового запуска есть
 `--spool-low-threshold-grams 75`.
 
+## Профили сушки филамента
+
+Справочник хранит только введённые пользователем режимы с обязательным
+источником (например, этикетка или datasheet). OSD не подставляет типовые
+значения, не управляет сушилкой и пока не выдаёт напоминаний:
+
+```bash
+.venv/bin/kobra-osd --drying-profile-add MATERIAL TEMP_C HOURS "SOURCE" --drying-profile-brand BRAND --drying-profile-sku SKU
+.venv/bin/kobra-osd --drying-profile-list
+.venv/bin/kobra-osd --drying-profile-remove UUID
+```
+
+Замените поля-примеры данными своего материала и источника. Каталог сохраняется
+отдельно в пользовательской папке данных с правами только для владельца.
+
 Команда выведет короткий код и полный UUID. Сформируйте HTML-лист этикеток
 формата 50 × 30 мм; в QR находится только локальный ID, а рядом напечатаны код,
 материал и цвет:
@@ -834,6 +849,22 @@ once when an assigned ACE spool drops below the threshold, and repeats only
 after the remainder rises above it and drops again. Manual and external-holder
 remainders are not treated as estimates. Set the threshold to `0` to disable
 the alert, or pass `--spool-low-threshold-grams 75` for a one-run override.
+
+## Filament drying profiles
+
+The catalogue stores only user-entered schedules with a required source, such
+as a package label or datasheet. The OSD does not fill in generic values,
+control a dryer, or issue reminders yet:
+
+```bash
+.venv/bin/kobra-osd --drying-profile-add MATERIAL TEMP_C HOURS "SOURCE" --drying-profile-brand BRAND --drying-profile-sku SKU
+.venv/bin/kobra-osd --drying-profile-list
+.venv/bin/kobra-osd --drying-profile-remove UUID
+```
+
+Replace the example fields with values for your material and its source. The
+catalogue is stored separately in the user's data directory with owner-only
+permissions.
 
 The command prints a short code and full UUID. Generate a printable HTML sheet
 of 50 × 30 mm labels; each QR contains only the local spool ID, with its code,
