@@ -1258,9 +1258,7 @@ class GtkSpoolCatalog:
 
     def _assign_external(self, *_args: Any) -> None:
         self._run_action(
-            lambda: assign_external_spool(
-                self.id_entry.get_text(), self._records(), printer_key=self.owner.args.ip
-            )
+            lambda: assign_external_spool(self.id_entry.get_text(), self._records(), printer_key=self.owner.args.ip)
         )
 
     def _unassign_external(self, *_args: Any) -> None:
@@ -1709,7 +1707,12 @@ class GtkOSD:
         event = snapshot.last_event
         with self._history_lock:
             completed_print = self.history_tracker.observe(snapshot, usage_source=self.args.mode)
-            if getattr(self.args, "notifications", False) and event is not None and event.kind == "print" and event.meaningful:
+            if (
+                getattr(self.args, "notifications", False)
+                and event is not None
+                and event.kind == "print"
+                and event.meaningful
+            ):
                 signature = (
                     snapshot.task_id if snapshot.task_id != "—" else snapshot.job,
                     event.phase or event.job_state.lower(),
@@ -2614,7 +2617,9 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         action="store_true",
         help="назначить внешнему держателю катушку, ID которой введён или отсканирован",
     )
-    history_actions.add_argument("--spool-unassign-external", action="store_true", help="снять катушку с внешнего держателя")
+    history_actions.add_argument(
+        "--spool-unassign-external", action="store_true", help="снять катушку с внешнего держателя"
+    )
     history_actions.add_argument(
         "--spool-unassign", nargs=2, metavar=("ACE", "SLOT"), help="снять катушку с указанного слота ACE"
     )
