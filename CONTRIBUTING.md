@@ -59,6 +59,13 @@ Avoid vague subjects such as `sync`, `update`, or `fixes`.
 Dependabot may open dependency update pull requests weekly; review their
 compatibility and CI results before merging.
 
+## Releases
+
+Set the project version in `pyproject.toml` using `X.Y.Z`, then push the matching
+tag `vX.Y.Z`. The release workflow checks the match, builds a wheel, and opens a
+draft GitHub Release. Review the wheel and release notes before publishing the
+draft. Cloud support is an optional extra and is not bundled into the wheel.
+
 ---
 
 # Участие в проекте
@@ -120,3 +127,10 @@ xvfb-run -a .venv/bin/python -m pytest -q tests/test_gtk_smoke.py
 `sync`, `update` или `fixes`.
 Dependabot может каждую неделю открыть pull request с обновлением зависимостей;
 перед объединением проверьте совместимость и результаты CI.
+
+## Выпуск wheel
+
+Задайте версию `X.Y.Z` в `pyproject.toml` и отправьте совпадающий тег
+`vX.Y.Z`. Workflow проверит соответствие версий, соберёт wheel и создаст
+черновик GitHub Release. Проверьте wheel и release notes перед публикацией
+черновика. Cloud support — дополнительный пакет и в wheel не включается.

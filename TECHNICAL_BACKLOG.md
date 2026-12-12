@@ -159,10 +159,13 @@
 
 ### P2 — сопровождение и типизация
 
-- [ ] Оценить stubs/типизацию для `anycubic-lan`, `anycubic-cloud-api` и
-  PyGObject; подключать pyright/mypy только после проверки реального покрытия.
-- [ ] Добавить GitHub release workflow после определения схемы версий и
-  подтверждения процесса публикации wheel.
+- [x] Оценить stubs/типизацию для `anycubic-lan`, `anycubic-cloud-api` и
+  PyGObject. У `anycubic-lan` есть `py.typed`; Cloud-пакет и PyGObject в
+  доступном окружении stubs не имеют. Полный mypy/pyright пока не подключать:
+  сначала типизировать собственные адаптеры и динамические UI-границы.
+- [x] Добавить GitHub release workflow: версия из `pyproject.toml` задаёт
+  `vX.Y.Z` tag, workflow собирает wheel и создаёт черновой Release для ручной
+  публикации.
 
 ### Выполнено для публичного репозитория
 
