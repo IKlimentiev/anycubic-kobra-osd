@@ -704,12 +704,13 @@ missing measurements stay blank. Job-wide usage from multi-feeder prints is not
 assigned to a material or slot.
 
 Durations are totaled only when they use a recognized format; unknown values
-are counted separately. Each history record keeps the reported usage value,
-unit, and LAN/Cloud source. The spool summary labels usage as reported grams,
-converted from filament length, mixed, or unknown; length is converted only
-when density and diameter are available. The LAN protocol reports extruded
-filament length in millimetres, not grams. If a
-filament-feed event names an ACE and slot, history records that slot. This
+are counted separately. If no duration is recognized, the JSON total is `null`
+and the CSV total is blank instead of `0`. Each history record keeps the
+reported usage value, unit, and LAN/Cloud source. The spool summary labels usage
+as reported grams, converted from filament length, mixed, or unknown; length is
+converted only when density and diameter are available. The LAN protocol
+reports extruded filament length in millimetres, not grams. If a filament-feed
+event names an ACE and slot, history records that slot. This
 tracks reported usage by slot, not the physical weight of a spool.
 When a print uses multiple observed feeder locations, history keeps all of them
 but does not divide the job-wide usage between slots. Spool estimates treat that

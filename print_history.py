@@ -265,7 +265,7 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
         "print_duration": {
             "known_records": len(durations),
             "unknown_records": len(records) - len(durations),
-            "known_total_seconds": sum(durations),
+            "known_total_seconds": sum(durations) if durations else None,
         },
         "data_coverage": {
             "material_records": sum(1 for record in records if record.material.strip().casefold() not in MISSING),
@@ -337,7 +337,7 @@ def write_history_summary_csv(summary: dict[str, Any], stream: TextIO) -> None:
             "duration",
             "known_total",
             duration.get("known_records", 0),
-            duration.get("known_total_seconds", 0),
+            duration.get("known_total_seconds"),
             "seconds",
             "parsed from recorded print_time",
         )
