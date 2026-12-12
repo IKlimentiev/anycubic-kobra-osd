@@ -15,7 +15,7 @@
 - [x] `bash scripts/build-wheel.sh` — clean wheel build без повторного
   использования старого `build/lib`.
 - [x] wheel установлен в чистый `/tmp`-target с `--no-deps`; импорт вне checkout вернул `APP_VERSION=0.1.0`.
-- [x] Wheel из чистого коммита `27995cc` собран в `/tmp`; CLI-модули, включая
+- [x] Wheel из чистого коммита `f097b37` собран в `/tmp`; CLI-модули, включая
   `maintenance.py` и `material_drying.py`, вошли в архив, а `METADATA` содержит
   `anycubic-cloud-api` только для `extra == "cloud"`.
 - [x] GTK smoke и реальные RU/EN screenshots в X11: компактный OSD `520×470`, камера `520×780`, настройки `640×480`.
