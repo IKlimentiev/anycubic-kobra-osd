@@ -70,7 +70,7 @@ from print_history import (
     write_history_csv,
     write_history_summary_csv,
 )
-from printer_files import extract_3mf_preview, format_file_catalog, list_printer_files
+from printer_files import extract_3mf_preview, filter_sort_file_records, format_file_catalog, list_printer_files
 from spool_catalog import (
     add_spool,
     assign_external_spool,
@@ -2686,6 +2686,11 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     history_actions.add_argument(
         "--list-files", action="store_true", help="получить read-only список файлов локального хранилища принтера"
     )
+    parser.add_argument("--files-search", metavar="TEXT", help="фильтр имени для --list-files")
+    parser.add_argument(
+        "--files-sort", choices=("name", "size", "time", "plate"), help="сортировка списка файлов"
+    )
+    parser.add_argument("--files-descending", action="store_true", help="сортировать список файлов по убыванию")
     history_actions.add_argument(
         "--extract-preview", metavar="3MF", help="извлечь PNG-превью из локального sliced .3mf файла"
     )
@@ -2870,6 +2875,8 @@ def main() -> None:
     )
     parser = build_parser(stored={} if local_history_requested else None)
     args = parser.parse_args()
+    if (args.files_search or args.files_sort or args.files_descending) and not args.list_files:
+        parser.error("--files-* используются вместе с --list-files")
     if args.spool_reason and not (args.spool_set_weight or args.spool_stock_in or args.spool_stock_out):
         parser.error("--spool-reason используется вместе с командой корректировки/поступления/списания")
     if any(
@@ -3146,7 +3153,14 @@ def main() -> None:
         if not args.ip:
             parser.error("укажите --ip принтера для --list-files")
         try:
-            print(format_file_catalog(asyncio.run(list_printer_files(args.ip))))
+            files = asyncio.run(list_printer_files(args.ip, search=args.files_search or ""))
+            files = filter_sort_file_records(
+                files,
+                search=args.files_search or "",
+                sort_by=args.files_sort or "name",
+                descending=args.files_descending,
+            )
+            print(format_file_catalog(files))
         except Exception as exc:
             parser.error(f"не удалось получить список файлов принтера: {exc}")
         return

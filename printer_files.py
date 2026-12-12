@@ -70,7 +70,7 @@ def parse_file_records(payload: Any) -> tuple[PrinterFile, ...]:
     return tuple(files)
 
 
-async def list_printer_files(ip: str, *, timeout: float = 12.0) -> tuple[PrinterFile, ...]:
+async def list_printer_files(ip: str, *, search: str = "", timeout: float = 12.0) -> tuple[PrinterFile, ...]:
     """Query local storage metadata over an established LAN MQTT session.
 
     Only publishes the documented `file/listLocal` query. It never uploads,
@@ -114,7 +114,7 @@ async def list_printer_files(ip: str, *, timeout: float = 12.0) -> tuple[Printer
             "action": "listLocal",
             "timestamp": int(time.time() * 1000),
             "msgid": str(uuid.uuid4()),
-            "data": {"path": "/", "keyword": "", "page_num": 1, "page_size": 20},
+            "data": {"path": "/", "keyword": search.strip()[:120], "page_num": 1, "page_size": 20},
         }
         published = mqtt_client.publish(topic, json.dumps(envelope, separators=(",", ":")), qos=0)
         if published.rc != 0:
@@ -190,3 +190,21 @@ def extract_3mf_preview(source: Path, destination: Path) -> bool:
 def format_file_catalog(files: tuple[PrinterFile, ...]) -> str:
     """Format the catalog as stable, UTF-8-friendly JSON for scripts."""
     return json.dumps([file.__dict__ for file in files], ensure_ascii=False, indent=2)
+
+
+def filter_sort_file_records(
+    files: tuple[PrinterFile, ...], *, search: str = "", sort_by: str = "name", descending: bool = False
+) -> tuple[PrinterFile, ...]:
+    """Search filenames and sort known values before unknown metadata."""
+    if sort_by not in {"name", "size", "time", "plate"}:
+        raise ValueError("sort_by must be name, size, time, or plate")
+    query = search.strip().casefold()
+    selected = tuple(file for file in files if query in file.filename.casefold())
+    if sort_by == "name":
+        return tuple(sorted(selected, key=lambda file: file.filename.casefold(), reverse=descending))
+    field = {"size": "size_bytes", "time": "timestamp_ms", "plate": "plate_number"}[sort_by]
+    known = [file for file in selected if getattr(file, field) is not None]
+    unknown = [file for file in selected if getattr(file, field) is None]
+    known.sort(key=lambda file: (getattr(file, field), file.filename.casefold()), reverse=descending)
+    unknown.sort(key=lambda file: file.filename.casefold())
+    return tuple((*known, *unknown))

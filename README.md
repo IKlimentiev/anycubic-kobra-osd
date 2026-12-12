@@ -215,6 +215,14 @@ read-only запрос (LAN Mode):
 .venv/bin/kobra-osd --list-files --ip 192.168.1.50
 ```
 
+Список можно фильтровать по части имени и сортировать по имени, размеру,
+времени или номеру пластины. У неизвестных полей сохраняется `null`; при
+сортировке по метаданным такие строки остаются в конце:
+
+```bash
+.venv/bin/kobra-osd --list-files --ip 192.168.1.50 --files-search vase --files-sort time --files-descending
+```
+
 Принтер принимает одно LAN MQTT-подключение за раз, поэтому запрос каталога не
 следует запускать одновременно с окном OSD. Для локального sliced `.3mf` можно
 сохранить встроенную миниатюру в PNG:
@@ -704,6 +712,14 @@ Stop the OSD before listing files in the printer's local storage:
 
 ```bash
 .venv/bin/kobra-osd --list-files --ip 192.168.1.50
+```
+
+Filter filenames by substring and sort by name, size, timestamp, or plate
+number. Unknown metadata stays `null` and remains at the end when sorting by
+that field:
+
+```bash
+.venv/bin/kobra-osd --list-files --ip 192.168.1.50 --files-search vase --files-sort time --files-descending
 ```
 
 The printer accepts one LAN MQTT client at a time, so do not run the catalog
