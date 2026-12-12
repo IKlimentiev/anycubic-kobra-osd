@@ -162,6 +162,17 @@ def record_service(component: str, *, printer_key: str = "", path: Path | None =
     return dict(schedule, key=key)
 
 
+def remove_interval(component: str, *, printer_key: str = "", path: Path | None = None) -> dict[str, Any]:
+    key, _label = _component(component)
+    payload = _read(path)
+    components = _printer_components(payload, printer_key)
+    removed = components.pop(key, None)
+    if removed is None:
+        raise ValueError("maintenance schedule not found")
+    _write(payload, path)
+    return dict(removed, key=key)
+
+
 def _parse_timestamp(value: Any) -> datetime | None:
     if not isinstance(value, str):
         return None

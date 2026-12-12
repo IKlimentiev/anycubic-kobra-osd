@@ -357,6 +357,7 @@ OSD, не списывается автоматически: начало так
 .venv/bin/kobra-osd --maintenance-set COMPONENT HOURS --ip PRINTER_IP
 .venv/bin/kobra-osd --maintenance-list --ip PRINTER_IP
 .venv/bin/kobra-osd --maintenance-done COMPONENT --ip PRINTER_IP
+.venv/bin/kobra-osd --maintenance-remove COMPONENT --ip PRINTER_IP
 ```
 
 Добавление интервала запускает новый отсчёт, но не означает, что компонент уже
@@ -919,6 +920,7 @@ coverage, and record service after doing the work:
 .venv/bin/kobra-osd --maintenance-set COMPONENT HOURS --ip PRINTER_IP
 .venv/bin/kobra-osd --maintenance-list --ip PRINTER_IP
 .venv/bin/kobra-osd --maintenance-done COMPONENT --ip PRINTER_IP
+.venv/bin/kobra-osd --maintenance-remove COMPONENT --ip PRINTER_IP
 ```
 
 Adding an interval starts tracking; it does not claim the component was already

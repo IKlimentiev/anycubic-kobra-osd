@@ -58,7 +58,7 @@ from domain import (
 )
 from font_utils import parse_cinnamon_font_spec  # noqa: F401 - compatibility re-export
 from localization import UI_TEXT, settings_text
-from maintenance import maintenance_status, observe_print, record_service, set_interval
+from maintenance import maintenance_status, observe_print, record_service, remove_interval, set_interval
 from material_drying import (
     add_profile,
     list_drying_reminders,
@@ -2835,6 +2835,9 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         "--maintenance-done", metavar="COMPONENT", help="записать обслуживание и начать новый локальный отсчёт"
     )
     history_actions.add_argument(
+        "--maintenance-remove", metavar="COMPONENT", help="удалить интервал и напоминание обслуживания"
+    )
+    history_actions.add_argument(
         "--maintenance-list", action="store_true", help="показать ручные интервалы и покрытие истории OSD"
     )
     history_actions.add_argument("--spool-list", action="store_true", help="показать локальный каталог катушек")
@@ -2989,6 +2992,7 @@ def main() -> None:
             "--drying-reminder-list",
             "--maintenance-set",
             "--maintenance-done",
+            "--maintenance-remove",
             "--maintenance-list",
         }
         or argument.startswith(
@@ -3000,6 +3004,7 @@ def main() -> None:
                 "--drying-record=",
                 "--drying-reminder-remove=",
                 "--maintenance-done=",
+                "--maintenance-remove=",
             )
         )
         or argument
@@ -3179,6 +3184,13 @@ def main() -> None:
             schedule = record_service(args.maintenance_done, printer_key=args.ip)
         except (ValueError, OSError) as exc:
             parser.error(f"не удалось записать обслуживание: {exc}")
+        print(json.dumps(schedule, ensure_ascii=False, indent=2))
+        return
+    if args.maintenance_remove:
+        try:
+            schedule = remove_interval(args.maintenance_remove, printer_key=args.ip)
+        except (ValueError, OSError) as exc:
+            parser.error(f"не удалось удалить интервал обслуживания: {exc}")
         print(json.dumps(schedule, ensure_ascii=False, indent=2))
         return
     if args.maintenance_list:
