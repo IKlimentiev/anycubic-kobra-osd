@@ -182,6 +182,9 @@ GTK_CSS = """
     background-color: #111820;
     color: #f3f5f7;
 }
+#kobra-osd {
+    background-color: transparent;
+}
 #kobra-history-list, #kobra-history-list row, #kobra-history-scrolled {
     background-color: #111820;
     border: 0;
@@ -1941,6 +1944,7 @@ class GtkOSD:
         self.window.set_title(f"Anycubic OSD · {args.ip}" if getattr(args, "multi_printer", False) else "Anycubic OSD")
         self.window.set_decorated(False)
         self.window.set_resizable(False)
+        self.window.set_app_paintable(True)
         self._set_keep_above(self.window, True)
         self.window.set_property("opacity", args.opacity)
         self.window.set_type_hint(self.Gdk.WindowTypeHint.UTILITY)
@@ -2065,29 +2069,36 @@ class GtkOSD:
         self.window.set_default_size(self.WIDTH, self._window_requested_height)
         move_window(self.window, 20, 20, wayland=self._wayland_session)
 
-    def _display_layout(self) -> tuple[GridRect, GridRect, GridRect, int, int, int]:
-        """Return ACE, panel and camera geometry sized for the current snapshot."""
+    def _display_layout(self) -> tuple[GridRect, GridRect, GridRect, int, int]:
+        """Return the unified window, ACE and camera geometry for this snapshot."""
         details = getattr(self.snapshot, "ace_details", ()) or ()
         boxes = getattr(self.snapshot, "ace_boxes", ()) or ()
         unit_count = min(self.G.ACE_MAX_UNITS, len(details) if details else len(boxes))
         path_available = bool(getattr(getattr(self.snapshot, "filament_path", None), "available", False))
         ace_height = max(self.G.ACE.height, self.G.ace_height(unit_count, path_available))
         ace = GridRect(self.G.ACE.x, self.G.ACE.y, self.G.ACE.width, ace_height)
-        panel_bottom = ace.bottom + 12
+        hint_y = max(self.G.CAMERA_HINT_Y, ace.bottom + self.G.CAMERA_SECTION_GAP)
+        camera = GridRect(
+            self.G.CAMERA.x,
+            hint_y + self.G.CAMERA_HINT_TO_IMAGE,
+            self.G.CAMERA.width,
+            self.G.CAMERA.height,
+        )
+        if self.args.camera:
+            height = max(
+                self.CAMERA_HEIGHT,
+                camera.bottom + self.G.CAMERA_BOTTOM_INSET + self.G.OUTER,
+            )
+        else:
+            panel_bottom = max(self.G.PANEL.bottom, ace.bottom + self.G.CARD_GAP)
+            height = max(self.COMPACT_HEIGHT, panel_bottom + self.G.OUTER)
         panel = GridRect(
             self.G.PANEL.x,
             self.G.PANEL.y,
             self.G.PANEL.width,
-            max(self.G.PANEL.height, panel_bottom - self.G.PANEL.y),
+            height - self.G.OUTER * 2,
         )
-        divider_y = max(self.G.CAMERA_DIVIDER_Y, ace.bottom + 20)
-        hint_y = divider_y + 12
-        camera = GridRect(self.G.CAMERA.x, divider_y + 36, self.G.CAMERA.width, self.G.CAMERA.height)
-        if self.args.camera:
-            height = max(self.CAMERA_HEIGHT, camera.bottom + 17)
-        else:
-            height = max(self.COMPACT_HEIGHT, panel.bottom + 10)
-        return ace, panel, camera, divider_y, hint_y, height
+        return ace, panel, camera, hint_y, height
 
     def _sync_display_size(self) -> None:
         height = self._display_layout()[-1]
@@ -2802,12 +2813,14 @@ class GtkOSD:
         return OSD._slot_outline(color)
 
     def _draw(self, _area: Any, cr: Any) -> bool:
-        width = self.WIDTH
         snapshot = self.snapshot
-        ace, panel, camera, camera_divider_y, camera_hint_y, height = self._display_layout()
-        self._set_source(cr, self.BG)
-        cr.rectangle(0, 0, width, height)
-        cr.fill()
+        ace, panel, camera, camera_hint_y, height = self._display_layout()
+        cr.save()
+        # cairo.OPERATOR_CLEAR is 0; use it directly because PyCairo is optional
+        # in the application venv even though GTK exposes Cairo contexts.
+        cr.set_operator(0)
+        cr.paint()
+        cr.restore()
         self._rounded_box(cr, panel.x, panel.y, panel.width, panel.height, self.PANEL, self.BORDER, self.PANEL_RADIUS)
         self._draw_printer_icon(cr, 30, self.G.HEADER_CENTER_Y)
         self._text(
@@ -3112,9 +3125,6 @@ class GtkOSD:
                         )
                     slot_x += slot_width + slot_gap
         if self.args.camera:
-            self._set_source(cr, self.BORDER)
-            cr.rectangle(self.G.CONTENT_X, camera_divider_y, self.G.CONTENT_WIDTH, 1)
-            cr.fill()
             camera_error = bool(self.camera is not None and self.camera.last_error is not None)
             hint = (
                 self.labels["camera_error"]
@@ -3128,12 +3138,19 @@ class GtkOSD:
                 hint = self.labels["camera_show"]
                 hint_color = self.MUTED
             self._text(cr, hint, self.G.CONTENT_X, camera_hint_y, 8, hint_color, bold=True)
-            self._rounded_box(
-                cr, camera.x, camera.y, camera.width, camera.height, "#000000", self.BORDER, self.CARD_RADIUS
-            )
+            cr.save()
+            self._rounded_path(cr, camera.x, camera.y, camera.width, camera.height, self.CARD_RADIUS)
+            cr.clip()
+            self._set_source(cr, "#000000")
+            cr.paint()
             if self._camera_visible and self._camera_pixbuf is not None:
                 self.Gdk.cairo_set_source_pixbuf(cr, self._camera_pixbuf, camera.x, camera.y)
                 cr.paint()
+            cr.restore()
+            self._rounded_path(cr, camera.x, camera.y, camera.width, camera.height, self.CARD_RADIUS)
+            self._set_source(cr, self.BORDER)
+            cr.set_line_width(1)
+            cr.stroke()
         return False
 
     def _button_press(self, _widget: Any, event: Any) -> bool:

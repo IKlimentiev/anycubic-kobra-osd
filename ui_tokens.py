@@ -109,8 +109,10 @@ class LayoutGrid:
     ACE_SLOT_MATERIAL_OFFSET = 26
     ACE_SLOT_MATERIAL_SIZE = 7
     ERROR = (CONTENT_X, 448)
-    CAMERA_DIVIDER_Y = 468
     CAMERA_HINT_Y = 480
+    CAMERA_SECTION_GAP = 16
+    CAMERA_HINT_TO_IMAGE = 24
+    CAMERA_BOTTOM_INSET = 20
 
     @classmethod
     def is_aligned(cls, value: int) -> bool:
@@ -195,8 +197,10 @@ class LayoutGrid:
             "progress_value_bottom": cls.PROGRESS_VALUE_BOTTOM,
             "card_gap": cls.CARD_GAP,
             "row_gap": cls.ROW_GAP,
-            "divider_y": cls.CAMERA_DIVIDER_Y,
             "camera_hint_y": cls.CAMERA_HINT_Y,
+            "camera_section_gap": cls.CAMERA_SECTION_GAP,
+            "camera_hint_to_image": cls.CAMERA_HINT_TO_IMAGE,
+            "camera_bottom_inset": cls.CAMERA_BOTTOM_INSET,
             "status_center_x": cls.STATUS_CENTER[0],
             "status_center_y": cls.STATUS_CENTER[1],
             "card_text_inset_x": cls.CARD_TEXT_INSET_X,
