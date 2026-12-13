@@ -2974,7 +2974,7 @@ class GtkOSD:
                 cr,
                 f"{self.labels['ace_path_short']}: {path_label}",
                 ace.x + self.G.ACE_UNIT_INSET_X,
-                self.G.ACE_PATH_LABEL_Y,
+                ace.y + self.G.ACE_PATH_LABEL_OFFSET,
                 9,
                 self.MUTED,
                 bold=True,

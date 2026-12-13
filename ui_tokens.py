@@ -62,17 +62,17 @@ class LayoutGrid:
     CLOSE_HIT = GridRect(474, 14, 32, 32)
     STATUS = GridRect(374, 20, 96, 24)
     METRIC_CARDS = (
-        GridRect(30, 146, 224, 56),
-        GridRect(266, 146, 224, 56),
-        GridRect(30, 210, 224, 56),
-        GridRect(266, 210, 224, 56),
+        GridRect(30, 156, 224, 56),
+        GridRect(266, 156, 224, 56),
+        GridRect(30, 220, 224, 56),
+        GridRect(266, 220, 224, 56),
     )
     BOTTOM_CARDS = (
-        GridRect(30, 274, 144, 56),
-        GridRect(186, 274, 148, 56),
-        GridRect(346, 274, 144, 56),
+        GridRect(30, 284, 144, 56),
+        GridRect(186, 284, 148, 56),
+        GridRect(346, 284, 144, 56),
     )
-    ACE = GridRect(30, 338, 460, 110)
+    ACE = GridRect(30, 348, 460, 100)
     CAMERA = GridRect(30, 504, 460, 259)
 
     HEADER_CENTER_Y = 30
@@ -82,23 +82,24 @@ class LayoutGrid:
     META = (CONTENT_X, 86)
     FRESHNESS = (CONTENT_RIGHT, 86)
     PROGRESS_TEXT = (CONTENT_X, 116)
+    PROGRESS_VALUE_BOTTOM = 148
     PROGRESS_TRACK = GridRect(136, 124, 354, 10)
     CARD_LABEL_OFFSET = (14, 6)
     CARD_VALUE_OFFSET = (14, 30)
     BOTTOM_CARD_PADDING = 14
     BOTTOM_LABEL_OFFSET = 8
     BOTTOM_VALUE_OFFSET = 32
-    ACE_PATH_LABEL_Y = 344
+    ACE_PATH_LABEL_OFFSET = 6
     ACE_UNIT_INSET_X = 12
     ACE_UNIT_INSET_TOP = 10
-    ACE_UNIT_CARD_HEIGHT = 90
-    ACE_UNIT_CARD_PATH_HEIGHT = 76
+    ACE_UNIT_CARD_HEIGHT = 80
+    ACE_UNIT_CARD_PATH_HEIGHT = 70
     ACE_UNIT_GAP = 12
-    ACE_UNIT_WITH_PATH_OFFSET = 24
+    ACE_UNIT_WITH_PATH_OFFSET = 20
     ACE_UNIT_HEADER_OFFSET = 8
     ACE_UNIT_HEADER_WITH_PATH_OFFSET = 6
     ACE_UNIT_SLOTS_OFFSET = 30
-    ACE_UNIT_SLOTS_WITH_PATH_OFFSET = 24
+    ACE_UNIT_SLOTS_WITH_PATH_OFFSET = 22
     ACE_SLOT_SIZE = 40
     ACE_SINGLE_SLOT_WIDTH = 88
     ACE_SINGLE_SLOT_GAP = 16
@@ -180,6 +181,7 @@ class LayoutGrid:
             "freshness_y": cls.FRESHNESS[1],
             "progress_x": cls.PROGRESS_TEXT[0],
             "progress_y": cls.PROGRESS_TEXT[1],
+            "progress_value_bottom": cls.PROGRESS_VALUE_BOTTOM,
             "divider_y": cls.CAMERA_DIVIDER_Y,
             "camera_hint_y": cls.CAMERA_HINT_Y,
             "status_center_x": cls.STATUS_CENTER[0],
@@ -190,7 +192,7 @@ class LayoutGrid:
             "card_value_y": cls.CARD_VALUE_OFFSET[1],
             "bottom_label_offset": cls.BOTTOM_LABEL_OFFSET,
             "bottom_value_offset": cls.BOTTOM_VALUE_OFFSET,
-            "ace_path_label_y": cls.ACE_PATH_LABEL_Y,
+            "ace_path_label_offset": cls.ACE_PATH_LABEL_OFFSET,
             "ace_unit_inset_x": cls.ACE_UNIT_INSET_X,
             "ace_unit_inset_top": cls.ACE_UNIT_INSET_TOP,
             "ace_unit_card_height": cls.ACE_UNIT_CARD_HEIGHT,
@@ -218,6 +220,8 @@ class LayoutGrid:
         errors.extend(name for name, value in points.items() if not cls.is_aligned(value))
         if cls.METRIC_CARDS[1].right != cls.CONTENT_RIGHT or cls.METRIC_CARDS[3].right != cls.CONTENT_RIGHT:
             errors.append("metric_cards.right")
+        if cls.METRIC_CARDS[0].y - cls.PROGRESS_VALUE_BOTTOM < cls.ROW_GAP:
+            errors.append("metric_cards.progress_gap")
         if cls.METRIC_CARDS[1].x - cls.METRIC_CARDS[0].right != cls.CARD_GAP:
             errors.append("metric_cards.gap_x")
         if cls.METRIC_CARDS[2].y - cls.METRIC_CARDS[0].bottom != cls.ROW_GAP:
@@ -236,6 +240,14 @@ class LayoutGrid:
             errors.append("ace.right")
         if cls.ACE.bottom > cls.PANEL.bottom:
             errors.append("ace.bottom")
+        if cls.ACE_UNIT_INSET_TOP + cls.ACE_UNIT_CARD_HEIGHT > cls.ACE.height - cls.ACE_UNIT_INSET_TOP:
+            errors.append("ace.unit_height")
+        if cls.ACE_UNIT_WITH_PATH_OFFSET + cls.ACE_UNIT_CARD_PATH_HEIGHT > cls.ACE.height - cls.ACE_UNIT_INSET_TOP:
+            errors.append("ace.path_unit_height")
+        if cls.ACE_UNIT_SLOTS_OFFSET + cls.ACE_SLOT_SIZE > cls.ACE_UNIT_CARD_HEIGHT:
+            errors.append("ace.slots_bottom_padding")
+        if cls.ACE_UNIT_SLOTS_WITH_PATH_OFFSET + cls.ACE_SLOT_SIZE > cls.ACE_UNIT_CARD_PATH_HEIGHT:
+            errors.append("ace.path_slots_bottom_padding")
         for count in (1, 2):
             unit_width = (cls.ACE.width - cls.ACE_UNIT_INSET_X * 2 - cls.ACE_UNIT_GAP * (count - 1)) // count
             if count == 2 and unit_width < cls.ACE_SLOT_SIZE * 4 + cls.ACE_MULTI_SLOT_GAP * 3:
