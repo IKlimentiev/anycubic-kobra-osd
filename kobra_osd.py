@@ -2895,10 +2895,10 @@ class GtkOSD:
                 bold=True,
             )
 
-        color_surface = self._filament_surface(snapshot.filament_color)
         bottom_cards = (
             (self.G.BOTTOM_CARDS[0], self.labels["fan"], snapshot.fan),
             (self.G.BOTTOM_CARDS[1], self.labels["speed"], self._display_speed(snapshot.speed)),
+            (self.G.BOTTOM_CARDS[2], self.labels["aux_fan"], snapshot.aux_fan),
         )
         for rect, label, value in bottom_cards:
             self._rounded_box(cr, rect.x, rect.y, rect.width, rect.height, self.CARD, radius=self.CARD_RADIUS)
@@ -2923,48 +2923,6 @@ class GtkOSD:
             )
         speed_card = self.G.BOTTOM_CARDS[1]
         self._draw_speed_icon(cr, speed_card.right - 15, speed_card.y + 27)
-        color_card = self.G.BOTTOM_CARDS[2]
-        self._rounded_box(
-            cr,
-            color_card.x,
-            color_card.y,
-            color_card.width,
-            color_card.height,
-            self.CARD,
-            radius=self.CARD_RADIUS,
-        )
-        self._text(
-            cr,
-            self.labels["color"],
-            color_card.x + 12,
-            color_card.y + self.G.BOTTOM_LABEL_OFFSET,
-            9,
-            self.MUTED,
-            bold=True,
-        )
-        swatch_color = color_surface if snapshot.filament_color is not None else self.TRACK
-        self._rounded_box(
-            cr,
-            color_card.x + self.G.BOTTOM_CARD_PADDING,
-            color_card.y + self.G.BOTTOM_VALUE_OFFSET,
-            12,
-            12,
-            swatch_color,
-            self._slot_outline(snapshot.filament_color),
-            6,
-        )
-        self._text(
-            cr,
-            snapshot.filament_material,
-            color_card.right - self.G.BOTTOM_CARD_PADDING,
-            color_card.y + self.G.BOTTOM_VALUE_OFFSET - 8,
-            11,
-            self.TEXT,
-            bold=True,
-            anchor="ne",
-            width=98,
-        )
-
         path = snapshot.filament_path
         path_available = bool(getattr(path, "available", False))
         ace_units: list[tuple[str, list[tuple[int, tuple[int, int, int] | None, bool, str]], str]] = []
@@ -2974,7 +2932,9 @@ class GtkOSD:
                 raw_slots = list(getattr(box, "slots", ()) or ())[:4]
                 slots: list[tuple[int, tuple[int, int, int] | None, bool, str]] = []
                 for slot_number, slot in enumerate(raw_slots, start=1):
-                    loaded = bool(getattr(slot, "loaded", False)) or slot_number - 1 == loaded_slot
+                    # Slot-level `loaded` can be true for multiple spools;
+                    # only the ACE box's loaded_slot identifies the selection.
+                    loaded = slot_number - 1 == loaded_slot
                     present = getattr(slot, "present", None)
                     color = getattr(slot, "color", None)
                     material = str(getattr(slot, "material", "—") or "—").strip()
@@ -3088,7 +3048,7 @@ class GtkOSD:
 
                 for slot_number, color, loaded, material in slots:
                     fill = self._filament_surface(color) if color is not None else self.CARD
-                    outline = self.GREEN if loaded else self._slot_outline(color)
+                    outline = self.GREEN if loaded else self.BORDER
                     self._rounded_box(
                         cr,
                         slot_x,
@@ -3100,6 +3060,13 @@ class GtkOSD:
                         8,
                         outline_width=2 if loaded else 1,
                     )
+                    if loaded:
+                        cr.new_path()
+                        cr.move_to(slot_x + slot_width / 2, slot_y + self.G.ACE_SLOT_SIZE)
+                        cr.line_to(slot_x + slot_width / 2, unit_y + unit_height - 2)
+                        self._set_source(cr, self.GREEN)
+                        cr.set_line_width(1)
+                        cr.stroke()
                     number_color = self._surface_text(fill) if color is not None else self.MUTED
                     self._text(
                         cr,
