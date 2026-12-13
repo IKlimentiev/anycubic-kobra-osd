@@ -1238,7 +1238,9 @@ def format_telemetry_details(
         f"{labels.get('details_firmware', 'Firmware')}: {snapshot.firmware}",
         f"{labels.get('details_ip', 'IP')}: {snapshot.ip}",
         f"{labels.get('details_thermal', 'Thermal')}: {snapshot.nozzle} / {snapshot.bed} / {snapshot.chamber}",
-        f"{labels.get('details_fans', 'Fans')}: {snapshot.fan} / {snapshot.aux_fan} / {snapshot.box_fan}",
+        f"{labels.get('details_fan_model', 'Model cooling fan')}: {snapshot.fan}",
+        f"{labels.get('details_fan_aux', 'Auxiliary fan')}: {snapshot.aux_fan}",
+        f"{labels.get('details_fan_filter', 'Filter / exhaust fan')}: {snapshot.box_fan}",
         f"{labels.get('details_speed', 'Speed')}: {snapshot.speed} / {snapshot.speed_percent}"
         + (f" [{snapshot.speed_mode_raw}]" if snapshot.speed_mode_raw is not None else ""),
         f"{labels.get('details_download', 'Download')}: {snapshot.download_progress if snapshot.download_progress is not None else '—'}",

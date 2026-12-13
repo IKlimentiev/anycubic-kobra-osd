@@ -2896,18 +2896,18 @@ class GtkOSD:
             )
 
         bottom_cards = (
-            (self.G.BOTTOM_CARDS[0], self.labels["fan"], snapshot.fan),
-            (self.G.BOTTOM_CARDS[1], self.labels["speed"], self._display_speed(snapshot.speed)),
-            (self.G.BOTTOM_CARDS[2], self.labels["aux_fan"], snapshot.aux_fan),
+            (self.G.BOTTOM_CARDS[0], self.labels["fan_model"], snapshot.fan, 9),
+            (self.G.BOTTOM_CARDS[1], self.labels["aux_fan"], snapshot.aux_fan, 9),
+            (self.G.BOTTOM_CARDS[2], self.labels["speed"], self._display_speed(snapshot.speed), 10),
         )
-        for rect, label, value in bottom_cards:
+        for rect, label, value, label_size in bottom_cards:
             self._rounded_box(cr, rect.x, rect.y, rect.width, rect.height, self.CARD, radius=self.CARD_RADIUS)
             self._text(
                 cr,
                 label,
                 rect.x + self.G.BOTTOM_CARD_PADDING,
                 rect.y + self.G.BOTTOM_LABEL_OFFSET,
-                10,
+                label_size,
                 self.MUTED,
                 bold=True,
                 width=rect.width - 24,
@@ -2921,7 +2921,7 @@ class GtkOSD:
                 self.TEXT,
                 bold=True,
             )
-        speed_card = self.G.BOTTOM_CARDS[1]
+        speed_card = self.G.BOTTOM_CARDS[2]
         self._draw_speed_icon(cr, speed_card.right - 15, speed_card.y + 27)
         path = snapshot.filament_path
         path_available = bool(getattr(path, "available", False))
