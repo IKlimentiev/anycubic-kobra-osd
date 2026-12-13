@@ -189,10 +189,28 @@ GTK_CSS = """
     background-color: #111820;
     border: 0;
 }
+#kobra-spool-list, #kobra-spool-list row, #kobra-spool-scrolled {
+    background-color: #111820;
+    border: 0;
+}
+.kobra-history-summary {
+    padding: 14px;
+}
+.kobra-empty-state {
+    background-color: #1a232e;
+    color: #bdc7d3;
+    border: 1px solid #445467;
+    border-radius: 12px;
+    padding: 14px;
+}
 .kobra-panel {
     background-color: #1a232e;
     border: 1px solid #445467;
     border-radius: 18px;
+}
+.kobra-history-record, .kobra-spool-card {
+    border-radius: 12px;
+    padding: 12px;
 }
 .kobra-spool-progress trough {
     min-height: 10px;
@@ -308,6 +326,16 @@ GTK_CSS = """
     padding: 7px 12px;
     font-weight: bold;
     font-size: 11pt;
+}
+.kobra-primary:disabled,
+.kobra-secondary:disabled,
+.kobra-warning:disabled,
+.kobra-danger:disabled {
+    background-color: #1a232e;
+    color: #9ba8b5;
+    border: 1px solid #354454;
+    background-image: none;
+    box-shadow: none;
 }
 .kobra-mode:checked {
     background-color: #77cbd3;
@@ -936,7 +964,7 @@ class GtkTelemetryDetails:
         self.Gtk = owner.Gtk
         self.GLib = owner.GLib
         self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
-        self.window.set_name("kobra-osd")
+        self.window.set_name("kobra-details-window")
         self.window.get_style_context().add_class("kobra-window")
         self.window.set_title(owner.labels["details_title"])
         self.window.set_default_size(560, 650)
@@ -1044,8 +1072,9 @@ class GtkPrintHistory:
         root.pack_start(header, False, False, 0)
 
         summary = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=8)
+        summary.set_name("kobra-history-summary")
         summary.get_style_context().add_class("kobra-panel")
-        summary.set_border_width(14)
+        summary.get_style_context().add_class("kobra-history-summary")
         heading = self.Gtk.Label(label=owner.labels["history_latest"], xalign=0)
         heading.get_style_context().add_class("kobra-section")
         summary.pack_start(heading, False, False, 0)
@@ -1183,7 +1212,7 @@ class GtkPrintHistory:
             except ValueError:
                 continue
             dated_records += 1
-        history_height = 560 if records else 340
+        history_height = 720 if records else 340
         self.window.set_default_size(700, history_height)
         self.window.resize(700, history_height)
         self.chart.set_size_request(-1, 216 if dated_records else 72)
@@ -1251,7 +1280,7 @@ class GtkPrintHistory:
             row = self.Gtk.ListBoxRow()
             card = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=4)
             card.get_style_context().add_class("kobra-panel")
-            card.set_border_width(12)
+            card.get_style_context().add_class("kobra-history-record")
             label = self.Gtk.Label(label=self._format_record(record), xalign=0, yalign=0)
             label.set_line_wrap(True)
             label.set_line_wrap_mode(self.owner.Pango.WrapMode.WORD_CHAR)
@@ -1435,7 +1464,7 @@ class GtkSpoolCatalog:
         self.window.set_name("kobra-spool-catalog")
         self.window.get_style_context().add_class("kobra-window")
         self.window.set_title(owner.labels["spool_title"])
-        self.window.set_default_size(780, 640)
+        self.window.set_default_size(780, 360)
         self.window.set_resizable(True)
         self.window.set_transient_for(owner.window)
         owner._set_keep_above(self.window, True)
@@ -1494,10 +1523,17 @@ class GtkSpoolCatalog:
         self.listbox.set_name("kobra-spool-list")
         self.listbox.set_selection_mode(self.Gtk.SelectionMode.NONE)
         scrolled = self.Gtk.ScrolledWindow()
+        scrolled.set_name("kobra-spool-scrolled")
         scrolled.set_policy(self.Gtk.PolicyType.NEVER, self.Gtk.PolicyType.AUTOMATIC)
         scrolled.set_shadow_type(self.Gtk.ShadowType.NONE)
         scrolled.add(self.listbox)
-        root.pack_start(scrolled, True, True, 0)
+        self.scrolled = scrolled
+
+        self.empty_state = self.Gtk.Label(label=owner.labels["spool_empty_catalog"], xalign=0)
+        self.empty_state.set_line_wrap(True)
+        self.empty_state.get_style_context().add_class("kobra-empty-state")
+        root.pack_start(self.empty_state, False, False, 0)
+        root.pack_start(self.scrolled, True, True, 0)
 
         self.window.add(root)
         self.refresh()
@@ -1800,16 +1836,23 @@ class GtkSpoolCatalog:
             printer_key=self.owner.args.ip,
             low_threshold_grams=self.owner.args.spool_low_threshold_grams,
         )
+        has_spools = bool(spools)
+        if getattr(self, "_has_spools", None) != has_spools:
+            self._has_spools = has_spools
+            height = 640 if has_spools else 360
+            self.window.set_default_size(780, height)
+            self.window.resize(780, height)
+        self.empty_state.set_no_show_all(has_spools)
+        self.empty_state.set_visible(not has_spools)
+        self.scrolled.set_no_show_all(not has_spools)
+        self.scrolled.set_visible(has_spools)
         if not spools:
-            empty = self.Gtk.Label(label=self.owner.labels["spool_empty_catalog"], xalign=0)
-            empty.set_margin_top(12)
-            empty.set_margin_start(12)
-            self.listbox.add(empty)
+            self.empty_state.set_text(self.owner.labels["spool_empty_catalog"])
         for item in spools:
             row = self.Gtk.ListBoxRow()
             card = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
             card.get_style_context().add_class("kobra-panel")
-            card.set_border_width(10)
+            card.get_style_context().add_class("kobra-spool-card")
             details = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
             details.set_hexpand(True)
             label = self.Gtk.Label(xalign=0, yalign=0)
@@ -1904,6 +1947,8 @@ class GtkSpoolCatalog:
             row.add(card)
             self.listbox.add(row)
         self.listbox.show_all()
+        if has_spools:
+            self.scrolled.show_all()
         return True
 
 
@@ -3255,7 +3300,7 @@ class GtkOSD:
         dialog = Gtk.Dialog(title=self.labels["controls_title"], transient_for=self.window, flags=0)
         dialog.set_name("kobra-controls")
         dialog.get_style_context().add_class("kobra-window")
-        dialog.set_default_size(400, -1)
+        dialog.set_default_size(540, -1)
         close_button = dialog.add_button(self.labels["control_close"], Gtk.ResponseType.CLOSE)
         close_button.get_style_context().add_class("kobra-secondary")
         body = dialog.get_content_area()
@@ -3296,9 +3341,17 @@ class GtkOSD:
                 "kobra-danger" if command == "stop" else "kobra-warning" if confirm else "kobra-secondary"
             )
             button.set_sensitive(enabled)
-            options = {"box_id": ace_target[0], "slot_index": ace_target[1]} if command == "ace_finish" and ace_target else {}
+            button.set_hexpand(True)
+            options = (
+                {"box_id": ace_target[0], "slot_index": ace_target[1]} if command == "ace_finish" and ace_target else {}
+            )
             button.connect("clicked", self._dispatch_printer_command, command, dialog, status, confirm, options)
             body.pack_start(button, False, False, 0)
+
+        control_grid = Gtk.Grid()
+        control_grid.set_column_spacing(0)
+        control_grid.set_row_spacing(self.G.FORM_ROW_GAP)
+        body.pack_start(control_grid, False, False, 0)
 
         def target_value(value: str) -> float:
             try:
@@ -3306,46 +3359,52 @@ class GtkOSD:
             except ValueError:
                 return 0
 
-        for action, label_key, current, upper in (
-            ("set_nozzle_temp", "control_nozzle_target", self.snapshot.nozzle_target, 300),
-            ("set_bed_temp", "control_bed_target", self.snapshot.bed_target, 110),
+        for row_index, (action, label_key, current, upper) in enumerate(
+            (
+                ("set_nozzle_temp", "control_nozzle_target", self.snapshot.nozzle_target, 300),
+                ("set_bed_temp", "control_bed_target", self.snapshot.bed_target, 110),
+            )
         ):
-            row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
             target_label = Gtk.Label(label=self.labels[label_key], xalign=0)
             target_label.get_style_context().add_class("kobra-form-label")
-            row.pack_start(target_label, True, True, 0)
+            target_label.set_halign(Gtk.Align.START)
+            target_label.set_margin_end(self.G.FORM_COLUMN_GAP)
+            control_grid.attach(target_label, 0, row_index, 1, 1)
             value = Gtk.SpinButton.new_with_range(0, upper, 1)
             value.set_numeric(True)
             value.get_style_context().add_class("kobra-entry")
             value.set_value(min(upper, max(0, target_value(current))))
             value.set_digits(0)
-            row.pack_start(value, False, False, 0)
+            value.set_margin_end(self.G.FORM_COLUMN_GAP)
+            control_grid.attach(value, 1, row_index, 1, 1)
             unit = Gtk.Label(label="°C")
             unit.get_style_context().add_class("kobra-muted")
-            row.pack_start(unit, False, False, 0)
+            unit.set_margin_end(self.G.FORM_COLUMN_GAP)
+            control_grid.attach(unit, 2, row_index, 1, 1)
             apply = Gtk.Button(label=self.labels["control_apply"])
             apply.get_style_context().add_class("kobra-warning")
             apply.set_sensitive(connected)
             apply.connect("clicked", self._dispatch_printer_command, action, dialog, status, True, value)
-            row.pack_start(apply, False, False, 0)
-            body.pack_start(row, False, False, 0)
+            control_grid.attach(apply, 3, row_index, 1, 1)
 
-        speed_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        speed_row_index = 2
         speed_label = Gtk.Label(label=self.labels["control_speed_mode"], xalign=0)
         speed_label.get_style_context().add_class("kobra-form-label")
-        speed_row.pack_start(speed_label, True, True, 0)
+        speed_label.set_halign(Gtk.Align.START)
+        speed_label.set_margin_end(self.G.FORM_COLUMN_GAP)
+        control_grid.attach(speed_label, 0, speed_row_index, 1, 1)
         speed = Gtk.ComboBoxText()
         speed.get_style_context().add_class("kobra-combo")
         for mode, key in ((1, "silent"), (2, "standard"), (3, "sport")):
             speed.append(str(mode), self.labels[key])
         speed.set_active_id(str(self.snapshot.speed_mode_raw or 2))
-        speed_row.pack_start(speed, False, False, 0)
+        speed.set_margin_end(self.G.FORM_COLUMN_GAP)
+        control_grid.attach(speed, 1, speed_row_index, 2, 1)
         apply_speed = Gtk.Button(label=self.labels["control_apply"])
         apply_speed.get_style_context().add_class("kobra-primary")
         apply_speed.set_sensitive(connected and printing and self.snapshot.task_id not in {"", "—"})
         apply_speed.connect("clicked", self._dispatch_printer_command, "set_speed_mode", dialog, status, False, speed)
-        speed_row.pack_start(apply_speed, False, False, 0)
-        body.pack_start(speed_row, False, False, 0)
+        control_grid.attach(apply_speed, 3, speed_row_index, 1, 1)
         dialog.connect("response", lambda *_args: dialog.destroy())
         dialog.show_all()
 
