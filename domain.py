@@ -598,6 +598,7 @@ _PHASE_ALIASES = {
     "finish": "finished",
     "complete": "finished",
     "completed": "finished",
+    "failed": "failed",
     "cancelled": "cancelled",
     "canceled": "cancelled",
     "stopped": "cancelled",
@@ -646,7 +647,7 @@ _PHASE_ALIASES = {
     "drying": "drying",
 }
 
-_NON_DETAIL_PHASES = {"", "printing", "paused", "finished", "cancelled"}
+_NON_DETAIL_PHASES = {"", "printing", "paused", "finished", "cancelled", "failed"}
 _ACTIVE_DETAIL_PHASES = {
     "downloading",
     "checking",

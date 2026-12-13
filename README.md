@@ -173,9 +173,11 @@ OSD не вызывает ACEPRO-команды и не меняет состо�
 заданий, средняя длительность и расход. Граммы и миллиметры показаны раздельно;
 подписи указывают количество известных и отсутствующих значений. Задания без
 даты не попадают в дневные столбцы.
-События печати выводятся через freedesktop Notifications D-Bus service, если он
-доступен в графической сессии. Уведомления можно отключить в расширенных
-настройках или флагом `--no-notifications`.
+События печати и потеря или восстановление связи с принтером выводятся через
+стандартный freedesktop Notifications D-Bus service, если он доступен в
+графической сессии Linux. Механизм не привязан к конкретной оболочке рабочего
+стола и работает с LAN- и Cloud-телеметрией. Уведомления можно отключить в
+расширенных настройках или флагом `--no-notifications`.
 
 История хранится отдельно от настроек в
 `~/.local/share/kobra-osd/print-history.json` с доступом только владельцу.
@@ -779,8 +781,10 @@ average duration, and material usage. Grams and millimeters use separate charts;
 each chart shows known and missing record counts with missing percentages.
 Undated jobs are excluded from daily bars. The history window can clear saved
 entries, and retention can be configured in
-Settings. Print lifecycle events appear through the freedesktop Notifications
-D-Bus service when available in the desktop session. Disable them in Advanced
+Settings. Print lifecycle events and printer connection loss or recovery appear
+through the standard freedesktop Notifications D-Bus service when available in
+the Linux desktop session. The mechanism is not tied to a specific desktop
+shell and works with LAN and Cloud telemetry. Disable notifications in Advanced
 Settings or with `--no-notifications`. Printer IPs, tokens, and raw network
 payloads are not stored in the history file.
 The local physical spool ID is retained only when OSD observed the print start

@@ -1956,6 +1956,8 @@ class GtkOSD:
         self._desktop_notifier = DesktopNotifier()
         self._history_lock = threading.Lock()
         self._last_notified_event: tuple[Any, ...] | None = None
+        self._notification_connection_state: bool | None = None
+        self._notification_ever_connected = False
         self._camera_frames: queue.Queue[bytes] = queue.Queue(maxsize=2)
         self._camera_pixbuf: Any = None
         self._camera_visible = True
@@ -2085,10 +2087,31 @@ class GtkOSD:
         event = snapshot.last_event
         with self._history_lock:
             completed_print = self.history_tracker.observe(snapshot, usage_source=self.args.mode)
+            connected = bool(snapshot.connected)
+            previous_connection_state = getattr(self, "_notification_connection_state", None)
+            self._notification_connection_state = connected
+            notifications_enabled = bool(getattr(self.args, "notifications", False))
+            if connected:
+                if previous_connection_state is not None and not previous_connection_state:
+                    phase = "connection_restored" if self._notification_ever_connected else "connected"
+                    if notifications_enabled:
+                        self._notification_updates.put(
+                            (phase, self.labels[f"notification_{phase}_body"], "")
+                        )
+                self._notification_ever_connected = True
+            elif previous_connection_state:
+                if notifications_enabled:
+                    self._notification_updates.put(
+                        (
+                            "connection_lost",
+                            self.labels["notification_connection_lost_body"],
+                            "",
+                        )
+                    )
             if (
-                getattr(self.args, "notifications", False)
+                notifications_enabled
                 and event is not None
-                and event.kind == "print"
+                and event.kind in {"print", "project"}
                 and event.meaningful
             ):
                 signature = (
