@@ -2879,47 +2879,50 @@ class GtkOSD:
             self._text(
                 cr,
                 label,
-                rect.x + self.G.CARD_LABEL_OFFSET[0],
-                rect.y + self.G.CARD_LABEL_OFFSET[1],
+                rect.x + self.G.CARD_TEXT_INSET_X,
+                rect.y + self.G.CARD_LABEL_TOP,
                 10,
                 self.MUTED,
                 bold=True,
+                width=rect.width - self.G.CARD_TEXT_INSET_X * 2,
             )
             self._text(
                 cr,
                 value,
-                rect.x + self.G.CARD_VALUE_OFFSET[0],
-                rect.y + self.G.CARD_VALUE_OFFSET[1],
+                rect.x + self.G.CARD_TEXT_INSET_X,
+                rect.y + self.G.CARD_VALUE_TOP,
                 14,
                 self.TEXT,
                 bold=True,
+                width=rect.width - self.G.CARD_TEXT_INSET_X * 2,
             )
 
         bottom_cards = (
-            (self.G.BOTTOM_CARDS[0], self.labels["fan_model"], snapshot.fan, 9),
-            (self.G.BOTTOM_CARDS[1], self.labels["aux_fan"], snapshot.aux_fan, 9),
-            (self.G.BOTTOM_CARDS[2], self.labels["speed"], self._display_speed(snapshot.speed), 10),
+            (self.G.BOTTOM_CARDS[0], self.labels["fan_model"], snapshot.fan),
+            (self.G.BOTTOM_CARDS[1], self.labels["aux_fan"], snapshot.aux_fan),
+            (self.G.BOTTOM_CARDS[2], self.labels["speed"], self._display_speed(snapshot.speed)),
         )
-        for rect, label, value, label_size in bottom_cards:
+        for rect, label, value in bottom_cards:
             self._rounded_box(cr, rect.x, rect.y, rect.width, rect.height, self.CARD, radius=self.CARD_RADIUS)
             self._text(
                 cr,
                 label,
-                rect.x + self.G.BOTTOM_CARD_PADDING,
-                rect.y + self.G.BOTTOM_LABEL_OFFSET,
-                label_size,
+                rect.x + self.G.CARD_TEXT_INSET_X,
+                rect.y + self.G.CARD_LABEL_TOP,
+                9,
                 self.MUTED,
                 bold=True,
-                width=rect.width - 24,
+                width=rect.width - self.G.CARD_TEXT_INSET_X * 2,
             )
             self._text(
                 cr,
                 value,
-                rect.x + self.G.BOTTOM_CARD_PADDING,
-                rect.y + self.G.BOTTOM_VALUE_OFFSET,
-                12,
+                rect.x + self.G.CARD_TEXT_INSET_X,
+                rect.y + self.G.CARD_VALUE_TOP,
+                14,
                 self.TEXT,
                 bold=True,
+                width=rect.width - self.G.CARD_TEXT_INSET_X * 2,
             )
         speed_card = self.G.BOTTOM_CARDS[2]
         self._draw_speed_icon(cr, speed_card.right - 15, speed_card.y + 27)
@@ -2986,16 +2989,16 @@ class GtkOSD:
             self._text(
                 cr,
                 f"{self.labels['ace_path_short']}: {path_label}",
-                ace.x + self.G.ACE_UNIT_INSET_X,
+                ace.x + self.G.CARD_TEXT_INSET_X,
                 ace.y + self.G.ACE_PATH_LABEL_OFFSET,
                 9,
                 self.MUTED,
                 bold=True,
-                width=ace.width - self.G.ACE_UNIT_INSET_X * 2,
+                width=ace.width - self.G.CARD_TEXT_INSET_X * 2,
             )
 
         if ace_units:
-            unit_height = self.G.ACE_UNIT_CARD_PATH_HEIGHT if path_available else self.G.ACE_UNIT_CARD_HEIGHT
+            unit_height = self.G.ACE_UNIT_CARD_HEIGHT
             for unit_index, (unit_title, slots, empty_label) in enumerate(ace_units):
                 unit_width = ace.width - self.G.ACE_UNIT_INSET_X * 2
                 unit_x = ace.x + self.G.ACE_UNIT_INSET_X
@@ -3012,20 +3015,15 @@ class GtkOSD:
                     self.BORDER,
                     self.CARD_RADIUS,
                 )
-                header_offset = (
-                    self.G.ACE_UNIT_HEADER_WITH_PATH_OFFSET if path_available else self.G.ACE_UNIT_HEADER_OFFSET
-                )
-                slots_offset = (
-                    self.G.ACE_UNIT_SLOTS_WITH_PATH_OFFSET if path_available else self.G.ACE_UNIT_SLOTS_OFFSET
-                )
                 self._text(
                     cr,
                     unit_title,
-                    unit_x + self.G.ACE_UNIT_INSET_X,
-                    unit_y + header_offset,
+                    unit_x + self.G.CARD_TEXT_INSET_X,
+                    unit_y + self.G.CARD_LABEL_TOP,
                     9,
                     self.TEXT,
                     bold=True,
+                    width=unit_width - self.G.CARD_TEXT_INSET_X * 2,
                 )
 
                 slot_width = self.G.ACE_SLOT_WIDTH
@@ -3033,7 +3031,7 @@ class GtkOSD:
                 visible_width = slot_width * len(slots) + slot_gap * max(0, len(slots) - 1)
                 slot_area_width = unit_width - self.G.ACE_UNIT_INSET_X * 2
                 slot_x = unit_x + self.G.ACE_UNIT_INSET_X + max(0, (slot_area_width - visible_width) / 2)
-                slot_y = unit_y + slots_offset
+                slot_y = unit_y + self.G.ACE_UNIT_SLOTS_OFFSET
                 if not slots:
                     self._text(
                         cr,
