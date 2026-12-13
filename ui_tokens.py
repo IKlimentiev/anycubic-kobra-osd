@@ -42,7 +42,7 @@ class LayoutGrid:
     CONTENT_RIGHT = 490
     CONTENT_WIDTH = CONTENT_RIGHT - CONTENT_X
     CARD_GAP = 12
-    ROW_GAP = 12
+    ROW_GAP = 8
     FORM_COLUMN_GAP = 10
     FORM_ROW_GAP = 8
     FORM_LABEL_WIDTH = 180
@@ -62,17 +62,17 @@ class LayoutGrid:
     CLOSE_HIT = GridRect(474, 14, 32, 32)
     STATUS = GridRect(374, 20, 96, 24)
     METRIC_CARDS = (
-        GridRect(30, 160, 224, 52),
-        GridRect(266, 160, 224, 52),
-        GridRect(30, 224, 224, 52),
-        GridRect(266, 224, 224, 52),
+        GridRect(30, 160, 224, 56),
+        GridRect(266, 160, 224, 56),
+        GridRect(30, 224, 224, 56),
+        GridRect(266, 224, 224, 56),
     )
     BOTTOM_CARDS = (
-        GridRect(30, 288, 144, 52),
-        GridRect(186, 288, 148, 52),
-        GridRect(346, 288, 144, 52),
+        GridRect(30, 288, 144, 56),
+        GridRect(186, 288, 148, 56),
+        GridRect(346, 288, 144, 56),
     )
-    ACE = GridRect(30, 352, 460, 88)
+    ACE = GridRect(30, 352, 460, 96)
     CAMERA = GridRect(30, 504, 460, 259)
 
     HEADER_CENTER_Y = 30
