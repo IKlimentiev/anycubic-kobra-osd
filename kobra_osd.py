@@ -241,6 +241,9 @@ GTK_CSS = """
     border-radius: 12px;
     font-size: 11pt;
 }
+.kobra-help {
+    padding: 8px 12px;
+}
 .kobra-combo,
 .kobra-combo button,
 .kobra-combo button:hover,
@@ -2858,14 +2861,22 @@ class GtkOSD:
             self._text(
                 cr,
                 label,
-                rect.x + 12,
+                rect.x + self.G.BOTTOM_CARD_PADDING,
                 self.G.BOTTOM_LABEL_Y,
                 10,
                 self.MUTED,
                 bold=True,
                 width=rect.width - 24,
             )
-            self._text(cr, value, rect.x + 12, self.G.BOTTOM_VALUE_Y, 12, self.TEXT, bold=True)
+            self._text(
+                cr,
+                value,
+                rect.x + self.G.BOTTOM_CARD_PADDING,
+                self.G.BOTTOM_VALUE_Y,
+                12,
+                self.TEXT,
+                bold=True,
+            )
         speed_card = self.G.BOTTOM_CARDS[1]
         self._draw_speed_icon(cr, speed_card.right - 15, speed_card.y + 27)
         color_card = self.G.BOTTOM_CARDS[2]
@@ -2882,8 +2893,8 @@ class GtkOSD:
         swatch_color = color_surface if snapshot.filament_color is not None else self.TRACK
         self._rounded_box(
             cr,
-            color_card.x + 12,
-            self.G.BOTTOM_VALUE_Y + 1,
+            color_card.x + self.G.BOTTOM_CARD_PADDING,
+            self.G.BOTTOM_VALUE_Y,
             12,
             12,
             swatch_color,
@@ -2893,8 +2904,8 @@ class GtkOSD:
         self._text(
             cr,
             snapshot.filament_material,
-            color_card.right - 12,
-            self.G.BOTTOM_VALUE_Y - 7,
+            color_card.right - self.G.BOTTOM_CARD_PADDING,
+            self.G.BOTTOM_VALUE_Y - 8,
             11,
             self.TEXT,
             bold=True,

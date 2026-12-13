@@ -42,13 +42,13 @@ class LayoutGrid:
     CONTENT_RIGHT = 490
     CONTENT_WIDTH = CONTENT_RIGHT - CONTENT_X
     CARD_GAP = 12
-    ROW_GAP = 16
+    ROW_GAP = 12
     FORM_COLUMN_GAP = 10
     FORM_ROW_GAP = 8
     FORM_LABEL_WIDTH = 180
     CONTROL_GAP = 8
     SETTINGS_WIDTH = 640
-    SETTINGS_HEIGHTS = (480, 600, 740)
+    SETTINGS_HEIGHTS = (480, 600, 760)
     SETTINGS_MARGIN = 20
     ACTION_TOP = 8
     ACTION_BOTTOM = 16
@@ -62,15 +62,15 @@ class LayoutGrid:
     CLOSE_HIT = GridRect(474, 14, 32, 32)
     STATUS = GridRect(374, 20, 96, 24)
     METRIC_CARDS = (
-        GridRect(30, 160, 224, 48),
-        GridRect(266, 160, 224, 48),
-        GridRect(30, 224, 224, 48),
-        GridRect(266, 224, 224, 48),
+        GridRect(30, 160, 224, 52),
+        GridRect(266, 160, 224, 52),
+        GridRect(30, 224, 224, 52),
+        GridRect(266, 224, 224, 52),
     )
     BOTTOM_CARDS = (
-        GridRect(30, 288, 144, 48),
-        GridRect(186, 288, 148, 48),
-        GridRect(346, 288, 144, 48),
+        GridRect(30, 288, 144, 52),
+        GridRect(186, 288, 148, 52),
+        GridRect(346, 288, 144, 52),
     )
     ACE = GridRect(30, 352, 460, 88)
     CAMERA = GridRect(30, 504, 460, 259)
@@ -83,16 +83,17 @@ class LayoutGrid:
     FRESHNESS = (CONTENT_RIGHT, 86)
     PROGRESS_TEXT = (CONTENT_X, 116)
     PROGRESS_TRACK = GridRect(136, 124, 354, 10)
-    CARD_LABEL_OFFSET = (12, 8)
-    CARD_VALUE_OFFSET = (12, 28)
+    CARD_LABEL_OFFSET = (14, 6)
+    CARD_VALUE_OFFSET = (14, 30)
+    BOTTOM_CARD_PADDING = 14
     BOTTOM_LABEL_Y = 296
-    BOTTOM_VALUE_Y = 314
-    ACE_TITLE = (42, 360)
-    ACE_TEMP = (478, 360)
+    BOTTOM_VALUE_Y = 320
+    ACE_TITLE = (44, 360)
+    ACE_TEMP = (476, 360)
     ACE_PATH_NODES = (112, 260, 408)
     ACE_PATH_Y = 378
     ACE_PATH_LABEL_Y = 392
-    ACE_BOX_COLUMNS = (42, 270)
+    ACE_BOX_COLUMNS = (44, 272)
     ACE_BOX_LABEL_Y = 408
     ACE_BOX_ROW_Y = 428
     ACE_BOX_SLOT_OFFSETS = (60, 96, 132, 168)
