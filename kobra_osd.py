@@ -2094,6 +2094,8 @@ class GtkOSD:
         self.content_scroll.add(self.canvas)
         self.window.add(self.content_scroll)
         self.window.connect("delete-event", lambda *_args: self.close())
+        self.window.add_events(self.Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.window.connect("button-press-event", self._header_drag_press)
         self.window.connect("key-press-event", self._key_press)
         self._apply_window_geometry()
         self.window.show_all()
@@ -3388,10 +3390,16 @@ class GtkOSD:
         if self.G.STATUS.contains(event.x, event.y):
             self.open_details()
             return True
-        if event.y < 55:
+        if event.y < self.G.HEADER_DRAG_HEIGHT:
             self.window.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
             return True
         return False
+
+    def _header_drag_press(self, _widget: Any, event: Any) -> bool:
+        if event.button != 1 or event.y >= self.G.HEADER_DRAG_HEIGHT:
+            return False
+        self.window.begin_move_drag(event.button, int(event.x_root), int(event.y_root), event.time)
+        return True
 
     def _motion(self, _widget: Any, event: Any) -> bool:
         hand = (

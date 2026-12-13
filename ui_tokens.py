@@ -77,6 +77,7 @@ class LayoutGrid:
     CAMERA = GridRect(30, 504, 460, 259)
 
     HEADER_CENTER_Y = 30
+    HEADER_DRAG_HEIGHT = 56
     HEADER_BRAND_X = 52
     STATUS_CENTER = (422, 32)
     JOB = (CONTENT_X, 58)
@@ -194,6 +195,7 @@ class LayoutGrid:
                 errors.append(f"camera.{field}")
         points = {
             "header_center_y": cls.HEADER_CENTER_Y,
+            "header_drag_height": cls.HEADER_DRAG_HEIGHT,
             "job_x": cls.JOB[0],
             "job_y": cls.JOB[1],
             "meta_x": cls.META[0],
