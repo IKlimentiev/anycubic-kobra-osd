@@ -3046,25 +3046,47 @@ class GtkOSD:
 
                 for slot_number, color, loaded, material in slots:
                     fill = self._filament_surface(color) if color is not None else self.CARD
-                    outline = self.GREEN if loaded else self.BORDER
-                    self._rounded_box(
-                        cr,
-                        slot_x,
-                        slot_y,
-                        slot_width,
-                        self.G.ACE_SLOT_SIZE,
-                        fill,
-                        outline,
-                        8,
-                        outline_width=2 if loaded else 1,
-                    )
                     if loaded:
+                        self._rounded_box(
+                            cr,
+                            slot_x,
+                            slot_y,
+                            slot_width,
+                            self.G.ACE_SLOT_SIZE,
+                            fill,
+                            self.PANEL,
+                            8,
+                            outline_width=self.G.ACE_ACTIVE_HALO_WIDTH,
+                        )
+                        self._rounded_box(
+                            cr,
+                            slot_x,
+                            slot_y,
+                            slot_width,
+                            self.G.ACE_SLOT_SIZE,
+                            fill,
+                            self.GREEN,
+                            8,
+                            outline_width=self.G.ACE_ACTIVE_OUTLINE_WIDTH,
+                        )
                         cr.new_path()
-                        cr.move_to(slot_x + slot_width / 2, slot_y + self.G.ACE_SLOT_SIZE)
-                        cr.line_to(slot_x + slot_width / 2, unit_y + unit_height - 2)
+                        filament_x = slot_x + slot_width - self.G.ACE_FILAMENT_EDGE_INSET_X
+                        cr.move_to(filament_x, slot_y)
+                        cr.line_to(filament_x, unit_y + self.G.ACE_FILAMENT_TOP_INSET)
                         self._set_source(cr, self.GREEN)
-                        cr.set_line_width(1)
+                        cr.set_line_width(self.G.ACE_FILAMENT_LINE_WIDTH)
                         cr.stroke()
+                    else:
+                        self._rounded_box(
+                            cr,
+                            slot_x,
+                            slot_y,
+                            slot_width,
+                            self.G.ACE_SLOT_SIZE,
+                            fill,
+                            self.BORDER,
+                            8,
+                        )
                     number_color = self._surface_text(fill) if color is not None else self.MUTED
                     self._text(
                         cr,

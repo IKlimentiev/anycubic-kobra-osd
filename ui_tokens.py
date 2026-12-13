@@ -101,6 +101,11 @@ class LayoutGrid:
     ACE_SLOT_SIZE = 40
     ACE_SLOT_WIDTH = 88
     ACE_SLOT_GAP = 16
+    ACE_ACTIVE_OUTLINE_WIDTH = 3
+    ACE_ACTIVE_HALO_WIDTH = 5
+    ACE_FILAMENT_LINE_WIDTH = 2
+    ACE_FILAMENT_EDGE_INSET_X = 8
+    ACE_FILAMENT_TOP_INSET = 4
     ACE_SLOT_MATERIAL_OFFSET = 26
     ACE_SLOT_MATERIAL_SIZE = 7
     ERROR = (CONTENT_X, 448)
@@ -210,6 +215,9 @@ class LayoutGrid:
             "ace_slot_size": cls.ACE_SLOT_SIZE,
             "ace_slot_width": cls.ACE_SLOT_WIDTH,
             "ace_slot_gap": cls.ACE_SLOT_GAP,
+            "ace_filament_line_width": cls.ACE_FILAMENT_LINE_WIDTH,
+            "ace_filament_edge_inset_x": cls.ACE_FILAMENT_EDGE_INSET_X,
+            "ace_filament_top_inset": cls.ACE_FILAMENT_TOP_INSET,
             "ace_slot_material_offset": cls.ACE_SLOT_MATERIAL_OFFSET,
             "form_column_gap": cls.FORM_COLUMN_GAP,
             "form_row_gap": cls.FORM_ROW_GAP,
@@ -272,6 +280,12 @@ class LayoutGrid:
             errors.append("ace.outer_vertical_inset")
         if cls.ACE_UNIT_SLOTS_OFFSET + cls.ACE_SLOT_SIZE > cls.ACE_UNIT_CARD_HEIGHT:
             errors.append("ace.slots_bottom_padding")
+        if cls.ACE_ACTIVE_HALO_WIDTH <= cls.ACE_ACTIVE_OUTLINE_WIDTH:
+            errors.append("ace.active_outline_contrast")
+        if not 0 < cls.ACE_FILAMENT_EDGE_INSET_X < cls.ACE_SLOT_WIDTH / 2:
+            errors.append("ace.filament_edge_anchor")
+        if not 0 < cls.ACE_FILAMENT_TOP_INSET < cls.ACE_UNIT_SLOTS_OFFSET:
+            errors.append("ace.filament_top_anchor")
         if cls.ACE_UNIT_INSET_X != cls.CARD_TEXT_INSET_X:
             errors.append("ace.text_inset_x")
         if cls.ACE_PATH_LABEL_OFFSET != cls.CARD_LABEL_TOP:
