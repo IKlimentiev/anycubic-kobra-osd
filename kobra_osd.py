@@ -110,7 +110,7 @@ from spool_catalog import (
 )
 from spool_inventory import set_spool_baseline, spool_summary
 from telemetry import CloudMonitor, Monitor, ReconnectBackoff, configure_runtime  # noqa: F401 - compatibility re-export
-from ui_tokens import OSD
+from ui_tokens import GridRect, OSD
 from window_platform import is_wayland_session, move_window, request_keep_above
 from worker_runtime import WorkerController
 
@@ -1981,6 +1981,8 @@ class GtkOSD:
         self._live_samples: deque[tuple[float, float | None, float | None, float | None, float | None, float | None]] = deque(maxlen=240)
         self._last_live_sample_at: float | None = None
         self.snapshot = Snapshot()
+        self._window_requested_height = self.CAMERA_HEIGHT if args.camera else self.COMPACT_HEIGHT
+        self._area_height = self._display_layout()[-1]
         self.history_store = PrintHistoryStore(
             path=history_path, retention_days=getattr(args, "history_retention_days", 180)
         )
@@ -1988,7 +1990,7 @@ class GtkOSD:
             assignment_provider=lambda: spool_assignment_snapshot(printer_key=self.args.ip)
         )
         self.area = self.Gtk.DrawingArea()
-        self.area.set_size_request(self.WIDTH, self.CAMERA_HEIGHT if args.camera else self.COMPACT_HEIGHT)
+        self.area.set_size_request(self.WIDTH, self._area_height)
         self.area.set_can_focus(True)
         self._area_tooltip = ""
         self._set_area_tooltip(
@@ -2040,21 +2042,60 @@ class GtkOSD:
         if self.args.fullscreen:
             self.window.fullscreen()
             return
+        minimum_height = self._display_layout()[-1]
         geometry = self.args.geometry
         try:
             match = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geometry)
             if match:
                 width, height, x, y = match.groups()
                 if self.args.camera:
-                    height = str(self.CAMERA_HEIGHT)
+                    height = str(max(int(height), self.CAMERA_HEIGHT))
+                height = str(max(int(height), minimum_height))
+                self._window_requested_height = int(height)
                 self.window.set_default_size(int(width), int(height))
                 self.window.resize(int(width), int(height))
                 move_window(self.window, int(x), int(y), wayland=self._wayland_session)
                 return
         except (TypeError, ValueError):
             LOGGER.warning("Invalid window geometry: %s", geometry)
-        self.window.set_default_size(self.WIDTH, self.CAMERA_HEIGHT if self.args.camera else self.COMPACT_HEIGHT)
+        self._window_requested_height = max(
+            self.CAMERA_HEIGHT if self.args.camera else self.COMPACT_HEIGHT,
+            minimum_height,
+        )
+        self.window.set_default_size(self.WIDTH, self._window_requested_height)
         move_window(self.window, 20, 20, wayland=self._wayland_session)
+
+    def _display_layout(self) -> tuple[GridRect, GridRect, GridRect, int, int, int]:
+        """Return ACE, panel and camera geometry sized for the current snapshot."""
+        details = getattr(self.snapshot, "ace_details", ()) or ()
+        boxes = getattr(self.snapshot, "ace_boxes", ()) or ()
+        unit_count = min(self.G.ACE_MAX_UNITS, len(details) if details else len(boxes))
+        path_available = bool(getattr(getattr(self.snapshot, "filament_path", None), "available", False))
+        ace_height = max(self.G.ACE.height, self.G.ace_height(unit_count, path_available))
+        ace = GridRect(self.G.ACE.x, self.G.ACE.y, self.G.ACE.width, ace_height)
+        panel_bottom = ace.bottom + 12
+        panel = GridRect(
+            self.G.PANEL.x,
+            self.G.PANEL.y,
+            self.G.PANEL.width,
+            max(self.G.PANEL.height, panel_bottom - self.G.PANEL.y),
+        )
+        divider_y = max(self.G.CAMERA_DIVIDER_Y, ace.bottom + 20)
+        hint_y = divider_y + 12
+        camera = GridRect(self.G.CAMERA.x, divider_y + 36, self.G.CAMERA.width, self.G.CAMERA.height)
+        if self.args.camera:
+            height = max(self.CAMERA_HEIGHT, camera.bottom + 17)
+        else:
+            height = max(self.COMPACT_HEIGHT, panel.bottom + 10)
+        return ace, panel, camera, divider_y, hint_y, height
+
+    def _sync_display_size(self) -> None:
+        height = self._display_layout()[-1]
+        if height == self._area_height:
+            return
+        self._area_height = height
+        self.area.set_size_request(self.WIDTH, height)
+        self.window.resize(self.WIDTH, max(height, self._window_requested_height))
 
     def _set_keep_above(self, window: Any, enabled: bool) -> None:
         """Ask X11 window managers for stacking; Wayland compositors own it."""
@@ -2202,6 +2243,7 @@ class GtkOSD:
         if latest is not None:
             changed = True
             self.snapshot = latest
+            self._sync_display_size()
             sample_time = time.monotonic()
             if self._last_live_sample_at is None or sample_time - self._last_live_sample_at >= 10:
                 self._live_samples.append((
@@ -2506,6 +2548,7 @@ class GtkOSD:
         bold: bool = False,
         anchor: str = "nw",
         width: int | None = None,
+        align_center: bool = False,
     ) -> None:
         layout = self.area.create_pango_layout(str(text))
         description = layout.get_font_description()
@@ -2519,6 +2562,8 @@ class GtkOSD:
         if width is not None:
             layout.set_width(width * self.Pango.SCALE)
             layout.set_ellipsize(self.Pango.EllipsizeMode.END)
+            if align_center:
+                layout.set_alignment(self.Pango.Alignment.CENTER)
         pixel_width, pixel_height = layout.get_pixel_size()
         if anchor in ("center", "e", "ne"):
             x -= pixel_width / (2 if anchor == "center" else 1)
@@ -2758,11 +2803,11 @@ class GtkOSD:
 
     def _draw(self, _area: Any, cr: Any) -> bool:
         width = self.WIDTH
-        height = self.CAMERA_HEIGHT if self.args.camera else self.COMPACT_HEIGHT
+        snapshot = self.snapshot
+        ace, panel, camera, camera_divider_y, camera_hint_y, height = self._display_layout()
         self._set_source(cr, self.BG)
         cr.rectangle(0, 0, width, height)
         cr.fill()
-        panel = self.G.PANEL
         self._rounded_box(cr, panel.x, panel.y, panel.width, panel.height, self.PANEL, self.BORDER, self.PANEL_RADIUS)
         self._draw_printer_icon(cr, 30, self.G.HEADER_CENTER_Y)
         self._text(
@@ -2780,7 +2825,6 @@ class GtkOSD:
         self._draw_settings_icon(cr, 350, self.G.HEADER_CENTER_Y)
         self._text(cr, "×", 490, self.G.HEADER_CENTER_Y, 14, self.MUTED, anchor="center")
 
-        snapshot = self.snapshot
         has_error = bool(snapshot.error_message or snapshot.error_code is not None)
         status_text = self.labels["error"] if has_error else self._display_status(snapshot.status)
         status_color = self.RED if has_error else self._status_color(snapshot.status)
@@ -2921,15 +2965,14 @@ class GtkOSD:
             width=98,
         )
 
-        ace = self.G.ACE
         path = snapshot.filament_path
         path_available = bool(getattr(path, "available", False))
-        ace_units: list[tuple[str, list[tuple[int, tuple[int, int, int] | None, bool]], str]] = []
+        ace_units: list[tuple[str, list[tuple[int, tuple[int, int, int] | None, bool, str]], str]] = []
         if snapshot.ace_details:
-            for unit_number, box in enumerate(snapshot.ace_details[:2], start=1):
+            for unit_number, box in enumerate(snapshot.ace_details[: self.G.ACE_MAX_UNITS], start=1):
                 loaded_slot = getattr(box, "loaded_slot", None)
                 raw_slots = list(getattr(box, "slots", ()) or ())[:4]
-                slots: list[tuple[int, tuple[int, int, int] | None, bool]] = []
+                slots: list[tuple[int, tuple[int, int, int] | None, bool, str]] = []
                 for slot_number, slot in enumerate(raw_slots, start=1):
                     loaded = bool(getattr(slot, "loaded", False)) or slot_number - 1 == loaded_slot
                     present = getattr(slot, "present", None)
@@ -2940,14 +2983,24 @@ class GtkOSD:
                         continue
                     if present is None and not has_data and not loaded:
                         continue
-                    slots.append((slot_number, color, loaded))
+                    slots.append((slot_number, color, loaded, material if material not in ("", "—", "-") else ""))
                 all_absent = bool(raw_slots) and all(getattr(slot, "present", None) is False for slot in raw_slots)
                 empty_label = self.labels["ace_no_spools"] if all_absent else self.labels["ace_slots_unavailable"]
                 ace_units.append((self.labels["ace_pro_unit"].format(unit=unit_number), slots, empty_label))
         else:
-            for unit_number, (_name, _material, colors, loaded_slot) in enumerate(snapshot.ace_boxes[:2], start=1):
+            for unit_number, (_name, material, colors, loaded_slot) in enumerate(
+                snapshot.ace_boxes[: self.G.ACE_MAX_UNITS], start=1
+            ):
+                material_label = str(material or "").strip()
+                if material_label in ("—", "-"):
+                    material_label = ""
                 slots = [
-                    (slot_number, color, slot_number - 1 == loaded_slot)
+                    (
+                        slot_number,
+                        color,
+                        slot_number - 1 == loaded_slot,
+                        material_label if slot_number - 1 == loaded_slot else "",
+                    )
                     for slot_number, color in enumerate(colors[:4], start=1)
                     if color is not None or slot_number - 1 == loaded_slot
                 ]
@@ -2982,13 +3035,13 @@ class GtkOSD:
             )
 
         if ace_units:
-            unit_count = len(ace_units)
-            unit_gap = self.G.ACE_UNIT_GAP if unit_count == 2 else 0
-            unit_width = (ace.width - self.G.ACE_UNIT_INSET_X * 2 - unit_gap * (unit_count - 1)) // unit_count
-            unit_y = ace.y + (self.G.ACE_UNIT_WITH_PATH_OFFSET if path_available else self.G.ACE_UNIT_INSET_TOP)
             unit_height = self.G.ACE_UNIT_CARD_PATH_HEIGHT if path_available else self.G.ACE_UNIT_CARD_HEIGHT
             for unit_index, (unit_title, slots, empty_label) in enumerate(ace_units):
-                unit_x = ace.x + self.G.ACE_UNIT_INSET_X + unit_index * (unit_width + unit_gap)
+                unit_width = ace.width - self.G.ACE_UNIT_INSET_X * 2
+                unit_x = ace.x + self.G.ACE_UNIT_INSET_X
+                unit_y = ace.y + (
+                    self.G.ACE_UNIT_WITH_PATH_OFFSET if path_available else self.G.ACE_UNIT_INSET_TOP
+                ) + unit_index * (unit_height + self.G.ACE_UNIT_GAP)
                 self._rounded_box(
                     cr,
                     unit_x,
@@ -3015,8 +3068,8 @@ class GtkOSD:
                     bold=True,
                 )
 
-                slot_width = self.G.ACE_SINGLE_SLOT_WIDTH if unit_count == 1 else self.G.ACE_SLOT_SIZE
-                slot_gap = self.G.ACE_SINGLE_SLOT_GAP if unit_count == 1 else self.G.ACE_MULTI_SLOT_GAP
+                slot_width = self.G.ACE_SLOT_WIDTH
+                slot_gap = self.G.ACE_SLOT_GAP
                 visible_width = slot_width * len(slots) + slot_gap * max(0, len(slots) - 1)
                 slot_area_width = unit_width - self.G.ACE_UNIT_INSET_X * 2
                 slot_x = unit_x + self.G.ACE_UNIT_INSET_X + max(0, (slot_area_width - visible_width) / 2)
@@ -3033,7 +3086,7 @@ class GtkOSD:
                     )
                     continue
 
-                for slot_number, color, loaded in slots:
+                for slot_number, color, loaded, material in slots:
                     fill = self._filament_surface(color) if color is not None else self.CARD
                     outline = self.GREEN if loaded else self._slot_outline(color)
                     self._rounded_box(
@@ -3052,16 +3105,28 @@ class GtkOSD:
                         cr,
                         str(slot_number),
                         slot_x + slot_width / 2,
-                        slot_y + self.G.ACE_SLOT_SIZE / 2,
-                        10,
+                        slot_y + 13,
+                        9,
                         number_color,
                         bold=True,
                         anchor="center",
                     )
+                    if material:
+                        self._text(
+                            cr,
+                            material,
+                            slot_x + 4,
+                            slot_y + self.G.ACE_SLOT_MATERIAL_OFFSET,
+                            self.G.ACE_SLOT_MATERIAL_SIZE,
+                            number_color,
+                            anchor="nw",
+                            width=slot_width - 8,
+                            align_center=True,
+                        )
                     slot_x += slot_width + slot_gap
         if self.args.camera:
             self._set_source(cr, self.BORDER)
-            cr.rectangle(self.G.CONTENT_X, self.G.CAMERA_DIVIDER_Y, self.G.CONTENT_WIDTH, 1)
+            cr.rectangle(self.G.CONTENT_X, camera_divider_y, self.G.CONTENT_WIDTH, 1)
             cr.fill()
             camera_error = bool(self.camera is not None and self.camera.last_error is not None)
             hint = (
@@ -3075,8 +3140,7 @@ class GtkOSD:
             if not self._camera_visible:
                 hint = self.labels["camera_show"]
                 hint_color = self.MUTED
-            self._text(cr, hint, self.G.CONTENT_X, self.G.CAMERA_HINT_Y, 8, hint_color, bold=True)
-            camera = self.G.CAMERA
+            self._text(cr, hint, self.G.CONTENT_X, camera_hint_y, 8, hint_color, bold=True)
             self._rounded_box(
                 cr, camera.x, camera.y, camera.width, camera.height, "#000000", self.BORDER, self.CARD_RADIUS
             )
@@ -3364,7 +3428,8 @@ class GtkOSD:
         save_settings({key: getattr(self.args, key, None) for key in CONFIG_KEYS})
         self.history_store.set_retention(self.args.history_retention_days)
         self.window.set_property("opacity", self.args.opacity)
-        self.area.set_size_request(self.WIDTH, self.CAMERA_HEIGHT if self.args.camera else self.COMPACT_HEIGHT)
+        self._area_height = -1
+        self._sync_display_size()
         if self.args.fullscreen:
             self.window.fullscreen()
         else:

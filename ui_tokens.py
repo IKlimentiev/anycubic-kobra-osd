@@ -92,18 +92,21 @@ class LayoutGrid:
     ACE_PATH_LABEL_OFFSET = 6
     ACE_UNIT_INSET_X = 12
     ACE_UNIT_INSET_TOP = 10
+    ACE_UNIT_INSET_BOTTOM = 10
     ACE_UNIT_CARD_HEIGHT = 80
     ACE_UNIT_CARD_PATH_HEIGHT = 70
-    ACE_UNIT_GAP = 12
+    ACE_UNIT_GAP = 8
+    ACE_MAX_UNITS = 4
     ACE_UNIT_WITH_PATH_OFFSET = 20
     ACE_UNIT_HEADER_OFFSET = 8
     ACE_UNIT_HEADER_WITH_PATH_OFFSET = 6
     ACE_UNIT_SLOTS_OFFSET = 30
     ACE_UNIT_SLOTS_WITH_PATH_OFFSET = 22
     ACE_SLOT_SIZE = 40
-    ACE_SINGLE_SLOT_WIDTH = 88
-    ACE_SINGLE_SLOT_GAP = 16
-    ACE_MULTI_SLOT_GAP = 8
+    ACE_SLOT_WIDTH = 88
+    ACE_SLOT_GAP = 16
+    ACE_SLOT_MATERIAL_OFFSET = 26
+    ACE_SLOT_MATERIAL_SIZE = 7
     ERROR = (CONTENT_X, 448)
     CAMERA_DIVIDER_Y = 468
     CAMERA_HINT_Y = 480
@@ -111,6 +114,14 @@ class LayoutGrid:
     @classmethod
     def is_aligned(cls, value: int) -> bool:
         return value % cls.UNIT == 0
+
+    @classmethod
+    def ace_height(cls, unit_count: int, path_available: bool = False) -> int:
+        """Return the content height required by a vertically stacked ACE list."""
+        count = max(1, min(cls.ACE_MAX_UNITS, int(unit_count)))
+        top = cls.ACE_UNIT_WITH_PATH_OFFSET if path_available else cls.ACE_UNIT_INSET_TOP
+        card_height = cls.ACE_UNIT_CARD_PATH_HEIGHT if path_available else cls.ACE_UNIT_CARD_HEIGHT
+        return top + count * card_height + (count - 1) * cls.ACE_UNIT_GAP + cls.ACE_UNIT_INSET_BOTTOM
 
     @classmethod
     def aligned_rects(cls) -> tuple[GridRect, ...]:
@@ -195,13 +206,14 @@ class LayoutGrid:
             "ace_path_label_offset": cls.ACE_PATH_LABEL_OFFSET,
             "ace_unit_inset_x": cls.ACE_UNIT_INSET_X,
             "ace_unit_inset_top": cls.ACE_UNIT_INSET_TOP,
+            "ace_unit_inset_bottom": cls.ACE_UNIT_INSET_BOTTOM,
             "ace_unit_card_height": cls.ACE_UNIT_CARD_HEIGHT,
             "ace_unit_card_path_height": cls.ACE_UNIT_CARD_PATH_HEIGHT,
             "ace_unit_gap": cls.ACE_UNIT_GAP,
             "ace_slot_size": cls.ACE_SLOT_SIZE,
-            "ace_single_slot_width": cls.ACE_SINGLE_SLOT_WIDTH,
-            "ace_single_slot_gap": cls.ACE_SINGLE_SLOT_GAP,
-            "ace_multi_slot_gap": cls.ACE_MULTI_SLOT_GAP,
+            "ace_slot_width": cls.ACE_SLOT_WIDTH,
+            "ace_slot_gap": cls.ACE_SLOT_GAP,
+            "ace_slot_material_offset": cls.ACE_SLOT_MATERIAL_OFFSET,
             "form_column_gap": cls.FORM_COLUMN_GAP,
             "form_row_gap": cls.FORM_ROW_GAP,
             "form_label_width": cls.FORM_LABEL_WIDTH,
@@ -240,22 +252,21 @@ class LayoutGrid:
             errors.append("ace.right")
         if cls.ACE.bottom > cls.PANEL.bottom:
             errors.append("ace.bottom")
-        if cls.ACE_UNIT_INSET_TOP + cls.ACE_UNIT_CARD_HEIGHT > cls.ACE.height - cls.ACE_UNIT_INSET_TOP:
-            errors.append("ace.unit_height")
-        if cls.ACE_UNIT_WITH_PATH_OFFSET + cls.ACE_UNIT_CARD_PATH_HEIGHT > cls.ACE.height - cls.ACE_UNIT_INSET_TOP:
-            errors.append("ace.path_unit_height")
+        if cls.ace_height(1) != cls.ACE.height:
+            errors.append("ace.single_unit_height")
+        if cls.ace_height(1, path_available=True) != cls.ACE.height:
+            errors.append("ace.single_path_unit_height")
         if cls.ACE_UNIT_SLOTS_OFFSET + cls.ACE_SLOT_SIZE > cls.ACE_UNIT_CARD_HEIGHT:
             errors.append("ace.slots_bottom_padding")
         if cls.ACE_UNIT_SLOTS_WITH_PATH_OFFSET + cls.ACE_SLOT_SIZE > cls.ACE_UNIT_CARD_PATH_HEIGHT:
             errors.append("ace.path_slots_bottom_padding")
-        for count in (1, 2):
-            unit_width = (cls.ACE.width - cls.ACE_UNIT_INSET_X * 2 - cls.ACE_UNIT_GAP * (count - 1)) // count
-            if count == 2 and unit_width < cls.ACE_SLOT_SIZE * 4 + cls.ACE_MULTI_SLOT_GAP * 3:
-                errors.append("ace.two_unit_slot_fit")
-            if count == 1 and unit_width - 2 * cls.ACE_UNIT_INSET_X < (
-                cls.ACE_SINGLE_SLOT_WIDTH * 4 + cls.ACE_SINGLE_SLOT_GAP * 3
-            ):
-                errors.append("ace.single_unit_slot_fit")
+        unit_width = cls.ACE.width - cls.ACE_UNIT_INSET_X * 2
+        slot_area_width = unit_width - cls.ACE_UNIT_INSET_X * 2
+        if slot_area_width < cls.ACE_SLOT_WIDTH * 4 + cls.ACE_SLOT_GAP * 3:
+            errors.append("ace.slot_fit")
+        for count in range(1, cls.ACE_MAX_UNITS + 1):
+            if cls.ace_height(count) < cls.ACE_UNIT_INSET_TOP + count * cls.ACE_UNIT_CARD_HEIGHT:
+                errors.append(f"ace.stack_height_{count}")
         return tuple(errors)
 
 
