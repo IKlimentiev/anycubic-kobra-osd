@@ -174,45 +174,45 @@ def find_slicer_token() -> str | None:
 GTK_CSS = """
 #kobra-osd, #kobra-settings, #kobra-notice, #kobra-controls,
 .kobra-window {
-    background-color: #0d1117;
-    color: #edf1f4;
+    background-color: #111820;
+    color: #f3f5f7;
 }
 #kobra-controls .dialog-vbox,
 #kobra-controls .dialog-action-area {
-    background-color: #0d1117;
-    color: #edf1f4;
+    background-color: #111820;
+    color: #f3f5f7;
 }
 #kobra-history-list, #kobra-history-list row, #kobra-history-scrolled {
-    background-color: #0d1117;
+    background-color: #111820;
     border: 0;
 }
 .kobra-panel {
-    background-color: #171d25;
-    border: 1px solid #394654;
-    border-radius: 14px;
+    background-color: #1a232e;
+    border: 1px solid #445467;
+    border-radius: 18px;
 }
 .kobra-spool-progress trough {
     min-height: 10px;
-    background-color: #303b47;
+    background-color: #354454;
     border-radius: 5px;
 }
 .kobra-spool-progress progress {
-    background-color: #94d3a9;
+    background-color: #92d8a9;
     border-radius: 5px;
 }
 .kobra-spool-progress.kobra-spool-low progress {
-    background-color: #e8c083;
+    background-color: #f2c578;
 }
 .kobra-spool-progress.kobra-spool-empty progress {
-    background-color: #e698a1;
+    background-color: #f29aa4;
 }
 .kobra-title {
-    color: #edf1f4;
+    color: #f3f5f7;
     font-weight: bold;
     font-size: 16pt;
 }
 .kobra-header-label, .kobra-section {
-    color: #80c5d3;
+    color: #77cbd3;
     font-weight: bold;
 }
 .kobra-header-label {
@@ -222,23 +222,23 @@ GTK_CSS = """
     font-size: 10pt;
 }
 .kobra-muted {
-    color: #b0bbc7;
+    color: #bdc7d3;
     font-size: 10pt;
 }
 .kobra-detail-text {
-    color: #edf1f4;
+    color: #f3f5f7;
     font-family: sans-serif;
     font-size: 10pt;
 }
 .kobra-form-label {
-    color: #edf1f4;
+    color: #f3f5f7;
     font-size: 11pt;
 }
 .kobra-entry, .kobra-combo, .kobra-help {
-    background-color: #202832;
-    color: #edf1f4;
-    border: 1px solid #394654;
-    border-radius: 10px;
+    background-color: #242f3b;
+    color: #f3f5f7;
+    border: 1px solid #445467;
+    border-radius: 12px;
     font-size: 11pt;
 }
 .kobra-combo,
@@ -246,75 +246,75 @@ GTK_CSS = """
 .kobra-combo button:hover,
 .kobra-combo button:active,
 .kobra-combo button:focus {
-    background-color: #202832;
+    background-color: #242f3b;
     background-image: none;
     box-shadow: none;
-    color: #edf1f4;
-    border: 1px solid #394654;
-    border-radius: 10px;
+    color: #f3f5f7;
+    border: 1px solid #445467;
+    border-radius: 12px;
 }
 .kobra-combo arrow {
-    color: #80c5d3;
+    color: #77cbd3;
 }
 .kobra-entry:focus, .kobra-combo:focus {
-    border-color: #80c5d3;
+    border-color: #77cbd3;
 }
 .kobra-primary {
-    background-color: #80c5d3;
-    color: #171d25;
+    background-color: #77cbd3;
+    color: #1a232e;
     background-image: none;
     box-shadow: none;
     border: 0;
-    border-radius: 10px;
+    border-radius: 12px;
     padding: 7px 12px;
     font-weight: bold;
     font-size: 11pt;
 }
 .kobra-secondary, .kobra-mode, .kobra-advanced, .kobra-link,
 .kobra-check {
-    background-color: #202832;
-    color: #edf1f4;
-    border: 1px solid #394654;
+    background-color: #242f3b;
+    color: #f3f5f7;
+    border: 1px solid #445467;
     background-image: none;
     box-shadow: none;
-    border-radius: 10px;
+    border-radius: 12px;
     padding: 7px 12px;
     font-size: 11pt;
 }
 .kobra-danger {
-    background-color: #38242a;
-    color: #e698a1;
+    background-color: #40262d;
+    color: #f29aa4;
     border: 1px solid #80545d;
     background-image: none;
     box-shadow: none;
-    border-radius: 10px;
+    border-radius: 12px;
     padding: 7px 12px;
     font-weight: bold;
     font-size: 11pt;
 }
 .kobra-warning {
-    background-color: #372f22;
-    color: #e8c083;
+    background-color: #3e321f;
+    color: #f2c578;
     border: 1px solid #766343;
     background-image: none;
     box-shadow: none;
-    border-radius: 10px;
+    border-radius: 12px;
     padding: 7px 12px;
     font-weight: bold;
     font-size: 11pt;
 }
 .kobra-mode:checked {
-    background-color: #80c5d3;
-    color: #171d25;
+    background-color: #77cbd3;
+    color: #1a232e;
 }
 .kobra-notice-warning {
-    color: #e698a1;
+    color: #f29aa4;
 }
 .kobra-notice-info {
-    color: #94d3a9;
+    color: #92d8a9;
 }
 .kobra-check {
-    color: #edf1f4;
+    color: #f3f5f7;
 }
 """
 
@@ -489,7 +489,7 @@ class GtkSettingsDialog:
         icon = self.Gtk.Label(label="▣")
         icon.get_style_context().add_class("kobra-header-label")
         header.pack_start(icon, False, False, 0)
-        brand = self.Gtk.Label(label="ANYCUBIC", xalign=0)
+        brand = self.Gtk.Label(label="Kobra S1", xalign=0)
         brand.get_style_context().add_class("kobra-header-label")
         header.pack_start(brand, False, False, 0)
         header_end = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
@@ -1972,8 +1972,9 @@ class GtkOSD:
         self.area = self.Gtk.DrawingArea()
         self.area.set_size_request(self.WIDTH, self.CAMERA_HEIGHT if args.camera else self.COMPACT_HEIGHT)
         self.area.set_can_focus(True)
-        self.area.set_tooltip_text(
-            f"{self.labels['details_hint']} · {self.labels['history_hint']} · {self.labels['controls']} (C)"
+        self._area_tooltip = ""
+        self._set_area_tooltip(
+            f"{self.labels['details_hint']} · {self.labels['history_hint']} · {self.labels['controls_hint']}"
         )
         self.area.add_events(
             self.Gdk.EventMask.BUTTON_PRESS_MASK
@@ -2521,6 +2522,36 @@ class GtkOSD:
         cr.line_to(x + 2.5, y + 1.5)
         cr.stroke()
 
+    def _draw_controls_icon(self, cr: Any, x: float, y: float) -> None:
+        """Draw familiar sliders for printer controls."""
+        self._set_source(cr, self.MUTED)
+        cr.set_line_width(1.4)
+        for offset, knob in ((-5, -2), (0, 3), (5, -1)):
+            cr.new_path()
+            cr.move_to(x - 6, y + offset)
+            cr.line_to(x + 6, y + offset)
+            cr.stroke()
+            cr.new_path()
+            cr.arc(x + knob, y + offset, 1.8, 0, math.tau)
+            cr.stroke()
+
+    def _draw_settings_icon(self, cr: Any, x: float, y: float) -> None:
+        """Draw a compact settings gear with consistent Cairo strokes."""
+        self._set_source(cr, self.MUTED)
+        cr.set_line_width(1.4)
+        for angle in range(0, 360, 45):
+            radians = math.radians(angle)
+            cr.new_path()
+            cr.move_to(x + 4.2 * math.cos(radians), y + 4.2 * math.sin(radians))
+            cr.line_to(x + 6.5 * math.cos(radians), y + 6.5 * math.sin(radians))
+            cr.stroke()
+        cr.new_path()
+        cr.arc(x, y, 4.3, 0, math.tau)
+        cr.stroke()
+        cr.new_path()
+        cr.arc(x, y, 1.8, 0, math.tau)
+        cr.stroke()
+
     def _draw_speed_icon(self, cr: Any, x: float, y: float) -> None:
         """Draw a compact speedometer that remains legible at HUD scale."""
         self._set_source(cr, self.MUTED)
@@ -2620,6 +2651,44 @@ class GtkOSD:
             return f"{self.labels['error']}{code}: {snapshot.error_message or '—'}"
         return ""
 
+    def _job_header(self, snapshot: Snapshot) -> tuple[str, str]:
+        """Return a plain-language title and hint for the first dashboard row."""
+        job = str(snapshot.job or "").strip()
+        has_job = bool(job and job != "—")
+        status = snapshot.status
+        if status in ("Нет связи", "Связь потеряна", "Офлайн"):
+            title = OSD._fit_job(job) if has_job else self.labels["disconnected_title"]
+            return title, self.labels["disconnected_hint"]
+        if status == "Подключение…":
+            title = OSD._fit_job(job) if has_job else self.labels["connecting_title"]
+            return title, self.labels["connecting_hint"]
+        if snapshot.error_message or snapshot.error_code is not None:
+            title = OSD._fit_job(job) if has_job else self.labels["error"]
+            return title, self._display_error(snapshot) or self.labels["error"]
+        if has_job:
+            parts = []
+            phase_text = self._display_phase(snapshot.phase)
+            if phase_text:
+                parts.append(phase_text)
+            print_time = self._display_duration(snapshot.print_time)
+            if print_time != "—":
+                parts.append(f"{self.labels['print_time']}: {print_time}")
+            return OSD._fit_job(job), " · ".join(parts) or self.labels["active_hint"]
+
+        if status in ("Печать", "Пауза", "Занят"):
+            hint = self._display_phase(snapshot.phase) or self.labels["active_hint"]
+            return self.labels["active_title"], hint
+        if status == "Завершено":
+            return self.labels["finished_title"], self.labels["finished_hint"]
+        if status == "Отменено":
+            return self.labels["cancelled_title"], self.labels["cancelled_hint"]
+        return self.labels["idle_title"], self.labels["idle_hint"]
+
+    def _set_area_tooltip(self, tooltip: str) -> None:
+        if tooltip != self._area_tooltip:
+            self._area_tooltip = tooltip
+            self.area.set_tooltip_text(tooltip)
+
     def _update_freshness(self) -> tuple[str, str]:
         reason = ""
         if self.snapshot.status in ("Нет связи", "Связь потеряна"):
@@ -2659,48 +2728,50 @@ class GtkOSD:
         self._draw_printer_icon(cr, 30, self.G.HEADER_CENTER_Y)
         self._text(
             cr,
-            printer_display_name(self.snapshot),
+            printer_display_name(self.snapshot, "Kobra S1"),
             self.G.HEADER_BRAND_X,
-            24,
-            10,
+            23,
+            12,
             self.TEXT,
             bold=True,
             width=205,
         )
         self._draw_history_icon(cr, 306, self.G.HEADER_CENTER_Y)
-        self._text(cr, "⌘", 262, self.G.HEADER_CENTER_Y, 12, self.MUTED, anchor="center")
-        self._text(cr, "⚙", 350, self.G.HEADER_CENTER_Y, 12, self.MUTED, anchor="center")
+        self._draw_controls_icon(cr, 262, self.G.HEADER_CENTER_Y)
+        self._draw_settings_icon(cr, 350, self.G.HEADER_CENTER_Y)
         self._text(cr, "×", 490, self.G.HEADER_CENTER_Y, 14, self.MUTED, anchor="center")
 
         snapshot = self.snapshot
-        status_text = self._display_status(snapshot.status)
-        status_color = self._status_color(snapshot.status)
+        has_error = bool(snapshot.error_message or snapshot.error_code is not None)
+        status_text = self.labels["error"] if has_error else self._display_status(snapshot.status)
+        status_color = self.RED if has_error else self._status_color(snapshot.status)
         status_surface = OSD._status_surface(status_color)
         status = self.G.STATUS
         self._rounded_box(
             cr, status.x, status.y, status.width, status.height, status_surface, status_color, self.PILL_RADIUS
         )
         self._text(cr, status_text, *self.G.STATUS_CENTER, 9, status_color, bold=True, anchor="center")
-        self._text(cr, OSD._fit_job(snapshot.job), *self.G.JOB, 11, self.TEXT, bold=True, width=450)
-        print_time = self._display_duration(snapshot.print_time)
-        meta_parts = []
-        phase_text = self._display_phase(snapshot.phase)
-        if phase_text:
-            meta_parts.append(phase_text)
-        if print_time != "—":
-            meta_parts.append(f"{self.labels['print_time']}:  {print_time}")
-        meta = " · ".join(meta_parts)
-        self._text(cr, meta, *self.G.META, 9, self.MUTED, width=350)
+        job_title, job_hint = self._job_header(snapshot)
+        self._text(cr, job_title, *self.G.JOB, 14, self.TEXT, bold=True, width=450)
+        self._text(cr, job_hint, *self.G.META, 10, self.MUTED, width=306)
         freshness, freshness_color = self._update_freshness()
         self._text(cr, freshness, *self.G.FRESHNESS, 9, freshness_color, anchor="ne")
 
         show_progress = snapshot.status in ("Печать", "Пауза", "Занят", "Завершено", "Отменено")
-        progress_text = f"{snapshot.progress:.0f}%" if show_progress and snapshot.progress is not None else "—"
-        self._text(cr, progress_text, *self.G.PROGRESS_TEXT, 28, self.ACCENT, bold=True)
+        has_progress = show_progress and snapshot.progress is not None
+        progress_text = f"{snapshot.progress:.0f}%" if has_progress else "—"
+        self._text(
+            cr,
+            progress_text,
+            *self.G.PROGRESS_TEXT,
+            28 if has_progress else 18,
+            self.ACCENT if has_progress else self.MUTED,
+            bold=bool(has_progress),
+        )
         self._set_source(cr, self.TRACK)
         track = self.G.PROGRESS_TRACK
         self._rounded_box(cr, track.x, track.y, track.width, track.height, self.TRACK, radius=track.height / 2)
-        if show_progress and snapshot.progress is not None:
+        if has_progress:
             progress = max(0, min(100, snapshot.progress)) / 100
             self._set_source(cr, self.ACCENT)
             progress_width = max(track.height, track.width * progress)
@@ -2727,7 +2798,7 @@ class GtkOSD:
                 label,
                 rect.x + self.G.CARD_LABEL_OFFSET[0],
                 rect.y + self.G.CARD_LABEL_OFFSET[1],
-                9,
+                10,
                 self.MUTED,
                 bold=True,
             )
@@ -2736,7 +2807,7 @@ class GtkOSD:
                 value,
                 rect.x + self.G.CARD_VALUE_OFFSET[0],
                 rect.y + self.G.CARD_VALUE_OFFSET[1],
-                13,
+                14,
                 self.TEXT,
                 bold=True,
             )
@@ -2753,12 +2824,12 @@ class GtkOSD:
                 label,
                 rect.x + 12,
                 self.G.BOTTOM_LABEL_Y,
-                9,
+                10,
                 self.MUTED,
                 bold=True,
                 width=rect.width - 24,
             )
-            self._text(cr, value, rect.x + 12, self.G.BOTTOM_VALUE_Y, 11, self.TEXT, bold=True)
+            self._text(cr, value, rect.x + 12, self.G.BOTTOM_VALUE_Y, 12, self.TEXT, bold=True)
         speed_card = self.G.BOTTOM_CARDS[1]
         self._draw_speed_icon(cr, speed_card.right - 15, speed_card.y + 27)
         color_card = self.G.BOTTOM_CARDS[2]
@@ -2797,7 +2868,7 @@ class GtkOSD:
 
         ace = self.G.ACE
         self._rounded_box(cr, ace.x, ace.y, ace.width, ace.height, self.CARD, radius=self.CARD_RADIUS)
-        self._text(cr, self.labels["ace"], *self.G.ACE_TITLE, 9, self.TEXT, bold=True)
+        self._text(cr, self.labels["ace_path_title"], *self.G.ACE_TITLE, 10, self.TEXT, bold=True)
         ace_temp_text = (
             " · ".join(f"A{index} {value}" for index, value in enumerate(snapshot.ace_temperatures, 1)) or "—"
         )
@@ -2848,7 +2919,7 @@ class GtkOSD:
                     if path_available
                     else self.labels["ace_path_extruder_unknown"]
                 )
-            self._text(cr, node_label, node_x, self.G.ACE_PATH_LABEL_Y, 8, self.MUTED, bold=True, anchor="center")
+            self._text(cr, node_label, node_x, self.G.ACE_PATH_LABEL_Y, 9, self.MUTED, bold=True, anchor="center")
         for column, (box_name, _material, colors, loaded_slot_index) in enumerate(snapshot.ace_boxes[:2]):
             box_left = self.G.ACE_BOX_COLUMNS[column]
             box_y = self.G.ACE_BOX_ROW_Y
@@ -2901,9 +2972,6 @@ class GtkOSD:
                         anchor="ne",
                         width=self.G.ACE_BOX_STATUS_OFFSET,
                     )
-        error = self._display_error(snapshot)
-        self._text(cr, error, *self.G.ERROR, 8, self.RED, width=self.G.CONTENT_WIDTH)
-
         if self.args.camera:
             self._set_source(cr, self.BORDER)
             cr.rectangle(self.G.CONTENT_X, self.G.CAMERA_DIVIDER_Y, self.G.CONTENT_WIDTH, 1)
@@ -2964,6 +3032,27 @@ class GtkOSD:
         cursor_name = "hand2" if hand else "default"
         cursor = self.Gdk.Cursor.new_from_name(self.Gdk.Display.get_default(), cursor_name)
         self.area.get_window().set_cursor(cursor)
+        tooltip_key = (
+            "settings_hint"
+            if self.G.SETTINGS_HIT.contains(event.x, event.y)
+            else "history_hint"
+            if self.G.HISTORY_HIT.contains(event.x, event.y)
+            else "controls_hint"
+            if self.G.CONTROLS_HIT.contains(event.x, event.y)
+            else "close_hint"
+            if self.G.CLOSE_HIT.contains(event.x, event.y)
+            else "details_hint"
+            if self.G.STATUS.contains(event.x, event.y)
+            else None
+        )
+        if tooltip_key is None:
+            tooltip = (
+                f"{self.labels['details_hint']} · {self.labels['history_hint']} · "
+                f"{self.labels['controls_hint']}"
+            )
+        else:
+            tooltip = self.labels[tooltip_key]
+        self._set_area_tooltip(tooltip)
         return False
 
     def _key_press(self, _widget: Any, event: Any) -> bool:

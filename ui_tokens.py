@@ -87,8 +87,8 @@ class LayoutGrid:
     CARD_VALUE_OFFSET = (12, 28)
     BOTTOM_LABEL_Y = 296
     BOTTOM_VALUE_Y = 314
-    ACE_TITLE = (42, 364)
-    ACE_TEMP = (478, 364)
+    ACE_TITLE = (42, 360)
+    ACE_TEMP = (478, 360)
     ACE_PATH_NODES = (112, 260, 408)
     ACE_PATH_Y = 378
     ACE_PATH_LABEL_Y = 392
@@ -240,20 +240,20 @@ class OSD:
     WIDTH = 520
     COMPACT_HEIGHT = 470
     CAMERA_HEIGHT = 780
-    BG = "#0d1117"
-    PANEL = "#171d25"
-    CARD = "#202832"
-    TRACK = "#303b47"
-    BORDER = "#394654"
-    TEXT = "#edf1f4"
-    MUTED = "#b0bbc7"
-    ACCENT = "#80c5d3"
-    GREEN = "#94d3a9"
-    AMBER = "#e8c083"
-    RED = "#e698a1"
-    PANEL_RADIUS = 14
-    CARD_RADIUS = 10
-    PILL_RADIUS = 10
+    BG = "#111820"
+    PANEL = "#1a232e"
+    CARD = "#242f3b"
+    TRACK = "#354454"
+    BORDER = "#445467"
+    TEXT = "#f3f5f7"
+    MUTED = "#bdc7d3"
+    ACCENT = "#77cbd3"
+    GREEN = "#92d8a9"
+    AMBER = "#f2c578"
+    RED = "#f29aa4"
+    PANEL_RADIUS = 18
+    CARD_RADIUS = 12
+    PILL_RADIUS = 12
     GRID = LayoutGrid
 
     @staticmethod
@@ -283,12 +283,12 @@ class OSD:
     @staticmethod
     def _status_surface(color: str) -> str:
         surfaces = {
-            OSD.GREEN: "#22332a",
-            OSD.AMBER: "#372f22",
-            OSD.RED: "#38242a",
-            OSD.ACCENT: "#203239",
+            OSD.GREEN: "#20382c",
+            OSD.AMBER: "#3e321f",
+            OSD.RED: "#40262d",
+            OSD.ACCENT: "#1f3940",
         }
-        return surfaces.get(color, "#203239")
+        return surfaces.get(color, "#1f3940")
 
     @staticmethod
     def _fit_job(job: str) -> str:
