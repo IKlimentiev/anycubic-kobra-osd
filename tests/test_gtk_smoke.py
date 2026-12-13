@@ -5,6 +5,10 @@ from __future__ import annotations
 import os
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
+
+from domain import AceBoxDetail, Snapshot
+from localization import UI_TEXT
 
 
 class GtkSmokeTests(unittest.TestCase):
@@ -43,17 +47,82 @@ class GtkSmokeTests(unittest.TestCase):
             self.skipTest(f"GTK runtime is unavailable: {exc}")
 
         for language, expected in (("ru", "Сохранить и подключить"), ("en", "Save and connect")):
-            app = GtkOSD(self._args(language))
-            settings = GtkSettingsDialog(app)
-            self.assertEqual(settings.text["save"], expected)
-            self.assertTrue(settings._mode_buttons["lan"].get_active())
-            self.assertFalse(settings._mode_buttons["cloud"].get_active())
-            settings._mode_buttons["cloud"].clicked()
-            self.assertEqual(settings._vars["mode"], "cloud")
-            self.assertTrue(settings._mode_buttons["cloud"].get_active())
-            settings._mode_buttons["lan"].clicked()
-            self.assertEqual(settings._vars["mode"], "lan")
-            settings.close()
+            with patch.object(GtkOSD, "_start_workers", lambda _self: None):
+                app = GtkOSD(self._args(language))
+                self.assertEqual(app.area.get_accessible().get_name(), UI_TEXT[language]["dashboard_accessible"])
+                self.assertTrue(app._accessible_controls["settings"].get_can_focus())
+                self.assertEqual(
+                    app._accessible_controls["settings"].get_accessible().get_name(), UI_TEXT[language]["settings_hint"]
+                )
+                settings = GtkSettingsDialog(app)
+                self.assertEqual(settings.text["save"], expected)
+                self.assertTrue(settings._mode_buttons["lan"].get_active())
+                self.assertFalse(settings._mode_buttons["cloud"].get_active())
+                settings._mode_buttons["cloud"].clicked()
+                self.assertEqual(settings._vars["mode"], "cloud")
+                self.assertTrue(settings._mode_buttons["cloud"].get_active())
+                settings._mode_buttons["lan"].clicked()
+                self.assertEqual(settings._vars["mode"], "lan")
+                settings.close()
+                app.close()
+
+    def test_four_ace_dashboard_fits_workarea_and_has_accessible_actions(self):
+        if not os.environ.get("DISPLAY"):
+            self.skipTest("GTK smoke requires a display or Xvfb")
+        try:
+            from kobra_osd import GtkOSD, load_gtk_modules
+
+            Gtk, *_ = load_gtk_modules()
+            initialized, _argv = Gtk.init_check()
+            if not initialized:
+                self.skipTest("GTK could not initialize the configured display")
+        except (ImportError, ModuleNotFoundError, RuntimeError) as exc:
+            self.skipTest(f"GTK runtime is unavailable: {exc}")
+
+        with patch.object(GtkOSD, "_start_workers", lambda _self: None):
+            args = self._args("en")
+            args.camera = True
+            app = GtkOSD(args)
+            app.snapshot = Snapshot(
+                connected=True,
+                status="PRINTING",
+                job="Four ACE fixture",
+                progress=45,
+                remaining="01:23:45",
+                nozzle="220°C",
+                bed="60°C",
+                ace_details=tuple(
+                    AceBoxDetail(index=index, box_id=index, loaded_slot=2 if index == 1 else None, slots=())
+                    for index in range(1, 5)
+                ),
+            )
+            app._workarea_height = lambda: 768
+            app._sync_display_size()
+            app._update_accessible_summary()
+            self.assertEqual(app._area_height, 1069)
+            self.assertEqual(app._viewport_height, 728)
+            self.assertGreater(app._area_height, app._viewport_height)
+            self.assertEqual(app.area.get_accessible().get_name(), UI_TEXT["en"]["dashboard_accessible"])
+            description = app.area.get_accessible().get_description()
+            self.assertIn("45%", description)
+            self.assertIn("ACE PRO 1", description)
+            self.assertIn("Slot 3 selected", description)
+            self.assertTrue(app._accessible_controls["history"].get_can_focus())
+            tab_event = SimpleNamespace(keyval=app.Gdk.KEY_Tab, state=0)
+            app._key_press(app.window, tab_event)
+            self.assertIs(app.window.get_focus(), app._accessible_controls["controls"])
+            app._key_press(app.window, tab_event)
+            self.assertIs(app.window.get_focus(), app._accessible_controls["history"])
+            reverse_tab = SimpleNamespace(
+                keyval=app.Gdk.KEY_Tab,
+                state=app.Gdk.ModifierType.SHIFT_MASK,
+            )
+            app._key_press(app.window, reverse_tab)
+            self.assertIs(app.window.get_focus(), app._accessible_controls["controls"])
+
+            app._camera_accessible_button.clicked()
+            self.assertEqual(app._area_height, 796)
+            self.assertEqual(app._camera_accessible_button.get_accessible().get_name(), UI_TEXT["en"]["camera_show"])
             app.close()
 
 

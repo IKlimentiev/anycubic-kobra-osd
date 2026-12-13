@@ -185,6 +185,25 @@ GTK_CSS = """
 #kobra-osd {
     background-color: transparent;
 }
+.kobra-main-scroll, .kobra-main-scroll viewport, .kobra-main-canvas {
+    background-color: transparent;
+    border: 0;
+}
+.kobra-accessible-hit {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    box-shadow: none;
+    padding: 0;
+}
+.kobra-accessible-hit:hover {
+    background-color: rgba(119, 203, 211, 0.12);
+}
+.kobra-accessible-hit:focus {
+    background-color: rgba(119, 203, 211, 0.14);
+    border: 2px solid #77cbd3;
+    box-shadow: 0 0 0 2px #1a232e;
+}
 #kobra-history-list, #kobra-history-list row, #kobra-history-scrolled {
     background-color: #111820;
     border: 0;
@@ -512,6 +531,7 @@ class GtkSettingsDialog:
         # keep short labels aligned with long ones.
         label.set_max_width_chars(max(1, self.G.FORM_LABEL_WIDTH // 18))
         label.set_size_request(self.G.FORM_LABEL_WIDTH, -1)
+        label.set_mnemonic_widget(control)
         grid.attach(label, 0, row, 1, 1)
         grid.attach(control, 1, row, 1, 1)
         if group is not None:
@@ -546,7 +566,8 @@ class GtkSettingsDialog:
         header_end.pack_start(header_title, False, False, 0)
         close_button = self.Gtk.Button(label="×")
         close_button.get_style_context().add_class("kobra-link")
-        close_button.set_can_focus(False)
+        close_button.set_tooltip_text(self.text["close"])
+        close_button.get_accessible().set_name(self.text["close"])
         close_button.connect("clicked", lambda *_args: self.close())
         header_end.pack_start(close_button, False, False, 0)
         surface.pack_start(header, False, False, 0)
@@ -2032,6 +2053,7 @@ class GtkOSD:
         self.snapshot = Snapshot()
         self._window_requested_height = self.CAMERA_HEIGHT if args.camera else self.COMPACT_HEIGHT
         self._area_height = self._display_layout()[-1]
+        self._viewport_height = 0
         self.history_store = PrintHistoryStore(
             path=history_path, retention_days=getattr(args, "history_retention_days", 180)
         )
@@ -2054,11 +2076,29 @@ class GtkOSD:
         self.area.connect("button-press-event", self._button_press)
         self.area.connect("motion-notify-event", self._motion)
         self.area.connect("key-press-event", self._key_press)
-        self.window.add(self.area)
+        self.area.get_accessible().set_name(self.labels["dashboard_accessible"])
+        self.canvas = self.Gtk.Overlay()
+        self.canvas.set_name("kobra-main-canvas")
+        self.canvas.add(self.area)
+        self.accessible_layer = self.Gtk.Fixed()
+        self.canvas.add_overlay(self.accessible_layer)
+        self._accessible_controls: dict[str, Any] = {}
+        self._create_accessible_controls()
+        self.content_scroll = self.Gtk.ScrolledWindow()
+        self.content_scroll.set_name("kobra-main-scroll")
+        self.content_scroll.get_style_context().add_class("kobra-main-scroll")
+        self.content_scroll.set_policy(self.Gtk.PolicyType.NEVER, self.Gtk.PolicyType.AUTOMATIC)
+        self.content_scroll.set_shadow_type(self.Gtk.ShadowType.NONE)
+        self.content_scroll.set_overlay_scrolling(True)
+        self.content_scroll.set_propagate_natural_height(False)
+        self.content_scroll.add(self.canvas)
+        self.window.add(self.content_scroll)
         self.window.connect("delete-event", lambda *_args: self.close())
         self.window.connect("key-press-event", self._key_press)
         self._apply_window_geometry()
         self.window.show_all()
+        self._update_accessible_summary()
+        self._position_accessible_controls()
         self.area.grab_focus()
         self._install_timers()
         self._start_workers()
@@ -2087,31 +2127,147 @@ class GtkOSD:
         self.area.queue_draw()
         return True
 
+    def _workarea_height(self) -> int:
+        display = self.Gdk.Display.get_default()
+        if display is not None and hasattr(display, "get_monitor"):
+            window_handle = self.window.get_window()
+            monitor = display.get_monitor_at_window(window_handle) if window_handle is not None else None
+            if monitor is None and display.get_n_monitors() > 0:
+                monitor = display.get_monitor(0)
+            if monitor is not None:
+                return int(monitor.get_workarea().height)
+        screen = self.Gdk.Screen.get_default()
+        if screen is None:
+            return self.Gtk.Window.get_default_size(self.window)[1] or self.CAMERA_HEIGHT
+        monitor = screen.get_primary_monitor()
+        window_handle = self.window.get_window()
+        if window_handle is not None:
+            monitor = screen.get_monitor_at_window(window_handle)
+        if monitor < 0:
+            return screen.get_height()
+        try:
+            workarea = screen.get_monitor_workarea(monitor)
+        except AttributeError:
+            workarea = screen.get_monitor_geometry(monitor)
+        return int(workarea.height)
+
+    def _create_accessible_controls(self) -> None:
+        controls = (
+            ("controls", self.labels["controls_hint"], self.G.CONTROLS_HIT, self.open_controls),
+            ("history", self.labels["history_hint"], self.G.HISTORY_HIT, self.open_history),
+            ("settings", self.labels["settings_hint"], self.G.SETTINGS_HIT, self.open_settings),
+            ("details", self.labels["details_hint"], self.G.STATUS, self.open_details),
+            ("close", self.labels["close_hint"], self.G.CLOSE_HIT, lambda *_args: self.close()),
+        )
+        for key, label, rect, callback in controls:
+            self._add_accessible_control(key, label, rect, callback)
+        camera_rect = GridRect(self.G.CONTENT_X, self.G.CAMERA_HINT_Y, 200, 20)
+        self._camera_accessible_button = self._add_accessible_control(
+            "camera", self.labels["camera_hide"], camera_rect, lambda *_args: self._toggle_camera_visibility()
+        )
+        self._accessible_focus_order = [
+            self._accessible_controls[key] for key in ("controls", "history", "settings", "details", "close", "camera")
+        ]
+        self._update_accessible_controls()
+
+    def _add_accessible_control(self, key: str, label: str, rect: GridRect, callback: Callable[..., Any]) -> Any:
+        button = self.Gtk.Button()
+        button.set_name(f"kobra-accessible-{key}")
+        button.get_style_context().add_class("kobra-accessible-hit")
+        button.set_relief(self.Gtk.ReliefStyle.NONE)
+        button.set_tooltip_text(label)
+        button.get_accessible().set_name(label)
+        button.set_size_request(rect.width, rect.height)
+        button.connect("clicked", callback)
+        self.accessible_layer.put(button, rect.x, rect.y)
+        self._accessible_controls[key] = button
+        return button
+
+    def _position_accessible_controls(self) -> None:
+        _ace, _panel, _camera, camera_hint_y, _height = self._display_layout()
+        self.accessible_layer.set_size_request(self.WIDTH, self._area_height)
+        for key, rect in (
+            ("controls", self.G.CONTROLS_HIT),
+            ("history", self.G.HISTORY_HIT),
+            ("settings", self.G.SETTINGS_HIT),
+            ("details", self.G.STATUS),
+            ("close", self.G.CLOSE_HIT),
+            ("camera", GridRect(self.G.CONTENT_X, camera_hint_y, 200, 20)),
+        ):
+            button = self._accessible_controls[key]
+            button.set_size_request(rect.width, rect.height)
+            self.accessible_layer.move(button, rect.x, rect.y)
+
+    def _update_accessible_controls(self) -> None:
+        for key, label_key in (
+            ("controls", "controls_hint"),
+            ("history", "history_hint"),
+            ("settings", "settings_hint"),
+            ("details", "details_hint"),
+            ("close", "close_hint"),
+        ):
+            button = self._accessible_controls[key]
+            label = self.labels[label_key]
+            button.set_tooltip_text(label)
+            button.get_accessible().set_name(label)
+        camera_label = self.labels["camera_hide" if self._camera_visible else "camera_show"]
+        self._camera_accessible_button.set_tooltip_text(camera_label)
+        self._camera_accessible_button.get_accessible().set_name(camera_label)
+        camera_visible = bool(self.args.camera)
+        self._camera_accessible_button.set_no_show_all(not camera_visible)
+        self._camera_accessible_button.set_visible(camera_visible)
+
+    def _update_accessible_summary(self) -> None:
+        accessible = self.area.get_accessible()
+        accessible.set_name(self.labels["dashboard_accessible"])
+        parts = [self._display_status(self.snapshot.status)]
+        job = str(self.snapshot.job or "").strip()
+        if job and job not in {"—", "-"}:
+            parts.append(job)
+        progress = progress_value(self.snapshot.progress)
+        if progress is not None:
+            parts.append(f"{self.labels['live_progress']}: {progress:.0f}%")
+        for label_key, value in (
+            ("remaining", self.snapshot.remaining),
+            ("nozzle", self.snapshot.nozzle),
+            ("bed", self.snapshot.bed),
+        ):
+            text = str(value or "").strip()
+            if text and text not in {"—", "-"}:
+                parts.append(f"{self.labels[label_key]}: {text}")
+        for index, box in enumerate((self.snapshot.ace_details or ())[: self.G.ACE_MAX_UNITS], start=1):
+            slot = getattr(box, "loaded_slot", None)
+            if slot is not None:
+                unit = self.labels["ace_pro_unit"].format(unit=index)
+                parts.append(f"{unit}: {self.labels['ace_path_slot'].format(slot=slot + 1)}")
+        accessible.set_description(". ".join(parts))
+
+    def _toggle_camera_visibility(self) -> None:
+        self._camera_visible = not self._camera_visible
+        self._update_accessible_controls()
+        self._sync_display_size()
+        self.area.queue_draw()
+
     def _apply_window_geometry(self) -> None:
         if self.args.fullscreen:
+            self._window_requested_height = self._workarea_height()
+            self._sync_display_size()
             self.window.fullscreen()
             return
-        minimum_height = self._display_layout()[-1]
         geometry = self.args.geometry
         try:
             match = re.fullmatch(r"(\d+)x(\d+)([+-]\d+)([+-]\d+)", geometry)
             if match:
-                width, height, x, y = match.groups()
-                if self.args.camera:
-                    height = str(max(int(height), self.CAMERA_HEIGHT))
-                height = str(max(int(height), minimum_height))
-                self._window_requested_height = int(height)
-                self.window.set_default_size(int(width), int(height))
-                self.window.resize(int(width), int(height))
+                _width, height, x, y = match.groups()
+                minimum_height = self.CAMERA_HEIGHT if self.args.camera else self.COMPACT_HEIGHT
+                self._window_requested_height = max(int(height), minimum_height)
+                self._sync_display_size()
                 move_window(self.window, int(x), int(y), wayland=self._wayland_session)
                 return
         except (TypeError, ValueError):
             LOGGER.warning("Invalid window geometry: %s", geometry)
-        self._window_requested_height = max(
-            self.CAMERA_HEIGHT if self.args.camera else self.COMPACT_HEIGHT,
-            minimum_height,
-        )
-        self.window.set_default_size(self.WIDTH, self._window_requested_height)
+        self._window_requested_height = self.CAMERA_HEIGHT if self.args.camera else self.COMPACT_HEIGHT
+        self._sync_display_size()
         move_window(self.window, 20, 20, wayland=self._wayland_session)
 
     def _display_layout(self) -> tuple[GridRect, GridRect, GridRect, int, int]:
@@ -2123,17 +2279,20 @@ class GtkOSD:
         ace_height = max(self.G.ACE.height, self.G.ace_height(unit_count, path_available))
         ace = GridRect(self.G.ACE.x, self.G.ACE.y, self.G.ACE.width, ace_height)
         hint_y = max(self.G.CAMERA_HINT_Y, ace.bottom + self.G.CAMERA_SECTION_GAP)
+        camera_visible = bool(self.args.camera and self._camera_visible)
         camera = GridRect(
             self.G.CAMERA.x,
             hint_y + self.G.CAMERA_HINT_TO_IMAGE,
             self.G.CAMERA.width,
-            self.G.CAMERA.height,
+            self.G.CAMERA.height if camera_visible else 0,
         )
-        if self.args.camera:
+        if camera_visible:
             height = max(
                 self.CAMERA_HEIGHT,
                 camera.bottom + self.G.CAMERA_BOTTOM_INSET + self.G.OUTER,
             )
+        elif self.args.camera:
+            height = max(self.COMPACT_HEIGHT, hint_y + 20 + self.G.OUTER * 2)
         else:
             panel_bottom = max(self.G.PANEL.bottom, ace.bottom + self.G.CARD_GAP)
             height = max(self.COMPACT_HEIGHT, panel_bottom + self.G.OUTER)
@@ -2147,11 +2306,22 @@ class GtkOSD:
 
     def _sync_display_size(self) -> None:
         height = self._display_layout()[-1]
-        if height == self._area_height:
+        workarea_height = self._workarea_height()
+        viewport_height = self.G.viewport_height(height, self._window_requested_height, workarea_height)
+        if self.args.fullscreen:
+            viewport_height = max(1, workarea_height)
+        if height == self._area_height and viewport_height == self._viewport_height:
             return
         self._area_height = height
+        self._viewport_height = viewport_height
         self.area.set_size_request(self.WIDTH, height)
-        self.window.resize(self.WIDTH, max(height, self._window_requested_height))
+        self.canvas.set_size_request(self.WIDTH, height)
+        self.accessible_layer.set_size_request(self.WIDTH, height)
+        self.content_scroll.set_size_request(self.WIDTH, viewport_height)
+        if not self.args.fullscreen:
+            self.window.set_default_size(self.WIDTH, viewport_height)
+            self.window.resize(self.WIDTH, viewport_height)
+        self._position_accessible_controls()
 
     def _set_keep_above(self, window: Any, enabled: bool) -> None:
         """Ask X11 window managers for stacking; Wayland compositors own it."""
@@ -2300,6 +2470,7 @@ class GtkOSD:
             changed = True
             self.snapshot = latest
             self._sync_display_size()
+            self._update_accessible_summary()
             sample_time = time.monotonic()
             if self._last_live_sample_at is None or sample_time - self._last_live_sample_at >= 10:
                 self._live_samples.append((
@@ -3183,19 +3354,20 @@ class GtkOSD:
                 hint = self.labels["camera_show"]
                 hint_color = self.MUTED
             self._text(cr, hint, self.G.CONTENT_X, camera_hint_y, 8, hint_color, bold=True)
-            cr.save()
-            self._rounded_path(cr, camera.x, camera.y, camera.width, camera.height, self.CARD_RADIUS)
-            cr.clip()
-            self._set_source(cr, "#000000")
-            cr.paint()
-            if self._camera_visible and self._camera_pixbuf is not None:
-                self.Gdk.cairo_set_source_pixbuf(cr, self._camera_pixbuf, camera.x, camera.y)
+            if self._camera_visible:
+                cr.save()
+                self._rounded_path(cr, camera.x, camera.y, camera.width, camera.height, self.CARD_RADIUS)
+                cr.clip()
+                self._set_source(cr, "#000000")
                 cr.paint()
-            cr.restore()
-            self._rounded_path(cr, camera.x, camera.y, camera.width, camera.height, self.CARD_RADIUS)
-            self._set_source(cr, self.BORDER)
-            cr.set_line_width(1)
-            cr.stroke()
+                if self._camera_pixbuf is not None:
+                    self.Gdk.cairo_set_source_pixbuf(cr, self._camera_pixbuf, camera.x, camera.y)
+                    cr.paint()
+                cr.restore()
+                self._rounded_path(cr, camera.x, camera.y, camera.width, camera.height, self.CARD_RADIUS)
+                self._set_source(cr, self.BORDER)
+                cr.set_line_width(1)
+                cr.stroke()
         return False
 
     def _button_press(self, _widget: Any, event: Any) -> bool:
@@ -3256,12 +3428,35 @@ class GtkOSD:
         return False
 
     def _key_press(self, _widget: Any, event: Any) -> bool:
+        if event.keyval in (self.Gdk.KEY_Tab, getattr(self.Gdk, "KEY_ISO_Left_Tab", self.Gdk.KEY_Tab)):
+            reverse = bool(event.state & self.Gdk.ModifierType.SHIFT_MASK) or event.keyval == getattr(
+                self.Gdk, "KEY_ISO_Left_Tab", self.Gdk.KEY_Tab
+            )
+            focus_order = [button for button in self._accessible_focus_order if button.get_visible() and button.get_sensitive()]
+            if focus_order:
+                current = self.window.get_focus()
+                try:
+                    current_index = focus_order.index(current)
+                except ValueError:
+                    current_index = 0 if reverse else -1
+                step = -1 if reverse else 1
+                focus_order[(current_index + step) % len(focus_order)].grab_focus()
+            return True
         if event.keyval == self.Gdk.KEY_Escape:
             self.close()
             return True
         if event.keyval in (self.Gdk.KEY_v, self.Gdk.KEY_V) and self.args.camera:
-            self._camera_visible = not self._camera_visible
-            self.area.queue_draw()
+            self._toggle_camera_visibility()
+            return True
+        if event.keyval in (self.Gdk.KEY_Page_Down, self.Gdk.KEY_Page_Up):
+            adjustment = self.content_scroll.get_vadjustment()
+            direction = 1 if event.keyval == self.Gdk.KEY_Page_Down else -1
+            page = max(self.G.CARD_GAP, adjustment.get_page_size() - self.G.CARD_GAP)
+            target = min(
+                max(adjustment.get_lower(), adjustment.get_value() + direction * page),
+                max(adjustment.get_lower(), adjustment.get_upper() - adjustment.get_page_size()),
+            )
+            adjustment.set_value(target)
             return True
         if event.keyval in (self.Gdk.KEY_d, self.Gdk.KEY_D):
             self.open_details()
@@ -3487,6 +3682,8 @@ class GtkOSD:
             setattr(self.args, key, value)
         self.language = self.args.language
         self.labels = UI_TEXT[self.language]
+        self._update_accessible_controls()
+        self._update_accessible_summary()
         logging.getLogger().setLevel(getattr(logging, self.args.log_level))
         save_settings({key: getattr(self.args, key, None) for key in CONFIG_KEYS})
         self.history_store.set_retention(self.args.history_retention_days)

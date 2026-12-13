@@ -50,6 +50,7 @@ class LayoutGrid:
     SETTINGS_WIDTH = 640
     SETTINGS_HEIGHTS = (480, 600, 760)
     SETTINGS_MARGIN = 20
+    WINDOW_SCREEN_MARGIN = 20
     ACTION_TOP = 8
     ACTION_BOTTOM = 16
     NOTICE_PADDING = 16
@@ -124,6 +125,13 @@ class LayoutGrid:
         count = max(1, min(cls.ACE_MAX_UNITS, int(unit_count)))
         top = cls.ACE_UNIT_WITH_PATH_OFFSET if path_available else cls.ACE_UNIT_INSET_TOP
         return top + count * cls.ACE_UNIT_CARD_HEIGHT + (count - 1) * cls.ACE_UNIT_GAP + cls.ACE_UNIT_INSET_BOTTOM
+
+    @classmethod
+    def viewport_height(cls, content_height: int, requested_height: int, workarea_height: int) -> int:
+        """Keep the HUD within the monitor work area and scroll taller content."""
+        desired = max(1, int(content_height), int(requested_height))
+        available = max(1, int(workarea_height) - 2 * cls.WINDOW_SCREEN_MARGIN)
+        return min(desired, available)
 
     @classmethod
     def aligned_rects(cls) -> tuple[GridRect, ...]:

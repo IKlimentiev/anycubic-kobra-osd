@@ -5,6 +5,7 @@ from __future__ import annotations
 
 UI_TEXT = {
     "ru": {
+        "dashboard_accessible": "Состояние принтера и показатели печати",
         "controls": "Управление",
         "controls_hint": "Управление принтером · C",
         "settings_hint": "Настройки подключения и интерфейса",
@@ -262,6 +263,7 @@ UI_TEXT = {
         "sport": "Спорт",
     },
     "en": {
+        "dashboard_accessible": "Printer status and print metrics",
         "controls": "Controls",
         "controls_hint": "Printer controls · C",
         "settings_hint": "Connection and interface settings",
