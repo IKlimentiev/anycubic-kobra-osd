@@ -427,6 +427,11 @@ class GtkSettingsDialog:
     def _label(self, text: str, *, muted: bool = False) -> Any:
         label = self.Gtk.Label(label=text, xalign=0)
         label.get_style_context().add_class("kobra-muted" if muted else "kobra-form-label")
+        if muted:
+            content_width = self.WIDTH - 2 * self.G.OUTER - 2 * self.G.SETTINGS_MARGIN
+            label.set_line_wrap(True)
+            label.set_max_width_chars(max(1, content_width // 14))
+            label.set_size_request(content_width, -1)
         if not muted:
             label.set_halign(self.Gtk.Align.START)
         return label
@@ -435,7 +440,9 @@ class GtkSettingsDialog:
         entry = self.Gtk.Entry()
         entry.set_text("" if value is None else str(value))
         entry.set_hexpand(True)
-        entry.set_width_chars(30)
+        # Keep the requested width below the fixed settings form width; entries
+        # still expand to use the available control column.
+        entry.set_width_chars(20)
         entry.get_style_context().add_class("kobra-entry")
         if password:
             entry.set_visibility(False)
@@ -455,18 +462,24 @@ class GtkSettingsDialog:
     def _section(self, grid: Any, row: int, text: str) -> int:
         label = self.Gtk.Label(label=text, xalign=0)
         label.get_style_context().add_class("kobra-section")
-        grid.attach(label, 0, row, 3, 1)
+        grid.attach(label, 0, row, 2, 1)
         row += 1
         separator = self.Gtk.Separator(orientation=self.Gtk.Orientation.HORIZONTAL)
-        grid.attach(separator, 0, row, 3, 1)
+        grid.attach(separator, 0, row, 2, 1)
         return row + 1
 
     def _row(self, grid: Any, row: int, label_text: str, control: Any, group: list[Any] | None = None) -> int:
         label = self.Gtk.Label(label=label_text, xalign=0)
         label.get_style_context().add_class("kobra-form-label")
+        label.set_line_wrap(True)
+        label.set_width_chars(max(1, self.G.FORM_LABEL_WIDTH // 18))
+        # GtkLabel caps natural width in characters; match the 180 px column
+        # at the current 11 pt form scale, then let the explicit width request
+        # keep short labels aligned with long ones.
+        label.set_max_width_chars(max(1, self.G.FORM_LABEL_WIDTH // 18))
         label.set_size_request(self.G.FORM_LABEL_WIDTH, -1)
         grid.attach(label, 0, row, 1, 1)
-        grid.attach(control, 1, row, 2, 1)
+        grid.attach(control, 1, row, 1, 1)
         if group is not None:
             group.extend((label, control))
         return row + 1
@@ -525,9 +538,9 @@ class GtkSettingsDialog:
 
         title = self.Gtk.Label(label=self.text["connection"], xalign=0)
         title.get_style_context().add_class("kobra-title")
-        body.attach(title, 0, 0, 3, 1)
+        body.attach(title, 0, 0, 2, 1)
         subtitle = self._label(self.text["subtitle"], muted=True)
-        body.attach(subtitle, 0, 1, 3, 1)
+        body.attach(subtitle, 0, 1, 2, 1)
         row = 2
         row = self._section(body, row, self.text["source"])
 
@@ -602,7 +615,7 @@ class GtkSettingsDialog:
         help_button.get_style_context().add_class("kobra-link")
         help_button.connect("clicked", lambda *_args: self._open_token_help())
         help_box.pack_end(help_button, False, False, 0)
-        body.attach(help_box, 0, row, 3, 1)
+        body.attach(help_box, 0, row, 2, 1)
         self._cloud_visibility.append(help_box)
         row += 1
 
@@ -616,7 +629,7 @@ class GtkSettingsDialog:
         self._advanced_button.get_style_context().add_class("kobra-advanced")
         self._advanced_button.set_halign(self.Gtk.Align.START)
         self._advanced_button.connect("clicked", lambda *_args: self._set_advanced(not self._advanced_open))
-        body.attach(self._advanced_button, 0, row, 3, 1)
+        body.attach(self._advanced_button, 0, row, 2, 1)
         row += 1
 
         geometry_entry = self._entry("geometry", self.owner.args.geometry)
@@ -664,7 +677,7 @@ class GtkSettingsDialog:
         self._check_camera = camera_check
         self._check_notifications = notifications_check
         self._advanced_visibility.append(checks)
-        body.attach(checks, 0, row, 3, 1)
+        body.attach(checks, 0, row, 2, 1)
 
         actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
         actions.set_margin_start(self.G.SETTINGS_MARGIN)

@@ -21,8 +21,10 @@ class GtkSmokeTests(unittest.TestCase):
             geometry="520x470+20+20",
             opacity=0.84,
             poll=15,
+            spool_low_threshold_grams=50.0,
             fullscreen=False,
             camera=False,
+            notifications=True,
             language=language,
             log_level="INFO",
         )

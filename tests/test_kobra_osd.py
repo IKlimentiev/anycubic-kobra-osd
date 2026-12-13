@@ -63,6 +63,8 @@ class FormattingTests(unittest.TestCase):
 
     def test_progress_accepts_fraction_or_percentage_and_clamps(self):
         self.assertEqual(progress_value(0.42), 42)
+        self.assertEqual(progress_value(1), 1)
+        self.assertEqual(progress_value(1.0), 100)
         self.assertEqual(progress_value(42), 42)
         self.assertEqual(progress_value(140), 100)
         self.assertIsNone(progress_value("bad"))
@@ -560,8 +562,8 @@ class FormattingTests(unittest.TestCase):
 
     def test_visual_labels_and_values_are_compact(self):
         self.assertEqual(set(UI_TEXT["ru"]), set(UI_TEXT["en"]))
-        self.assertEqual(UI_TEXT["ru"]["printing"], "ПЕЧАТЬ")
-        self.assertEqual(UI_TEXT["en"]["printing"], "PRINTING")
+        self.assertEqual(UI_TEXT["ru"]["printing"], "Печатает")
+        self.assertEqual(UI_TEXT["en"]["printing"], "Printing")
         self.assertNotEqual(UI_TEXT["ru"]["color"], UI_TEXT["en"]["color"])
         self.assertNotRegex(" ".join(UI_TEXT["en"].values()), r"[А-Яа-я]")
 
@@ -571,7 +573,7 @@ class FormattingTests(unittest.TestCase):
         russian_text = " ".join(SETTINGS_TEXT["ru"].values())
         self.assertNotRegex(russian_text, r"\b(?:Settings|Account|International|English|Web|Cloud)\b")
         self.assertNotEqual(SETTINGS_TEXT["ru"]["save"], SETTINGS_TEXT["en"]["save"])
-        self.assertEqual(UI_TEXT["ru"]["details_thermal"], "Температуры: сопло / стол / термокамера")
+        self.assertEqual(UI_TEXT["ru"]["details_thermal"], "Температура: сопло / стол / термокамера")
 
     def test_active_hud_layout_passes_grid_audit(self):
         grid = OSD.GRID

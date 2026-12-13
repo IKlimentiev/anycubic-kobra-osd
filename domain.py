@@ -281,7 +281,10 @@ def progress_value(value: Any) -> float | None:
     result = number(value)
     if result is None:
         return None
-    if 0 <= result <= 1:
+    # Sub-unit floats are normalized fractions. At exactly 1, keep integers as
+    # one percent (the LAN printer reports this during early print setup) while
+    # treating a float 1.0 as a full fraction from APIs that use 0..1 values.
+    if 0 <= result < 1 or (result == 1 and isinstance(value, float)):
         result *= 100
     return max(0, min(100, result))
 

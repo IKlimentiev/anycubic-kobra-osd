@@ -105,7 +105,7 @@ class HistoryAnalyticsTests(unittest.TestCase):
 
     def test_print_notifications_dedupe_updates_and_announce_resume(self):
         app = object.__new__(__import__("kobra_osd").GtkOSD)
-        app.args = SimpleNamespace(notifications=True)
+        app.args = SimpleNamespace(mode="lan", notifications=True)
         app._history_lock = threading.Lock()
         app.history_tracker = PrintHistoryTracker()
         app._last_notified_event = None
