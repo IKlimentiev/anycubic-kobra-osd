@@ -62,17 +62,17 @@ class LayoutGrid:
     CLOSE_HIT = GridRect(474, 14, 32, 32)
     STATUS = GridRect(374, 20, 96, 24)
     METRIC_CARDS = (
-        GridRect(30, 160, 224, 56),
-        GridRect(266, 160, 224, 56),
-        GridRect(30, 224, 224, 56),
-        GridRect(266, 224, 224, 56),
+        GridRect(30, 146, 224, 56),
+        GridRect(266, 146, 224, 56),
+        GridRect(30, 210, 224, 56),
+        GridRect(266, 210, 224, 56),
     )
     BOTTOM_CARDS = (
-        GridRect(30, 288, 144, 56),
-        GridRect(186, 288, 148, 56),
-        GridRect(346, 288, 144, 56),
+        GridRect(30, 274, 144, 56),
+        GridRect(186, 274, 148, 56),
+        GridRect(346, 274, 144, 56),
     )
-    ACE = GridRect(30, 352, 460, 96)
+    ACE = GridRect(30, 338, 460, 110)
     CAMERA = GridRect(30, 504, 460, 259)
 
     HEADER_CENTER_Y = 30
@@ -86,19 +86,23 @@ class LayoutGrid:
     CARD_LABEL_OFFSET = (14, 6)
     CARD_VALUE_OFFSET = (14, 30)
     BOTTOM_CARD_PADDING = 14
-    BOTTOM_LABEL_Y = 296
-    BOTTOM_VALUE_Y = 320
-    ACE_TITLE = (44, 360)
-    ACE_TEMP = (476, 360)
-    ACE_PATH_NODES = (112, 260, 408)
-    ACE_PATH_Y = 378
-    ACE_PATH_LABEL_Y = 392
-    ACE_BOX_COLUMNS = (44, 272)
-    ACE_BOX_LABEL_Y = 408
-    ACE_BOX_ROW_Y = 428
-    ACE_BOX_SLOT_OFFSETS = (60, 96, 132, 168)
-    ACE_BOX_STATUS_OFFSET = 208
-    ACE_SLOT_SIZE = 16
+    BOTTOM_LABEL_OFFSET = 8
+    BOTTOM_VALUE_OFFSET = 32
+    ACE_PATH_LABEL_Y = 344
+    ACE_UNIT_INSET_X = 12
+    ACE_UNIT_INSET_TOP = 10
+    ACE_UNIT_CARD_HEIGHT = 90
+    ACE_UNIT_CARD_PATH_HEIGHT = 76
+    ACE_UNIT_GAP = 12
+    ACE_UNIT_WITH_PATH_OFFSET = 24
+    ACE_UNIT_HEADER_OFFSET = 8
+    ACE_UNIT_HEADER_WITH_PATH_OFFSET = 6
+    ACE_UNIT_SLOTS_OFFSET = 30
+    ACE_UNIT_SLOTS_WITH_PATH_OFFSET = 24
+    ACE_SLOT_SIZE = 40
+    ACE_SINGLE_SLOT_WIDTH = 88
+    ACE_SINGLE_SLOT_GAP = 16
+    ACE_MULTI_SLOT_GAP = 8
     ERROR = (CONTENT_X, 448)
     CAMERA_DIVIDER_Y = 468
     CAMERA_HINT_Y = 480
@@ -184,20 +188,18 @@ class LayoutGrid:
             "card_label_y": cls.CARD_LABEL_OFFSET[1],
             "card_value_x": cls.CARD_VALUE_OFFSET[0],
             "card_value_y": cls.CARD_VALUE_OFFSET[1],
-            "bottom_label_y": cls.BOTTOM_LABEL_Y,
-            "bottom_value_y": cls.BOTTOM_VALUE_Y,
-            "ace_title_x": cls.ACE_TITLE[0],
-            "ace_title_y": cls.ACE_TITLE[1],
-            "ace_temp_x": cls.ACE_TEMP[0],
-            "ace_temp_y": cls.ACE_TEMP[1],
-            "ace_path_node1": cls.ACE_PATH_NODES[0],
-            "ace_path_node2": cls.ACE_PATH_NODES[1],
-            "ace_path_node3": cls.ACE_PATH_NODES[2],
-            "ace_path_y": cls.ACE_PATH_Y,
+            "bottom_label_offset": cls.BOTTOM_LABEL_OFFSET,
+            "bottom_value_offset": cls.BOTTOM_VALUE_OFFSET,
             "ace_path_label_y": cls.ACE_PATH_LABEL_Y,
-            "ace_box_row_y": cls.ACE_BOX_ROW_Y,
-            "ace_box_slot_offset1": cls.ACE_BOX_SLOT_OFFSETS[0],
-            "ace_box_slot_offset4": cls.ACE_BOX_SLOT_OFFSETS[-1],
+            "ace_unit_inset_x": cls.ACE_UNIT_INSET_X,
+            "ace_unit_inset_top": cls.ACE_UNIT_INSET_TOP,
+            "ace_unit_card_height": cls.ACE_UNIT_CARD_HEIGHT,
+            "ace_unit_card_path_height": cls.ACE_UNIT_CARD_PATH_HEIGHT,
+            "ace_unit_gap": cls.ACE_UNIT_GAP,
+            "ace_slot_size": cls.ACE_SLOT_SIZE,
+            "ace_single_slot_width": cls.ACE_SINGLE_SLOT_WIDTH,
+            "ace_single_slot_gap": cls.ACE_SINGLE_SLOT_GAP,
+            "ace_multi_slot_gap": cls.ACE_MULTI_SLOT_GAP,
             "form_column_gap": cls.FORM_COLUMN_GAP,
             "form_row_gap": cls.FORM_ROW_GAP,
             "form_label_width": cls.FORM_LABEL_WIDTH,
@@ -232,6 +234,16 @@ class LayoutGrid:
             errors.append("ace.gap_y")
         if cls.ACE.right != cls.CONTENT_RIGHT:
             errors.append("ace.right")
+        if cls.ACE.bottom > cls.PANEL.bottom:
+            errors.append("ace.bottom")
+        for count in (1, 2):
+            unit_width = (cls.ACE.width - cls.ACE_UNIT_INSET_X * 2 - cls.ACE_UNIT_GAP * (count - 1)) // count
+            if count == 2 and unit_width < cls.ACE_SLOT_SIZE * 4 + cls.ACE_MULTI_SLOT_GAP * 3:
+                errors.append("ace.two_unit_slot_fit")
+            if count == 1 and unit_width - 2 * cls.ACE_UNIT_INSET_X < (
+                cls.ACE_SINGLE_SLOT_WIDTH * 4 + cls.ACE_SINGLE_SLOT_GAP * 3
+            ):
+                errors.append("ace.single_unit_slot_fit")
         return tuple(errors)
 
 

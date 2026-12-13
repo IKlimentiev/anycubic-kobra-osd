@@ -2862,7 +2862,7 @@ class GtkOSD:
                 cr,
                 label,
                 rect.x + self.G.BOTTOM_CARD_PADDING,
-                self.G.BOTTOM_LABEL_Y,
+                rect.y + self.G.BOTTOM_LABEL_OFFSET,
                 10,
                 self.MUTED,
                 bold=True,
@@ -2872,7 +2872,7 @@ class GtkOSD:
                 cr,
                 value,
                 rect.x + self.G.BOTTOM_CARD_PADDING,
-                self.G.BOTTOM_VALUE_Y,
+                rect.y + self.G.BOTTOM_VALUE_OFFSET,
                 12,
                 self.TEXT,
                 bold=True,
@@ -2889,12 +2889,20 @@ class GtkOSD:
             self.CARD,
             radius=self.CARD_RADIUS,
         )
-        self._text(cr, self.labels["color"], color_card.x + 12, self.G.BOTTOM_LABEL_Y, 9, self.MUTED, bold=True)
+        self._text(
+            cr,
+            self.labels["color"],
+            color_card.x + 12,
+            color_card.y + self.G.BOTTOM_LABEL_OFFSET,
+            9,
+            self.MUTED,
+            bold=True,
+        )
         swatch_color = color_surface if snapshot.filament_color is not None else self.TRACK
         self._rounded_box(
             cr,
             color_card.x + self.G.BOTTOM_CARD_PADDING,
-            self.G.BOTTOM_VALUE_Y,
+            color_card.y + self.G.BOTTOM_VALUE_OFFSET,
             12,
             12,
             swatch_color,
@@ -2905,7 +2913,7 @@ class GtkOSD:
             cr,
             snapshot.filament_material,
             color_card.right - self.G.BOTTOM_CARD_PADDING,
-            self.G.BOTTOM_VALUE_Y - 8,
+            color_card.y + self.G.BOTTOM_VALUE_OFFSET - 8,
             11,
             self.TEXT,
             bold=True,
@@ -2914,111 +2922,143 @@ class GtkOSD:
         )
 
         ace = self.G.ACE
-        self._rounded_box(cr, ace.x, ace.y, ace.width, ace.height, self.CARD, radius=self.CARD_RADIUS)
-        self._text(cr, self.labels["ace_path_title"], *self.G.ACE_TITLE, 10, self.TEXT, bold=True)
-        ace_temp_text = (
-            " · ".join(f"A{index} {value}" for index, value in enumerate(snapshot.ace_temperatures, 1)) or "—"
-        )
-        self._text(cr, ace_temp_text, *self.G.ACE_TEMP, 9, self.MUTED, anchor="ne")
         path = snapshot.filament_path
-        path_position = getattr(path, "position", "unknown")
         path_available = bool(getattr(path, "available", False))
-        path_index = {"ace": 0, "hub": 1, "toolhead": 2, "extruder": 2}.get(path_position, -1)
-        stock_ace = snapshot.ace_details[0] if snapshot.ace_details else None
-        stock_slot = getattr(stock_ace, "loaded_slot", None)
-        feed_status = str(getattr(stock_ace, "feed_status", "")).lower()
-        feed_active = feed_status.startswith(("feeding", "unfeeding"))
-        stock_slot_selected = stock_slot is not None
-        path_nodes = self.G.ACE_PATH_NODES
-        for index in range(len(path_nodes) - 1):
-            x1 = path_nodes[index]
-            x2 = path_nodes[index + 1]
-            segment_reached = path_available and path_index > index
-            segment_active = not path_available and feed_active and index == 0
-            self._set_source(cr, self.GREEN if segment_reached else self.AMBER if segment_active else self.BORDER)
-            cr.set_line_width(2)
-            cr.move_to(x1 + 4, self.G.ACE_PATH_Y)
-            cr.line_to(x2 - 4, self.G.ACE_PATH_Y)
-            cr.stroke()
-        for index, node_x in enumerate(path_nodes):
-            if path_available and index <= path_index:
-                node_color = self.GREEN
-            elif index == 0 and not path_available and feed_active:
-                node_color = self.AMBER
-            elif not path_available:
-                node_color = self.BORDER
-            else:
-                node_color = self.MUTED
-            self._set_source(cr, node_color)
-            cr.arc(node_x, self.G.ACE_PATH_Y, 4, 0, math.tau)
-            cr.fill()
-            if index == 0:
-                node_label = (
-                    self.labels["ace_feeding"] if feed_active else
-                    self.labels["ace_path_slot"].format(slot=stock_slot + 1) if stock_slot_selected else
-                    "ACE"
+        ace_units: list[tuple[str, list[tuple[int, tuple[int, int, int] | None, bool]], str]] = []
+        if snapshot.ace_details:
+            for unit_number, box in enumerate(snapshot.ace_details[:2], start=1):
+                loaded_slot = getattr(box, "loaded_slot", None)
+                raw_slots = list(getattr(box, "slots", ()) or ())[:4]
+                slots: list[tuple[int, tuple[int, int, int] | None, bool]] = []
+                for slot_number, slot in enumerate(raw_slots, start=1):
+                    loaded = bool(getattr(slot, "loaded", False)) or slot_number - 1 == loaded_slot
+                    present = getattr(slot, "present", None)
+                    color = getattr(slot, "color", None)
+                    material = str(getattr(slot, "material", "—") or "—").strip()
+                    has_data = color is not None or material not in ("", "—", "-")
+                    if present is False and not loaded:
+                        continue
+                    if present is None and not has_data and not loaded:
+                        continue
+                    slots.append((slot_number, color, loaded))
+                all_absent = bool(raw_slots) and all(getattr(slot, "present", None) is False for slot in raw_slots)
+                empty_label = self.labels["ace_no_spools"] if all_absent else self.labels["ace_slots_unavailable"]
+                ace_units.append((self.labels["ace_pro_unit"].format(unit=unit_number), slots, empty_label))
+        else:
+            for unit_number, (_name, _material, colors, loaded_slot) in enumerate(snapshot.ace_boxes[:2], start=1):
+                slots = [
+                    (slot_number, color, slot_number - 1 == loaded_slot)
+                    for slot_number, color in enumerate(colors[:4], start=1)
+                    if color is not None or slot_number - 1 == loaded_slot
+                ]
+                ace_units.append(
+                    (
+                        self.labels["ace_pro_unit"].format(unit=unit_number),
+                        slots,
+                        self.labels["ace_slots_unavailable"],
+                    )
                 )
-            elif index == 1:
-                node_label = self.labels["ace_path_hub"] if path_available else self.labels["ace_path_hub_unknown"]
-            else:
-                node_label = (
-                    self.labels["ace_path_extruder"]
-                    if path_available
-                    else self.labels["ace_path_extruder_unknown"]
-                )
-            self._text(cr, node_label, node_x, self.G.ACE_PATH_LABEL_Y, 9, self.MUTED, bold=True, anchor="center")
-        for column, (box_name, _material, colors, loaded_slot_index) in enumerate(snapshot.ace_boxes[:2]):
-            box_left = self.G.ACE_BOX_COLUMNS[column]
-            box_y = self.G.ACE_BOX_ROW_Y
-            self._text(cr, box_name, box_left, self.G.ACE_BOX_LABEL_Y, 9, self.TEXT, bold=True)
-            for slot in range(4):
-                color = colors[slot] if slot < len(colors) else None
-                fill = "#%02x%02x%02x" % color if color is not None else self.PANEL
-                outline = self.GREEN if slot == loaded_slot_index else self._slot_outline(color)
-                slot_center_x = box_left + self.G.ACE_BOX_SLOT_OFFSETS[slot]
-                slot_size = self.G.ACE_SLOT_SIZE
+
+        if ace_units or path_available:
+            self._rounded_box(cr, ace.x, ace.y, ace.width, ace.height, self.CARD, radius=self.CARD_RADIUS)
+
+        if path_available:
+            path_position = getattr(path, "position", "unknown")
+            path_label = {
+                "ace": self.labels["ace"],
+                "hub": self.labels["ace_path_hub"],
+                "toolhead": self.labels["ace_path_extruder"],
+                "extruder": self.labels["ace_path_extruder"],
+            }.get(path_position, self.labels["ace_path_unknown"])
+            self._text(
+                cr,
+                f"{self.labels['ace_path_short']}: {path_label}",
+                ace.x + self.G.ACE_UNIT_INSET_X,
+                self.G.ACE_PATH_LABEL_Y,
+                9,
+                self.MUTED,
+                bold=True,
+                width=ace.width - self.G.ACE_UNIT_INSET_X * 2,
+            )
+
+        if ace_units:
+            unit_count = len(ace_units)
+            unit_gap = self.G.ACE_UNIT_GAP if unit_count == 2 else 0
+            unit_width = (ace.width - self.G.ACE_UNIT_INSET_X * 2 - unit_gap * (unit_count - 1)) // unit_count
+            unit_y = ace.y + (self.G.ACE_UNIT_WITH_PATH_OFFSET if path_available else self.G.ACE_UNIT_INSET_TOP)
+            unit_height = self.G.ACE_UNIT_CARD_PATH_HEIGHT if path_available else self.G.ACE_UNIT_CARD_HEIGHT
+            for unit_index, (unit_title, slots, empty_label) in enumerate(ace_units):
+                unit_x = ace.x + self.G.ACE_UNIT_INSET_X + unit_index * (unit_width + unit_gap)
                 self._rounded_box(
                     cr,
-                    slot_center_x - slot_size / 2,
-                    box_y - slot_size / 2,
-                    slot_size,
-                    slot_size,
-                    fill,
-                    outline,
-                    slot_size / 2,
-                    outline_width=2 if slot == loaded_slot_index else 1,
+                    unit_x,
+                    unit_y,
+                    unit_width,
+                    unit_height,
+                    self.PANEL,
+                    self.BORDER,
+                    self.CARD_RADIUS,
                 )
-                if color is None:
-                    number_color = self.MUTED
-                else:
-                    brightness = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2]
-                    number_color = self.PANEL if brightness > 150 else self.TEXT
+                header_offset = (
+                    self.G.ACE_UNIT_HEADER_WITH_PATH_OFFSET if path_available else self.G.ACE_UNIT_HEADER_OFFSET
+                )
+                slots_offset = (
+                    self.G.ACE_UNIT_SLOTS_WITH_PATH_OFFSET if path_available else self.G.ACE_UNIT_SLOTS_OFFSET
+                )
                 self._text(
                     cr,
-                    str(slot + 1),
-                    slot_center_x,
-                    box_y,
-                    7,
-                    number_color,
+                    unit_title,
+                    unit_x + self.G.ACE_UNIT_INSET_X,
+                    unit_y + header_offset,
+                    9,
+                    self.TEXT,
                     bold=True,
-                    anchor="center",
                 )
-            if column < len(snapshot.ace_statuses):
-                ace_status = snapshot.ace_statuses[column]
-                ace_status_text = self._display_ace_status(ace_status)
-                if ace_status_text:
-                    status_color = self.AMBER if ace_status.state != "ready" else self.MUTED
+
+                slot_width = self.G.ACE_SINGLE_SLOT_WIDTH if unit_count == 1 else self.G.ACE_SLOT_SIZE
+                slot_gap = self.G.ACE_SINGLE_SLOT_GAP if unit_count == 1 else self.G.ACE_MULTI_SLOT_GAP
+                visible_width = slot_width * len(slots) + slot_gap * max(0, len(slots) - 1)
+                slot_area_width = unit_width - self.G.ACE_UNIT_INSET_X * 2
+                slot_x = unit_x + self.G.ACE_UNIT_INSET_X + max(0, (slot_area_width - visible_width) / 2)
+                slot_y = unit_y + slots_offset
+                if not slots:
                     self._text(
                         cr,
-                        ace_status_text,
-                        box_left + self.G.ACE_BOX_STATUS_OFFSET,
-                        self.G.ACE_BOX_LABEL_Y,
+                        empty_label,
+                        unit_x + unit_width / 2,
+                        slot_y + self.G.ACE_SLOT_SIZE / 2,
                         8,
-                        status_color,
-                        bold=True,
-                        anchor="ne",
-                        width=self.G.ACE_BOX_STATUS_OFFSET,
+                        self.MUTED,
+                        anchor="center",
                     )
+                    continue
+
+                for slot_number, color, loaded in slots:
+                    fill = self._filament_surface(color) if color is not None else self.CARD
+                    outline = self.GREEN if loaded else self._slot_outline(color)
+                    self._rounded_box(
+                        cr,
+                        slot_x,
+                        slot_y,
+                        slot_width,
+                        self.G.ACE_SLOT_SIZE,
+                        fill,
+                        outline,
+                        8,
+                        outline_width=2 if loaded else 1,
+                    )
+                    number_color = self._surface_text(fill) if color is not None else self.MUTED
+                    self._text(
+                        cr,
+                        str(slot_number),
+                        slot_x + slot_width / 2,
+                        slot_y + self.G.ACE_SLOT_SIZE / 2,
+                        10,
+                        number_color,
+                        bold=True,
+                        anchor="center",
+                    )
+                    slot_x += slot_width + slot_gap
         if self.args.camera:
             self._set_source(cr, self.BORDER)
             cr.rectangle(self.G.CONTENT_X, self.G.CAMERA_DIVIDER_Y, self.G.CONTENT_WIDTH, 1)
