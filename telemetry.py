@@ -407,7 +407,7 @@ class Monitor:
                         return latest_event[0], tuple(events), dict(ace_palette_cache)
 
                 def report_listener(report: Any) -> None:
-                    event = report_event(report)
+                    event = replace(report_event(report), received_at=time.monotonic())
                     with observation_lock:
                         _remember_ace_color_groups(ace_palette_cache, report)
                         if event.kind:

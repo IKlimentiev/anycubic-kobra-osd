@@ -58,6 +58,11 @@ twice the configured poll interval, with a 10-second minimum. This is a
 per-report freshness signal; it does not claim that every optional field in a
 partial report was present.
 
+The compact HUD adds a short amber freshness warning only after an observed
+`info` or `tempature` report goes stale; when ACE data is present, a stale
+`multiColorBox` report also raises it. Unseen report kinds do not trigger this
+warning, and Cloud freshness remains covered by the overall snapshot age.
+
 LAN report field names and primitive/container types are summarized in memory
 for the current connection only. The bounded schema view counts observations
 and their latest time, but never stores values, full MQTT payloads, upload URLs
@@ -72,6 +77,13 @@ The detail view makes recent ACE feed events explicit, including the reported
 source, unit/box and slot when those fields are available. Printer-specific
 reason codes remain mapped only when supported by observed evidence; unknown
 codes and firmware states remain visible as received.
+
+The compact HUD shows a reported feed event near the ACE cards for at most 10
+seconds, using its received time rather than an unverified printer timestamp.
+Pause reasons reuse the existing evidence-backed reason mapping. Unknown codes
+remain raw. A camera that stops delivering frames after startup gets an
+in-preview warning after 3 seconds; this is based on the last frame accepted
+by the UI, not a measured source or network failure.
 
 Camera diagnostics in the detail view include the last displayed-frame age,
 frames handed to the UI, frames replaced in its bounded latest-frame queue,

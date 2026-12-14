@@ -38,6 +38,7 @@ __all__ = [
     "number",
     "pick",
     "progress_value",
+    "printer_reason",
     "put_latest",
     "temp",
     "temp_pair",
@@ -125,6 +126,7 @@ class TelemetryEvent:
     topic: str = ""
     payload_keys: tuple[str, ...] = ()
     payload_schema: tuple[tuple[str, str], ...] = ()
+    received_at: float = 0.0
 
     @property
     def is_error(self) -> bool:
@@ -1457,7 +1459,7 @@ def format_telemetry_details(
     if camera_diagnostics:
         lines.append(f"{labels.get('details_camera_diagnostics', 'Camera diagnostics')}:")
         lines.extend(f"  {line}" for line in camera_diagnostics.splitlines() if line)
-    reason = _printer_reason(snapshot, labels)
+    reason = printer_reason(snapshot, labels)
     if reason:
         lines.insert(4, f"{labels.get('details_pause_reason', 'Pause / error reason')}: {reason}")
     if snapshot.device_errors:
@@ -1515,7 +1517,7 @@ def format_telemetry_details(
     return "\n".join(lines)
 
 
-def _printer_reason(snapshot: Snapshot, labels: Mapping[str, str]) -> str:
+def printer_reason(snapshot: Snapshot, labels: Mapping[str, str]) -> str:
     """Explain captured printer reason codes without guessing unknown ones."""
     code = snapshot.error_code
     message = snapshot.error_message

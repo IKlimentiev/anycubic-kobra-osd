@@ -52,6 +52,7 @@ from domain import (
     number,  # noqa: F401 - compatibility re-export
     pick,  # noqa: F401 - compatibility re-export
     progress_value,  # noqa: F401 - compatibility re-export
+    printer_reason,
     put_latest,
     printer_display_name,
     temp,  # noqa: F401 - compatibility re-export
@@ -2012,6 +2013,8 @@ class GtkOSD:
     WIDTH = 520
     COMPACT_HEIGHT = 470
     CAMERA_HEIGHT = 780
+    CAMERA_STALL_SECONDS = 3.0
+    FEED_ACTIVITY_SECONDS = 10.0
     _instances = 0
     BG = OSD.BG
     PANEL = OSD.PANEL
@@ -2167,6 +2170,7 @@ class GtkOSD:
     def _tick_draw(self) -> bool:
         if self._closing:
             return False
+        self._sync_display_size()
         self.area.queue_draw()
         return True
 
@@ -2270,6 +2274,13 @@ class GtkOSD:
         progress = progress_value(self.snapshot.progress)
         if progress is not None:
             parts.append(f"{self.labels['live_progress']}: {progress:.0f}%")
+        pause_reason = self._pause_reason(self.snapshot)
+        if pause_reason:
+            parts.append(pause_reason)
+        if self._critical_telemetry_stale():
+            parts.append(self.labels["telemetry_partial_stale"])
+        if self._camera_stream_stalled():
+            parts.append(self.labels["camera_stalled"])
         for label_key, value in (
             ("remaining", self.snapshot.remaining),
             ("nozzle", self.snapshot.nozzle),
@@ -2374,6 +2385,8 @@ class GtkOSD:
         unit_count = min(self.G.ACE_MAX_UNITS, len(details) if details else len(boxes))
         path_available = bool(getattr(getattr(self.snapshot, "filament_path", None), "available", False))
         ace_height = max(self.G.ACE.height, self.G.ace_height(unit_count, path_available))
+        if (unit_count or path_available) and self._feed_activity():
+            ace_height += 20
         ace = GridRect(self.G.ACE.x, self.G.ACE.y, self.G.ACE.width, ace_height)
         hint_y = max(self.G.CAMERA_HINT_Y, ace.bottom + self.G.CAMERA_SECTION_GAP)
         camera_visible = bool(self.args.camera and self._camera_visible)
@@ -3135,8 +3148,22 @@ class GtkOSD:
             return self.labels[key] if key else self.labels["connection_error"]
         if snapshot.error_message or snapshot.error_code is not None:
             code = f" [{snapshot.error_code}]" if snapshot.error_code is not None else ""
-            return f"{self.labels['error']}{code}: {snapshot.error_message or '—'}"
+            reason = printer_reason(snapshot, self.labels)
+            if reason == str(snapshot.error_code):
+                reason = ""
+            reason = reason or snapshot.error_message or "—"
+            return f"{self.labels['error']}{code}: {reason}"
         return ""
+
+    def _pause_reason(self, snapshot: Snapshot) -> str:
+        if snapshot.status != "Пауза":
+            return ""
+        reason = printer_reason(snapshot, self.labels)
+        if not reason:
+            return ""
+        if reason in {self.labels["reason_user_paused"], self.labels["reason_user_stopped"]}:
+            return reason
+        return f"{self.labels['reason_prefix']}: {reason}"
 
     def _job_header(self, snapshot: Snapshot) -> tuple[str, str]:
         """Return a plain-language title and hint for the first dashboard row."""
@@ -3155,20 +3182,39 @@ class GtkOSD:
         if has_job:
             parts = []
             phase_text = self._display_phase(snapshot.phase)
-            if phase_text:
+            pause_reason = self._pause_reason(snapshot)
+            if phase_text and not pause_reason:
                 parts.append(phase_text)
+            if pause_reason:
+                parts.append(pause_reason)
+            if not (snapshot.ace_details or snapshot.ace_boxes):
+                feed_activity = self._feed_activity()
+                if feed_activity:
+                    parts.append(feed_activity)
             print_time = self._display_duration(snapshot.print_time)
             if print_time != "—":
                 parts.append(f"{self.labels['print_time']}: {print_time}")
             return OSD._fit_job(job), " · ".join(parts) or self.labels["active_hint"]
 
         if status in ("Печать", "Пауза", "Занят"):
-            hint = self._display_phase(snapshot.phase) or self.labels["active_hint"]
-            return self.labels["active_title"], hint
+            pause_reason = self._pause_reason(snapshot)
+            phase_text = self._display_phase(snapshot.phase) or self.labels["active_hint"]
+            parts = [] if pause_reason else [phase_text]
+            if pause_reason:
+                parts.append(pause_reason)
+            if not (snapshot.ace_details or snapshot.ace_boxes):
+                feed_activity = self._feed_activity()
+                if feed_activity:
+                    parts.append(feed_activity)
+            return self.labels["active_title"], " · ".join(parts)
         if status == "Завершено":
             return self.labels["finished_title"], self.labels["finished_hint"]
         if status == "Отменено":
             return self.labels["cancelled_title"], self.labels["cancelled_hint"]
+        if not (snapshot.ace_details or snapshot.ace_boxes):
+            feed_activity = self._feed_activity()
+            if feed_activity:
+                return self.labels["active_title"], feed_activity
         return self.labels["idle_title"], self.labels["idle_hint"]
 
     def _set_area_tooltip(self, tooltip: str) -> None:
@@ -3187,13 +3233,76 @@ class GtkOSD:
         if self._last_snapshot_at is None:
             suffix = f" · {reason}" if reason else ""
             return f"{self.labels['freshness']}: —{suffix}", self.MUTED
-        age = max(0, int(time.monotonic() - self._last_snapshot_at))
+        now = time.monotonic()
+        age = max(0, int(now - self._last_snapshot_at))
         suffix = "с" if self.language == "ru" else "s"
         fresh_limit = max(5, self.args.poll)
         stale_limit = max(10, self.args.poll * 2)
         color = self.GREEN if age <= fresh_limit else self.AMBER if age <= stale_limit else self.RED
+        partial_stale = self._critical_telemetry_stale(now) and color != self.RED and not reason
+        if partial_stale and color == self.GREEN:
+            color = self.AMBER
         reason_suffix = f" · {reason}" if reason and color != self.GREEN else ""
-        return f"{self.labels['freshness']}: {age}{suffix}{reason_suffix}", color
+        stale_suffix = f" · {self.labels['telemetry_partial_stale']}" if partial_stale else ""
+        return f"{self.labels['freshness']}: {age}{suffix}{reason_suffix}{stale_suffix}", color
+
+    def _critical_telemetry_stale(self, now: float | None = None) -> bool:
+        if self.args.mode != "lan" or self._last_snapshot_at is None:
+            return False
+        received = dict(self.snapshot.report_received_at)
+        critical_kinds = {"info", "tempature"}
+        if self.snapshot.ace_details or self.snapshot.ace_boxes:
+            critical_kinds.add("multiColorBox")
+        stale_limit = max(10.0, float(self.args.poll) * 2)
+        current_time = time.monotonic() if now is None else now
+        return any(
+            kind in received and current_time - received[kind] > stale_limit
+            for kind in critical_kinds
+        )
+
+    def _feed_activity(self) -> str:
+        event = self.snapshot.last_event
+        if event is None or event.received_at <= 0 or time.monotonic() - event.received_at > self.FEED_ACTIVITY_SECONDS:
+            return ""
+        phases = {"feeding", "unfeeding", "nozzle_purging"}
+        source = event.feed_source.strip().lower().replace("-", "_")
+        known_sources = {
+            "ace",
+            "multi_color_box",
+            "multicolorbox",
+            "external",
+            "extfilbox",
+            "external_filament",
+        }
+        has_feed_signal = (
+            event.filament_step
+            or bool(event.feed_source)
+            or event.feed_slot is not None
+            or event.phase in phases
+        )
+        if event.kind not in {"print", "multiColorBox", "extfilbox"} or not has_feed_signal:
+            return ""
+        if source and source not in known_sources:
+            return ""
+
+        phase = self._display_phase(event.phase) if event.phase in phases else self.labels["event_filament_feed"]
+        parts = [phase]
+        unit = event.feed_unit if event.feed_unit is not None else event.feed_box
+        if source in {"ace", "multi_color_box", "multicolorbox"}:
+            parts.append(f"ACE {unit}" if unit is not None else self.labels["event_source_ace"])
+        elif source in {"external", "extfilbox", "external_filament"}:
+            parts.append(self.labels["event_source_external"])
+        elif unit is not None:
+            parts.append(f"{self.labels['event_unit']} {unit}")
+        if event.feed_slot is not None:
+            parts.append(f"{self.labels['event_slot']} {event.feed_slot}")
+        return " · ".join(parts)
+
+    def _camera_stream_stalled(self, now: float | None = None) -> bool:
+        if not self.args.camera or not self._camera_frame_times:
+            return False
+        current_time = time.monotonic() if now is None else now
+        return current_time - self._camera_frame_times[-1] > self.CAMERA_STALL_SECONDS
 
     def _filament_surface(self, color: tuple[int, int, int] | None) -> str:
         return OSD._filament_surface(color)
@@ -3206,6 +3315,7 @@ class GtkOSD:
 
     def _draw(self, _area: Any, cr: Any) -> bool:
         snapshot = self.snapshot
+        feed_activity = self._feed_activity()
         ace, panel, camera, camera_hint_y, height = self._display_layout()
         cr.save()
         # cairo.OPERATOR_CLEAR is 0; use it directly because PyCairo is optional
@@ -3241,7 +3351,8 @@ class GtkOSD:
         self._text(cr, status_text, *self.G.STATUS_CENTER, 9, status_color, bold=True, anchor="center")
         job_title, job_hint = self._job_header(snapshot)
         self._text(cr, job_title, *self.G.JOB, 14, self.TEXT, bold=True, width=450)
-        self._text(cr, job_hint, *self.G.META, 10, self.MUTED, width=306)
+        partial_stale = self._critical_telemetry_stale()
+        self._text(cr, job_hint, *self.G.META, 10, self.MUTED, width=260 if partial_stale else 306)
         freshness, freshness_color = self._update_freshness()
         self._text(cr, freshness, *self.G.FRESHNESS, 9, freshness_color, anchor="ne")
 
@@ -3541,6 +3652,17 @@ class GtkOSD:
                             align_center=True,
                         )
                     slot_x += slot_width + slot_gap
+        if feed_activity and (ace_units or path_available):
+            self._text(
+                cr,
+                feed_activity,
+                ace.x + self.G.CARD_TEXT_INSET_X,
+                ace.bottom - 17,
+                8,
+                self.ACCENT,
+                bold=True,
+                width=ace.width - self.G.CARD_TEXT_INSET_X * 2,
+            )
         if self.args.camera:
             camera_error = bool(self.camera is not None and self.camera.last_error is not None)
             hint = (
@@ -3571,6 +3693,31 @@ class GtkOSD:
                     )
                     cr.paint()
                 cr.restore()
+                if self._camera_stream_stalled():
+                    warning_width = 190
+                    warning_height = 23
+                    warning_x = camera.x + 8
+                    warning_y = camera.y + 8
+                    self._rounded_box(
+                        cr,
+                        warning_x,
+                        warning_y,
+                        warning_width,
+                        warning_height,
+                        "#251c20",
+                        self.RED,
+                        5,
+                    )
+                    self._text(
+                        cr,
+                        self.labels["camera_stalled"],
+                        warning_x + 7,
+                        warning_y + 5,
+                        8,
+                        self.RED,
+                        bold=True,
+                        width=warning_width - 14,
+                    )
                 if self._camera_resolution is not None:
                     width, height = self._camera_resolution
                     fps = self._camera_display_fps()
