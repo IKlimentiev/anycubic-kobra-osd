@@ -83,9 +83,10 @@ class LayoutGrid:
     JOB = (CONTENT_X, 58)
     META = (CONTENT_X, 86)
     FRESHNESS = (CONTENT_RIGHT, 86)
-    PROGRESS_TEXT = (CONTENT_X, 116)
-    PROGRESS_VALUE_BOTTOM = 148
-    PROGRESS_TRACK = GridRect(136, 124, 354, 10)
+    PROGRESS_CARD = GridRect(CONTENT_X, 106, CONTENT_WIDTH, 44)
+    PROGRESS_TEXT = (PROGRESS_CARD.x + 14, 110)
+    PROGRESS_TRACK = GridRect(PROGRESS_CARD.x + 14, 138, PROGRESS_CARD.width - 28, 8)
+    PROGRESS_CARD_GAP = 10
     CARD_TEXT_INSET_X = 14
     CARD_LABEL_TOP = 8
     CARD_VALUE_TOP = 30
@@ -143,6 +144,7 @@ class LayoutGrid:
             cls.CONTROLS_HIT,
             cls.CLOSE_HIT,
             cls.STATUS,
+            cls.PROGRESS_CARD,
             cls.PROGRESS_TRACK,
             *cls.METRIC_CARDS,
             *cls.BOTTOM_CARDS,
@@ -158,7 +160,7 @@ class LayoutGrid:
             ("controls_hit", cls.CONTROLS_HIT),
             ("close_hit", cls.CLOSE_HIT),
             ("status", cls.STATUS),
-            ("progress_track", cls.PROGRESS_TRACK),
+            ("progress_card", cls.PROGRESS_CARD),
             *tuple((f"metric_{index}", rect) for index, rect in enumerate(cls.METRIC_CARDS, 1)),
             *tuple((f"bottom_{index}", rect) for index, rect in enumerate(cls.BOTTOM_CARDS, 1)),
             ("ace", cls.ACE),
@@ -204,7 +206,7 @@ class LayoutGrid:
             "freshness_y": cls.FRESHNESS[1],
             "progress_x": cls.PROGRESS_TEXT[0],
             "progress_y": cls.PROGRESS_TEXT[1],
-            "progress_value_bottom": cls.PROGRESS_VALUE_BOTTOM,
+            "progress_card_gap": cls.PROGRESS_CARD_GAP,
             "card_gap": cls.CARD_GAP,
             "row_gap": cls.ROW_GAP,
             "camera_hint_y": cls.CAMERA_HINT_Y,
@@ -251,7 +253,7 @@ class LayoutGrid:
         errors.extend(name for name, value in points.items() if not cls.is_aligned(value))
         if cls.METRIC_CARDS[1].right != cls.CONTENT_RIGHT or cls.METRIC_CARDS[3].right != cls.CONTENT_RIGHT:
             errors.append("metric_cards.right")
-        if cls.METRIC_CARDS[0].y - cls.PROGRESS_VALUE_BOTTOM != cls.ROW_GAP:
+        if cls.METRIC_CARDS[0].y - cls.PROGRESS_CARD.bottom != cls.PROGRESS_CARD_GAP:
             errors.append("metric_cards.progress_gap")
         if cls.ROW_GAP != cls.CARD_GAP:
             errors.append("card_gap.uniform")
@@ -279,16 +281,10 @@ class LayoutGrid:
             errors.append("ace.bottom")
         if cls.ace_height(1) != cls.ACE.height:
             errors.append("ace.single_unit_height")
-        expected_path_height = (
-            cls.ACE_UNIT_WITH_PATH_OFFSET
-            + cls.ACE_UNIT_CARD_HEIGHT
-            + cls.ACE_UNIT_INSET_BOTTOM
-        )
+        expected_path_height = cls.ACE_UNIT_WITH_PATH_OFFSET + cls.ACE_UNIT_CARD_HEIGHT + cls.ACE_UNIT_INSET_BOTTOM
         if cls.ace_height(1, path_available=True) != expected_path_height:
             errors.append("ace.single_path_unit_height")
-        if cls.ACE_UNIT_WITH_PATH_OFFSET != (
-            cls.ACE_UNIT_INSET_TOP + cls.ACE_PATH_ROW_HEIGHT + cls.ACE_PATH_UNIT_GAP
-        ):
+        if cls.ACE_UNIT_WITH_PATH_OFFSET != (cls.ACE_UNIT_INSET_TOP + cls.ACE_PATH_ROW_HEIGHT + cls.ACE_PATH_UNIT_GAP):
             errors.append("ace.path_section_spacing")
         if cls.ACE_UNIT_INSET_TOP != cls.ACE_UNIT_INSET_BOTTOM:
             errors.append("ace.outer_vertical_inset")

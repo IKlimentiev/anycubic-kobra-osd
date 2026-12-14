@@ -3356,6 +3356,16 @@ class GtkOSD:
         freshness, freshness_color = self._update_freshness()
         self._text(cr, freshness, *self.G.FRESHNESS, 9, freshness_color, anchor="ne")
 
+        progress_card = self.G.PROGRESS_CARD
+        self._rounded_box(
+            cr,
+            progress_card.x,
+            progress_card.y,
+            progress_card.width,
+            progress_card.height,
+            self.CARD,
+            radius=self.CARD_RADIUS,
+        )
         show_progress = snapshot.status in ("Печать", "Пауза", "Занят", "Завершено", "Отменено")
         has_progress = show_progress and snapshot.progress is not None
         progress_text = f"{snapshot.progress:.0f}%" if has_progress else "—"
@@ -3363,7 +3373,7 @@ class GtkOSD:
             cr,
             progress_text,
             *self.G.PROGRESS_TEXT,
-            28 if has_progress else 18,
+            22 if has_progress else 18,
             self.ACCENT if has_progress else self.MUTED,
             bold=bool(has_progress),
         )
