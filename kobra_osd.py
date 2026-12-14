@@ -2020,6 +2020,7 @@ class GtkOSD:
     PANEL = OSD.PANEL
     CARD = OSD.CARD
     TRACK = OSD.TRACK
+    PROGRESS_FILL = OSD.PROGRESS_FILL
     BORDER = OSD.BORDER
     TEXT = OSD.TEXT
     MUTED = OSD.MUTED
@@ -3356,43 +3357,41 @@ class GtkOSD:
         freshness, freshness_color = self._update_freshness()
         self._text(cr, freshness, *self.G.FRESHNESS, 9, freshness_color, anchor="ne")
 
-        progress_card = self.G.PROGRESS_CARD
+        progress_bar = self.G.PROGRESS_BAR
         self._rounded_box(
             cr,
-            progress_card.x,
-            progress_card.y,
-            progress_card.width,
-            progress_card.height,
-            self.CARD,
-            radius=self.CARD_RADIUS,
+            progress_bar.x,
+            progress_bar.y,
+            progress_bar.width,
+            progress_bar.height,
+            self.TRACK,
+            radius=progress_bar.height / 2,
         )
         show_progress = snapshot.status in ("Печать", "Пауза", "Занят", "Завершено", "Отменено")
         has_progress = show_progress and snapshot.progress is not None
         progress_text = f"{snapshot.progress:.0f}%" if has_progress else "—"
+        if has_progress:
+            progress = max(0, min(100, snapshot.progress)) / 100
+            progress_width = progress_bar.width * progress
+            if progress_width > 0:
+                self._rounded_box(
+                    cr,
+                    progress_bar.x,
+                    progress_bar.y,
+                    progress_width,
+                    progress_bar.height,
+                    self.PROGRESS_FILL,
+                    radius=min(progress_bar.height / 2, progress_width / 2),
+                )
         self._text(
             cr,
             progress_text,
-            *self.G.PROGRESS_TEXT,
+            *self.G.PROGRESS_LABEL_CENTER,
             22 if has_progress else 18,
-            self.ACCENT if has_progress else self.MUTED,
+            self.TEXT if has_progress else self.MUTED,
             bold=bool(has_progress),
+            anchor="center",
         )
-        self._set_source(cr, self.TRACK)
-        track = self.G.PROGRESS_TRACK
-        self._rounded_box(cr, track.x, track.y, track.width, track.height, self.TRACK, radius=track.height / 2)
-        if has_progress:
-            progress = max(0, min(100, snapshot.progress)) / 100
-            self._set_source(cr, self.ACCENT)
-            progress_width = max(track.height, track.width * progress)
-            self._rounded_box(
-                cr,
-                track.x,
-                track.y,
-                min(track.width, progress_width),
-                track.height,
-                self.ACCENT,
-                radius=track.height / 2,
-            )
 
         metric_cards = (
             (self.G.METRIC_CARDS[0], self.labels["remaining"], self._display_duration(snapshot.remaining)),
