@@ -1973,6 +1973,22 @@ class GtkSpoolCatalog:
         return True
 
 
+def _gradient_color_samples(
+    colors: tuple[tuple[int, int, int], ...], samples_per_transition: int
+) -> tuple[tuple[int, int, int], ...]:
+    """Interpolate evenly spaced RGB stops into a raster-friendly smooth gradient."""
+    if len(colors) < 2:
+        return colors
+    steps = max(1, samples_per_transition)
+    samples = []
+    for start, end in zip(colors, colors[1:]):
+        for index in range(steps):
+            fraction = index / steps
+            samples.append(tuple(round(a + (b - a) * fraction) for a, b in zip(start, end)))
+    samples.append(colors[-1])
+    return tuple(samples)
+
+
 class GtkOSD:
     """GTK3 frontend for the shared printer telemetry backend."""
 
@@ -2775,14 +2791,16 @@ class GtkOSD:
         colors: tuple[tuple[int, int, int], ...],
         radius: float,
     ) -> None:
-        """Paint an ACE multicolor spool as clipped vertical color bands."""
+        """Paint a smooth ACE multicolor gradient clipped to the rounded swatch."""
         if not colors:
             return
         cr.save()
         self._rounded_path(cr, x, y, width, height, radius)
         cr.clip()
-        band_width = width / len(colors)
-        for index, color in enumerate(colors):
+        samples_per_transition = max(1, math.ceil(width * 2 / (len(colors) - 1)))
+        samples = _gradient_color_samples(colors, samples_per_transition)
+        band_width = width / len(samples)
+        for index, color in enumerate(samples):
             self._set_source(cr, self._filament_surface(color))
             cr.rectangle(x + index * band_width, y, band_width + 0.5, height)
             cr.fill()

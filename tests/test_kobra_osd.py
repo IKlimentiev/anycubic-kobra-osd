@@ -32,6 +32,7 @@ from kobra_osd import (
     filament_color,
     filament_material,
     format_telemetry_details,
+    _gradient_color_samples,
     lan_status,
     lan_snapshot,
     parse_cinnamon_font_spec,
@@ -207,6 +208,16 @@ class FormattingTests(unittest.TestCase):
             details[0].slots[0].color_group,
             ((25, 70, 180), (210, 45, 80), (250, 190, 40)),
         )
+
+    def test_gradient_color_samples_interpolate_between_every_color_stop(self):
+        samples = _gradient_color_samples(((0, 0, 0), (255, 255, 255), (255, 0, 0)), 4)
+
+        self.assertEqual(len(samples), 9)
+        self.assertEqual(samples[0], (0, 0, 0))
+        self.assertEqual(samples[2], (128, 128, 128))
+        self.assertEqual(samples[4], (255, 255, 255))
+        self.assertEqual(samples[6], (255, 128, 128))
+        self.assertEqual(samples[-1], (255, 0, 0))
 
     def test_report_event_keeps_transient_protocol_state_and_feed(self):
         from anycubic_lan import parse_message
