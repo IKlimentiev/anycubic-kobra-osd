@@ -36,6 +36,7 @@ class AppConfig:
     geometry: str = "520x470+20+20"
     opacity: float = 0.94
     poll: int = 15
+    save_window_position: bool = True
     fullscreen: bool = False
     camera: bool = False
     notifications: bool = True
@@ -61,6 +62,7 @@ ENVIRONMENT_KEYS = {
     "geometry": "KOBRA_GEOMETRY",
     "opacity": "KOBRA_OPACITY",
     "poll": "KOBRA_POLL",
+    "save_window_position": "KOBRA_SAVE_WINDOW_POSITION",
     "fullscreen": "KOBRA_FULLSCREEN",
     "camera": "KOBRA_CAMERA",
     "notifications": "KOBRA_NOTIFICATIONS",
@@ -151,7 +153,7 @@ def coerce_setting(key: str, value: Any) -> Any:
         return result
     if key == "spool_low_threshold_grams":
         return _float_value(value, minimum=0.0, maximum=10_000.0)
-    if key in {"fullscreen", "camera", "notifications"}:
+    if key in {"fullscreen", "camera", "notifications", "save_window_position"}:
         return _bool_value(value)
     raise KeyError(key)
 

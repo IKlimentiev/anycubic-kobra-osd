@@ -468,7 +468,8 @@ OSD, не списывается автоматически: начало так
 используется принтер, выбранный текущим окном.
 
 Поддерживаются переменные окружения `KOBRA_MODE`, `KOBRA_IP`,
-`KOBRA_GEOMETRY`, `KOBRA_OPACITY`, `KOBRA_POLL`, `KOBRA_FULLSCREEN`,
+`KOBRA_GEOMETRY`, `KOBRA_OPACITY`, `KOBRA_POLL`, `KOBRA_SAVE_WINDOW_POSITION`,
+`KOBRA_FULLSCREEN`,
 `KOBRA_CAMERA`, `KOBRA_CAMERA_URL`, `KOBRA_LANGUAGE`, `KOBRA_LOG_LEVEL` и
 `KOBRA_SPOOL_LOW_THRESHOLD_GRAMS`. Для Cloud используются
 `ANYCUBIC_CLOUD_TOKEN`, `ANYCUBIC_CLOUD_AUTH_MODE`, `ANYCUBIC_CLOUD_REGION`,
@@ -568,6 +569,7 @@ IP можно задать через `KOBRA_IP`. URL камеры можно п
 - `--cloud-region international|china` — регион облачной учётной записи;
 - `--cloud-printer-id ID` или `--cloud-printer-name NAME` — выбор принтера в облаке;
 - `--geometry WIDTHxHEIGHT+X+Y` — размер и положение;
+- `--save-window-position` / `--no-save-window-position` — сохранять ли координаты после перемещения окна (по умолчанию включено; X11);
 - `--opacity 0.94` — прозрачность от 0.25 до 1.0; значение по умолчанию для
   новых настроек;
 - `--fullscreen` — полноэкранный режим на текущем мониторе;

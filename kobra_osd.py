@@ -450,6 +450,7 @@ class GtkSettingsDialog:
             "log_level": owner.args.log_level,
             "fullscreen": bool(owner.args.fullscreen),
             "camera": bool(owner.args.camera),
+            "save_window_position": bool(getattr(owner.args, "save_window_position", True)),
             "camera_quality": getattr(owner.args, "camera_quality", "high"),
             "history_retention_days": str(getattr(owner.args, "history_retention_days", 180)),
         }
@@ -731,12 +732,18 @@ class GtkSettingsDialog:
         notifications_check = self.Gtk.CheckButton(label=self.text["notifications"])
         notifications_check.set_active(bool(self.owner.args.notifications))
         notifications_check.get_style_context().add_class("kobra-check")
+        save_position_check = self.Gtk.CheckButton(label=self.text["save_window_position"])
+        save_position_check.set_active(bool(getattr(self.owner.args, "save_window_position", True)))
+        save_position_check.set_tooltip_text(self.text["save_window_position_hint"])
+        save_position_check.get_style_context().add_class("kobra-check")
         checks.pack_start(fullscreen_check, False, False, 0)
         checks.pack_start(camera_check, False, False, 0)
         checks.pack_start(notifications_check, False, False, 0)
+        checks.pack_start(save_position_check, False, False, 0)
         self._check_fullscreen = fullscreen_check
         self._check_camera = camera_check
         self._check_notifications = notifications_check
+        self._check_save_window_position = save_position_check
         self._advanced_visibility.append(checks)
         body.attach(checks, 0, row, 2, 1)
 
@@ -961,6 +968,7 @@ class GtkSettingsDialog:
             "poll": poll,
             "fullscreen": self._check_fullscreen.get_active(),
             "camera": self._check_camera.get_active() if mode == "lan" else False,
+            "save_window_position": self._check_save_window_position.get_active(),
             "camera_quality": self._combos["camera_quality"].get_active_id() or "high",
             "notifications": self._check_notifications.get_active(),
             "language": self._combos["language"].get_active_id() or "ru",
@@ -2053,6 +2061,9 @@ class GtkOSD:
         self.history_window: Any = None
         self.spools_window: Any = None
         self._closing = False
+        self._window_position_tracking = False
+        self._window_position_save_source: int | None = None
+        self._pending_window_position: tuple[int, int] | None = None
         self._updates: queue.Queue[Snapshot] = queue.Queue(maxsize=1)
         self._history_updates: queue.SimpleQueue[PrintRecord] = queue.SimpleQueue()
         self._notification_updates: queue.SimpleQueue[tuple[str, str, str]] = queue.SimpleQueue()
@@ -2121,11 +2132,13 @@ class GtkOSD:
         self.content_scroll.add(self.canvas)
         self.window.add(self.content_scroll)
         self.window.connect("delete-event", lambda *_args: self.close())
+        self.window.connect("configure-event", self._on_window_configure)
         self.window.add_events(self.Gdk.EventMask.BUTTON_PRESS_MASK)
         self.window.connect("button-press-event", self._header_drag_press)
         self.window.connect("key-press-event", self._key_press)
         self._apply_window_geometry()
         self.window.show_all()
+        self.GLib.timeout_add(700, self._enable_window_position_tracking)
         self._update_accessible_summary()
         self._position_accessible_controls()
         self.area.grab_focus()
@@ -2297,6 +2310,58 @@ class GtkOSD:
         self._window_requested_height = self.CAMERA_HEIGHT if self.args.camera else self.COMPACT_HEIGHT
         self._sync_display_size()
         move_window(self.window, 20, 20, wayland=self._wayland_session)
+
+    def _enable_window_position_tracking(self) -> bool:
+        if not self._closing:
+            self._window_position_tracking = True
+        return False
+
+    def _on_window_configure(self, _window: Any, event: Any) -> bool:
+        if (
+            not self._window_position_tracking
+            or self._closing
+            or self._wayland_session
+            or self.args.fullscreen
+            or not getattr(self.args, "save_window_position", True)
+        ):
+            return False
+        position = (int(event.x), int(event.y))
+        geometry = getattr(self.args, "geometry", "")
+        match = re.fullmatch(r"\d+x\d+([+-]\d+)([+-]\d+)", geometry)
+        if match and tuple(map(int, match.groups())) == position:
+            self._pending_window_position = None
+            if self._window_position_save_source is not None:
+                self.GLib.source_remove(self._window_position_save_source)
+                self._window_position_save_source = None
+            return False
+        self._pending_window_position = position
+        if self._window_position_save_source is not None:
+            self.GLib.source_remove(self._window_position_save_source)
+        self._window_position_save_source = self.GLib.timeout_add(350, self._persist_window_position)
+        return False
+
+    def _persist_window_position(self) -> bool:
+        self._window_position_save_source = None
+        position = self._pending_window_position
+        self._pending_window_position = None
+        if (
+            position is None
+            or self._closing
+            or self._wayland_session
+            or self.args.fullscreen
+            or not getattr(self.args, "save_window_position", True)
+        ):
+            return False
+        x, y = position
+        geometry = getattr(self.args, "geometry", "")
+        match = re.fullmatch(r"(\d+x\d+)(?:[+-]\d+){0,2}", geometry)
+        size = match.group(1) if match else f"{self.WIDTH}x{self._window_requested_height}"
+        self.args.geometry = f"{size}{x:+d}{y:+d}"
+        try:
+            save_settings({key: getattr(self.args, key, None) for key in CONFIG_KEYS})
+        except (OSError, ValueError) as exc:
+            LOGGER.warning("Cannot save window position: %s", exc)
+        return False
 
     def _display_layout(self) -> tuple[GridRect, GridRect, GridRect, int, int]:
         """Return the unified window, ACE and camera geometry for this snapshot."""
@@ -3854,6 +3919,11 @@ class GtkOSD:
     def close(self) -> None:
         if self._closing:
             return
+        if self._window_position_save_source is not None:
+            self.GLib.source_remove(self._window_position_save_source)
+            self._window_position_save_source = None
+        if self._pending_window_position is not None:
+            self._persist_window_position()
         self._closing = True
         if self.settings_window is not None:
             self.settings_window.destroy()
@@ -4106,6 +4176,10 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     )
     camera.add_argument("--no-camera", dest="camera", action="store_false")
     parser.set_defaults(camera=bool(default("camera", False)))
+    position_saving = parser.add_mutually_exclusive_group()
+    position_saving.add_argument("--save-window-position", dest="save_window_position", action="store_true")
+    position_saving.add_argument("--no-save-window-position", dest="save_window_position", action="store_false")
+    parser.set_defaults(save_window_position=bool(default("save_window_position", True)))
     notifications = parser.add_mutually_exclusive_group()
     notifications.add_argument("--notifications", dest="notifications", action="store_true")
     notifications.add_argument("--no-notifications", dest="notifications", action="store_false")
