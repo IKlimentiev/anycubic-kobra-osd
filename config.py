@@ -32,6 +32,7 @@ class AppConfig:
     cloud_printer_id: int | None = None
     cloud_printer_name: str | None = None
     camera_url: str = ""
+    camera_quality: str = "high"
     geometry: str = "520x470+20+20"
     opacity: float = 0.94
     poll: int = 15
@@ -56,6 +57,7 @@ ENVIRONMENT_KEYS = {
     "cloud_printer_id": "ANYCUBIC_CLOUD_PRINTER_ID",
     "cloud_printer_name": "ANYCUBIC_CLOUD_PRINTER_NAME",
     "camera_url": "KOBRA_CAMERA_URL",
+    "camera_quality": "KOBRA_CAMERA_QUALITY",
     "geometry": "KOBRA_GEOMETRY",
     "opacity": "KOBRA_OPACITY",
     "poll": "KOBRA_POLL",
@@ -70,6 +72,7 @@ CHOICES = {
     "mode": {"lan", "cloud"},
     "cloud_auth_mode": {"web", "slicer", "android"},
     "cloud_region": {"international", "china"},
+    "camera_quality": {"economy", "balanced", "high"},
     "language": {"ru", "en"},
     "log_level": {"DEBUG", "INFO", "WARNING", "ERROR"},
 }

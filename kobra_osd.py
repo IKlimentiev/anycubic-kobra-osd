@@ -450,6 +450,7 @@ class GtkSettingsDialog:
             "log_level": owner.args.log_level,
             "fullscreen": bool(owner.args.fullscreen),
             "camera": bool(owner.args.camera),
+            "camera_quality": getattr(owner.args, "camera_quality", "high"),
             "history_retention_days": str(getattr(owner.args, "history_retention_days", 180)),
         }
         self._entries: dict[str, Any] = {}
@@ -679,6 +680,11 @@ class GtkSettingsDialog:
         row = self._row(body, row, self.text["poll"], poll_entry)
         opacity_entry = self._entry("opacity", self.owner.args.opacity)
         row = self._row(body, row, self.text["opacity"], opacity_entry)
+        camera_quality = self._combo(
+            "camera_quality",
+            tuple((quality, self.text[f"camera_quality_{quality}"]) for quality in ("economy", "balanced", "high")),
+        )
+        row = self._row(body, row, self.text["camera_quality"], camera_quality, self._lan_visibility)
 
         self._advanced_button = self.Gtk.Button(label=f"{self.text['advanced']}  ▸")
         self._advanced_button.get_style_context().add_class("kobra-advanced")
@@ -955,6 +961,7 @@ class GtkSettingsDialog:
             "poll": poll,
             "fullscreen": self._check_fullscreen.get_active(),
             "camera": self._check_camera.get_active() if mode == "lan" else False,
+            "camera_quality": self._combos["camera_quality"].get_active_id() or "high",
             "notifications": self._check_notifications.get_active(),
             "language": self._combos["language"].get_active_id() or "ru",
             "log_level": self._combos["log_level"].get_active_id() or "INFO",
@@ -2062,6 +2069,10 @@ class GtkOSD:
         self._notification_ever_connected = False
         self._camera_frames: queue.Queue[bytes] = queue.Queue(maxsize=2)
         self._camera_pixbuf: Any = None
+        self._camera_pixbuf_offset = (0, 0)
+        self._camera_resolution: tuple[int, int] | None = None
+        self._camera_frame_times: deque[float] = deque(maxlen=60)
+        self._last_camera_badge_refresh = 0.0
         self._camera_visible = True
         self._last_snapshot_at: float | None = None
         self._live_samples: deque[tuple[float, float | None, float | None, float | None, float | None, float | None]] = deque(maxlen=240)
@@ -2133,9 +2144,8 @@ class GtkOSD:
             )
 
     def _install_timers(self) -> None:
-        # Camera frames are produced at 10 FPS; poll the bounded queue twice
-        # as often so a newly decoded frame is shown with minimal latency.
-        self.GLib.timeout_add(50 if self.args.camera else 100, self._drain_updates)
+        # Refresh the bounded camera queue often enough for the 30 FPS profile.
+        self.GLib.timeout_add(33 if self.args.camera else 100, self._drain_updates)
         self.GLib.timeout_add(1000, self._tick_draw)
         self.GLib.timeout_add(1500, self._keep_on_top)
 
@@ -2365,7 +2375,7 @@ class GtkOSD:
 
         def camera_factory(stop_event: threading.Event, publish: Callable[[bytes], None]) -> CameraStream:
             url = getattr(self.args, "camera_url", "") or f"http://{self.args.ip}:18088/flv"
-            return CameraStream(url, publish, stop_event)
+            return CameraStream(url, publish, stop_event, getattr(self.args, "camera_quality", "high"))
 
         self._workers = WorkerController(
             self.args,
@@ -2526,9 +2536,36 @@ class GtkOSD:
                 loader.write(latest_frame)
                 loader.close()
                 pixbuf = loader.get_pixbuf()
-                self._camera_pixbuf = pixbuf.copy() if pixbuf is not None else None
+                if pixbuf is not None:
+                    source_width = pixbuf.get_width()
+                    source_height = pixbuf.get_height()
+                    self._camera_resolution = (source_width, source_height)
+                    scale = min(self.G.CAMERA.width / source_width, self.G.CAMERA.height / source_height)
+                    display_width = max(1, round(source_width * scale))
+                    display_height = max(1, round(source_height * scale))
+                    if (display_width, display_height) == (source_width, source_height):
+                        self._camera_pixbuf = pixbuf.copy()
+                    else:
+                        self._camera_pixbuf = pixbuf.scale_simple(
+                            display_width,
+                            display_height,
+                            self.GdkPixbuf.InterpType.HYPER,
+                        )
+                    self._camera_pixbuf_offset = (
+                        (self.G.CAMERA.width - display_width) // 2,
+                        (self.G.CAMERA.height - display_height) // 2,
+                    )
+                    self._camera_frame_times.append(time.monotonic())
             except Exception as exc:
                 LOGGER.debug("Cannot decode camera frame: %s", exc)
+        badge_refresh_time = time.monotonic()
+        if (
+            self.args.camera
+            and self._camera_resolution is not None
+            and badge_refresh_time - self._last_camera_badge_refresh >= 0.5
+        ):
+            changed = True
+            self._last_camera_badge_refresh = badge_refresh_time
         if changed:
             self.area.queue_draw()
         return not self._closing
@@ -3445,14 +3482,38 @@ class GtkOSD:
                 self._set_source(cr, "#000000")
                 cr.paint()
                 if self._camera_pixbuf is not None:
-                    self.Gdk.cairo_set_source_pixbuf(cr, self._camera_pixbuf, camera.x, camera.y)
+                    offset_x, offset_y = self._camera_pixbuf_offset
+                    self.Gdk.cairo_set_source_pixbuf(
+                        cr,
+                        self._camera_pixbuf,
+                        camera.x + offset_x,
+                        camera.y + offset_y,
+                    )
                     cr.paint()
                 cr.restore()
+                if self._camera_resolution is not None:
+                    width, height = self._camera_resolution
+                    fps = self._camera_display_fps()
+                    fps_text = f"{fps} FPS" if fps is not None else "— FPS"
+                    badge = f"{width}×{height} · {fps_text}"
+                    badge_width = 144
+                    badge_height = 23
+                    badge_x = camera.right - badge_width - 8
+                    badge_y = camera.y + 8
+                    self._rounded_box(cr, badge_x, badge_y, badge_width, badge_height, "#121921", radius=5)
+                    self._text(cr, badge, badge_x + 7, badge_y + 5, 9, "#F4F6F8", bold=True)
                 self._rounded_path(cr, camera.x, camera.y, camera.width, camera.height, self.CARD_RADIUS)
                 self._set_source(cr, self.BORDER)
                 cr.set_line_width(1)
                 cr.stroke()
         return False
+
+    def _camera_display_fps(self) -> int | None:
+        now = time.monotonic()
+        recent = [sample for sample in self._camera_frame_times if now - sample <= 1.5]
+        if len(recent) < 2 or recent[-1] <= recent[0]:
+            return None
+        return round((len(recent) - 1) / (recent[-1] - recent[0]))
 
     def _button_press(self, _widget: Any, event: Any) -> bool:
         if event.button != 1:
@@ -4021,6 +4082,12 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     )
     parser.add_argument("--geometry", default=default("geometry", "520x470+20+20"))
     parser.add_argument("--camera-url", default=default("camera_url", ""), help="URL локального видеопотока")
+    parser.add_argument(
+        "--camera-quality",
+        choices=("economy", "balanced", "high"),
+        default=default("camera_quality", "high"),
+        help="ограничение качества превью: экономичное, сбалансированное или высокое",
+    )
     parser.add_argument("--opacity", type=float, default=default("opacity", 0.94))
     parser.add_argument("--poll", type=int, default=default("poll", 15))
     parser.add_argument(

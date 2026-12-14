@@ -19,7 +19,12 @@ from observability import RuntimeMetrics
 LOGGER = logging.getLogger(__name__)
 CAMERA_WIDTH = 460
 CAMERA_HEIGHT = 259
-CAMERA_FPS = 15
+DEFAULT_CAMERA_QUALITY = "high"
+CAMERA_QUALITY_MODES = {
+    "economy": (640, 360, 10),
+    "balanced": (1280, 720, 15),
+    "high": (1920, 1080, 30),
+}
 MAX_CAMERA_PIXELS = 1920 * 1080
 MAX_PPM_TOKEN_BYTES = 64
 MAX_PPM_COMMENT_BYTES = 1024
@@ -84,8 +89,18 @@ def capture_camera_snapshot(url: str, destination: Path, *, timeout: float = 15.
             temp_path.unlink(missing_ok=True)
 
 
-def build_camera_command(url: str) -> list[str]:
-    """Build a bounded, non-interactive ffmpeg command."""
+def build_camera_command(url: str, quality: str = DEFAULT_CAMERA_QUALITY) -> list[str]:
+    """Build a bounded ffmpeg command for one preview quality ceiling."""
+    try:
+        width, height, max_fps = CAMERA_QUALITY_MODES[quality]
+    except KeyError as exc:
+        raise ValueError(f"unsupported camera quality: {quality!r}") from exc
+    frame_interval = f"{1 / max_fps:.6f}".rstrip("0").rstrip(".")
+    video_filter = (
+        f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{frame_interval})',"
+        f"scale=w='min(iw,{width})':h='min(ih,{height})':"
+        "force_original_aspect_ratio=decrease:flags=lanczos"
+    )
     return [
         "ffmpeg",
         "-hide_banner",
@@ -95,7 +110,9 @@ def build_camera_command(url: str) -> list[str]:
         "-i",
         url,
         "-vf",
-        f"fps={CAMERA_FPS},scale={CAMERA_WIDTH}:{CAMERA_HEIGHT}:force_original_aspect_ratio=decrease:flags=lanczos,pad={CAMERA_WIDTH}:{CAMERA_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black",
+        video_filter,
+        "-fps_mode",
+        "passthrough",
         "-f",
         "image2pipe",
         "-vcodec",
@@ -163,16 +180,23 @@ def read_ppm_frame(stream: Any) -> bytes | None:
 class CameraStream:
     """Decode the printer's local FLV camera stream into PPM frames."""
 
-    def __init__(self, url: str, publish: Callable[[bytes], None], stop_event: threading.Event):
+    def __init__(
+        self,
+        url: str,
+        publish: Callable[[bytes], None],
+        stop_event: threading.Event,
+        quality: str = DEFAULT_CAMERA_QUALITY,
+    ):
         self.url = url
         self.publish = publish
         self.stop_event = stop_event
+        self.quality = quality
         self.process: subprocess.Popen[bytes] | None = None
         self.last_error: CameraError | None = None
         self.metrics: RuntimeMetrics | None = None
 
     def run(self) -> None:
-        command = build_camera_command(self.url)
+        command = build_camera_command(self.url, self.quality)
         while not self.stop_event.is_set():
             try:
                 self.process = subprocess.Popen(

@@ -738,11 +738,13 @@ class FormattingTests(unittest.TestCase):
             read_ppm_frame(io.BytesIO(oversized_token))
 
     def test_camera_command_is_noninteractive_and_bounded(self):
-        command = build_camera_command("http://printer:18088/flv")
+        command = build_camera_command("http://printer:18088/flv", "high")
         self.assertIn("-nostdin", command)
-        self.assertIn("fps=15", command[command.index("-vf") + 1])
-        self.assertIn("scale=460:259", command[command.index("-vf") + 1])
+        self.assertIn("0.033333", command[command.index("-vf") + 1])
+        self.assertIn("min(iw,1920)", command[command.index("-vf") + 1])
+        self.assertIn("min(ih,1080)", command[command.index("-vf") + 1])
         self.assertIn("flags=lanczos", command[command.index("-vf") + 1])
+        self.assertEqual(command[command.index("-fps_mode") + 1], "passthrough")
         self.assertEqual(command[command.index("-i") + 1], "http://printer:18088/flv")
 
     def test_worker_controller_stops_a_monitor_generation(self):
