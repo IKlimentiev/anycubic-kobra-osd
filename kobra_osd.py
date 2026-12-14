@@ -2360,7 +2360,9 @@ class GtkOSD:
         size = match.group(1) if match else f"{self.WIDTH}x{self._window_requested_height}"
         self.args.geometry = f"{size}{x:+d}{y:+d}"
         try:
-            save_settings({key: getattr(self.args, key, None) for key in CONFIG_KEYS})
+            settings = load_settings()
+            settings["geometry"] = self.args.geometry
+            save_settings(settings)
         except (OSError, ValueError) as exc:
             LOGGER.warning("Cannot save window position: %s", exc)
         return False
