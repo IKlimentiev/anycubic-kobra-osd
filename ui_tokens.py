@@ -56,25 +56,25 @@ class LayoutGrid:
     NOTICE_PADDING = 16
     NOTICE_SIZE = (460, 210)
 
-    PANEL = GridRect(10, 10, 500, 466)
+    PANEL = GridRect(10, 10, 500, 474)
     SETTINGS_HIT = GridRect(334, 14, 32, 32)
     HISTORY_HIT = GridRect(290, 14, 32, 32)
     CONTROLS_HIT = GridRect(246, 14, 32, 32)
     CLOSE_HIT = GridRect(474, 14, 32, 32)
     STATUS = GridRect(374, 20, 96, 24)
     METRIC_CARDS = (
-        GridRect(30, 160, 224, 56),
-        GridRect(266, 160, 224, 56),
-        GridRect(30, 228, 224, 56),
-        GridRect(266, 228, 224, 56),
+        GridRect(30, 168, 224, 56),
+        GridRect(266, 168, 224, 56),
+        GridRect(30, 236, 224, 56),
+        GridRect(266, 236, 224, 56),
     )
     BOTTOM_CARDS = (
-        GridRect(30, 296, 144, 56),
-        GridRect(186, 296, 148, 56),
-        GridRect(346, 296, 144, 56),
+        GridRect(30, 304, 144, 56),
+        GridRect(186, 304, 148, 56),
+        GridRect(346, 304, 144, 56),
     )
-    ACE = GridRect(30, 364, 460, 100)
-    CAMERA = GridRect(30, 504, 460, 259)
+    ACE = GridRect(30, 372, 460, 100)
+    CAMERA = GridRect(30, 512, 460, 259)
 
     HEADER_CENTER_Y = 30
     HEADER_DRAG_HEIGHT = 56
@@ -83,9 +83,9 @@ class LayoutGrid:
     JOB = (CONTENT_X, 58)
     META = (CONTENT_X, 86)
     FRESHNESS = (CONTENT_RIGHT, 86)
-    PROGRESS_CARD = GridRect(CONTENT_X, 106, CONTENT_WIDTH, 44)
-    PROGRESS_TEXT = (PROGRESS_CARD.x + 14, 110)
-    PROGRESS_TRACK = GridRect(PROGRESS_CARD.x + 14, 138, PROGRESS_CARD.width - 28, 8)
+    PROGRESS_CARD = GridRect(CONTENT_X, 106, CONTENT_WIDTH, 52)
+    PROGRESS_TEXT = (PROGRESS_CARD.x + 14, 112)
+    PROGRESS_TRACK = GridRect(PROGRESS_CARD.x + 14, 144, PROGRESS_CARD.width - 28, 8)
     PROGRESS_CARD_GAP = 10
     CARD_TEXT_INSET_X = 14
     CARD_LABEL_TOP = 8
