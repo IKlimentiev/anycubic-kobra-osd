@@ -34,6 +34,7 @@ class OperationsContractTests(unittest.TestCase):
             "camera",
             "config",
             "domain",
+            "desktop_integration",
             "errors",
             "legacy_tk",
             "kobra_osd",

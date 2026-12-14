@@ -1036,5 +1036,17 @@ network-failure recovery, список файлов и события завер
 - [x] Передавать процент активной печати и паузы в Cinnamon через необязательный
   `XApp.set_window_progress(window, 0..100)`. Индикатор очищается при неизвестном
   прогрессе, завершении, потере связи, устаревших данных и закрытии окна; без
-  libxapp приложение продолжает работать без этой функции. Снять `SKIP_TASKBAR`
-  с окна, сохранив `SKIP_PAGER`, чтобы Cinnamon показывал значок OSD в панели.
+  libxapp приложение продолжает работать без этой функции.
+- [x] Оставить OSD доступным в списке задач и установить freedesktop application
+  ID `io.github.kobra_s1_osd`, совпадающий с именем desktop entry. GTK получает
+  этот ID до создания окон, чтобы корректно ассоциировать приложение с ярлыком
+  и на Wayland.
+- [x] Дополнить Cinnamon API протоколом Unity LauncherEntry через session D-Bus.
+  Plasma и совместимые доки могут показывать прогресс без libxapp. Обычная
+  GNOME Shell не предоставляет стандартный индикатор прогресса; Dash-to-Dock
+  поддерживает этот протокол. Совместимость подтверждена исходниками/документацией,
+  проверка живого GUI в KDE и GNOME в этой среде не проводилась. Источники:
+  [GTK application ID](https://docs.gtk.org/gtk4/migrating-3to4.html),
+  [Desktop Entry ID](https://specifications.freedesktop.org/desktop-entry/latest-single/),
+  [Plasma changelog](https://kde.org/announcements/changelogs/plasma/6/6.3.5-6.3.90/),
+  [Dash-to-Dock LauncherEntry](https://github.com/ubuntu/dash-to-dock/blob/master/launcherAPI.js).

@@ -34,6 +34,7 @@ from config import (
     setting_default,
 )
 from desktop_notifications import DesktopNotifier
+from desktop_integration import APPLICATION_ID, UnityLauncherProgress
 from domain import (
     Snapshot,
     ace_details,  # noqa: F401 - compatibility re-export
@@ -117,6 +118,19 @@ from worker_runtime import WorkerController
 
 
 LOGGER = logging.getLogger(__name__)
+_DESKTOP_IDENTITY_CONFIGURED = False
+_AUTO_LAUNCHER_PROGRESS = object()
+
+
+def configure_desktop_identity(glib: Any) -> None:
+    """Set the freedesktop application ID before GTK creates its first window."""
+    global _DESKTOP_IDENTITY_CONFIGURED
+    if _DESKTOP_IDENTITY_CONFIGURED:
+        return
+    glib.set_prgname(APPLICATION_ID)
+    glib.set_application_name("Kobra S1 OSD")
+    _DESKTOP_IDENTITY_CONFIGURED = True
+
 
 try:
     APP_VERSION = package_version("kobra-s1-osd")
@@ -2045,9 +2059,21 @@ class GtkOSD:
     PILL_RADIUS = OSD.PILL_RADIUS
     G = OSD.GRID
 
-    def __init__(self, args: argparse.Namespace, *, history_path: Path | None = None):
+    def __init__(
+        self,
+        args: argparse.Namespace,
+        *,
+        history_path: Path | None = None,
+        launcher_progress: Any = _AUTO_LAUNCHER_PROGRESS,
+    ):
         self.Gtk, self.Gdk, self.GdkPixbuf, self.GLib, self.Pango, self.PangoCairo = load_gtk_modules()
+        configure_desktop_identity(self.GLib)
         self._xapp = load_xapp_module()
+        self._unity_launcher = (
+            UnityLauncherProgress.connect(self.GLib, APPLICATION_ID)
+            if launcher_progress is _AUTO_LAUNCHER_PROGRESS
+            else launcher_progress
+        )
         self._taskbar_progress_value: int | None = None
         self.args = args
         self.language = args.language
@@ -2066,11 +2092,10 @@ class GtkOSD:
         self.window.set_app_paintable(True)
         self._set_keep_above(self.window, True)
         self.window.set_property("opacity", args.opacity)
-        # Cinnamon marks UTILITY windows SKIP_TASKBAR, which also prevents the
-        # libxapp progress overlay from appearing in the panel's window list.
+        # Keep the OSD available in task lists on different desktop shells.
         self.window.set_type_hint(self.Gdk.WindowTypeHint.NORMAL)
         self.window.set_skip_taskbar_hint(False)
-        self.window.set_skip_pager_hint(True)
+        self.window.set_skip_pager_hint(False)
         screen = self.Gdk.Screen.get_default()
         if screen is not None:
             visual = screen.get_rgba_visual()
@@ -2197,8 +2222,8 @@ class GtkOSD:
         return True
 
     def _sync_taskbar_progress(self) -> None:
-        """Publish fresh print progress for Cinnamon's window-list applets."""
-        if self._xapp is None:
+        """Publish fresh print progress through any available desktop adapter."""
+        if self._xapp is None and self._unity_launcher is None:
             return
 
         desired: int | None = None
@@ -2224,18 +2249,20 @@ class GtkOSD:
                     if progress is not None:
                         desired = int(round(progress))
 
-        # libxapp treats zero as a request to remove the progress indicator.
-        applied = desired or 0
-        if applied == self._taskbar_progress_value:
-            return
-        try:
-            self._xapp.set_window_progress(self.window, applied)
-        except Exception as exc:  # noqa: BLE001 - optional desktop integration must not break the OSD
-            LOGGER.warning("Cannot update Cinnamon taskbar progress: %s", type(exc).__name__)
-            self._xapp = None
-            self._taskbar_progress_value = None
-            return
-        self._taskbar_progress_value = applied
+        if self._xapp is not None:
+            # libxapp treats zero as a request to remove the progress indicator.
+            applied = desired or 0
+            if applied != self._taskbar_progress_value:
+                try:
+                    self._xapp.set_window_progress(self.window, applied)
+                except Exception as exc:  # noqa: BLE001 - optional integration must not break the OSD
+                    LOGGER.warning("Cannot update Cinnamon taskbar progress: %s", type(exc).__name__)
+                    self._xapp = None
+                    self._taskbar_progress_value = None
+                else:
+                    self._taskbar_progress_value = applied
+        if self._unity_launcher is not None:
+            self._unity_launcher.set_progress(desired, owner=self)
 
     def _workarea_height(self) -> int:
         display = self.Gdk.Display.get_default()
@@ -4202,6 +4229,8 @@ class GtkOSD:
                 self._xapp.set_window_progress(self.window, 0)
             except Exception as exc:  # noqa: BLE001 - closing must not depend on the optional integration
                 LOGGER.debug("Cannot clear Cinnamon taskbar progress: %s", type(exc).__name__)
+        if self._unity_launcher is not None:
+            self._unity_launcher.set_progress(None, owner=self)
         if self.settings_window is not None:
             self.settings_window.destroy()
             self.settings_window = None
@@ -4967,7 +4996,10 @@ def main() -> None:
     if args.ip in additional_ips:
         parser.error("--ip и --additional-ip должны указывать разные принтеры")
     args.multi_printer = bool(additional_ips)
-    apps = [GtkOSD(args)]
+    _, _, _, glib, _, _ = load_gtk_modules()
+    configure_desktop_identity(glib)
+    launcher_progress = UnityLauncherProgress.connect(glib, APPLICATION_ID)
+    apps = [GtkOSD(args, launcher_progress=launcher_progress)]
     geometry_match = re.fullmatch(r"(\d+x\d+)([+-]\d+)?([+-]\d+)?", args.geometry)
     dimensions = geometry_match.group(1) if geometry_match else "520x470"
     base_x = int(geometry_match.group(2) or "+20") if geometry_match else 20
@@ -4977,7 +5009,13 @@ def main() -> None:
             device_args = copy.copy(args)
             device_args.ip = ip
             device_args.geometry = f"{dimensions}+{base_x + 540 * index}+{base_y + 24 * index}"
-            apps.append(GtkOSD(device_args, history_path=printer_history_path(ip)))
+            apps.append(
+                GtkOSD(
+                    device_args,
+                    history_path=printer_history_path(ip),
+                    launcher_progress=launcher_progress,
+                )
+            )
     except Exception:
         for app in apps:
             app.close()

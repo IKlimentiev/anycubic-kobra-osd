@@ -130,14 +130,20 @@ OSD не вызывает ACEPRO-команды и не меняет состо�
 
 Для запуска из меню приложений после установки выполните
 `bash scripts/install-desktop-entry.sh`. Удалите ярлык файлом
-`$XDG_DATA_HOME/applications/kobra-s1-osd.desktop` (обычно
-`~/.local/share/applications/kobra-s1-osd.desktop`). Это работает в
-совместимых Linux desktop-средах и не требует Cinnamon.
+`$XDG_DATA_HOME/applications/io.github.kobra_s1_osd.desktop` (обычно
+`~/.local/share/applications/io.github.kobra_s1_osd.desktop`). Этот ID также
+помогает GNOME и Plasma сопоставлять окно с ярлыком в Wayland.
 Для автозапуска при входе в сессию используйте
 `bash scripts/install-desktop-entry.sh --autostart`; ярлык будет записан в
-`$XDG_CONFIG_HOME/autostart/kobra-s1-osd.desktop` (обычно
-`~/.config/autostart/kobra-s1-osd.desktop`). Удалите этот файл, чтобы отключить
+`$XDG_CONFIG_HOME/autostart/io.github.kobra_s1_osd.desktop` (обычно
+`~/.config/autostart/io.github.kobra_s1_osd.desktop`). Удалите этот файл, чтобы отключить
 автозапуск.
+
+Панель Cinnamon получает процент через libxapp; Plasma и некоторые панели и
+доки (включая GNOME Dash-to-Dock) получают его через Unity LauncherEntry по
+D-Bus. В обычной оболочке GNOME без расширения процент на значке не
+поддерживается. Все варианты остаются необязательными: окно и мониторинг
+работают и без этих API.
 
 В X11 приложение запрашивает координаты и положение поверх окон. В Wayland
 эти решения принадлежат композитору: он может выбрать положение сам, а режим
@@ -750,14 +756,21 @@ python3 -m venv .venv
 
 To add the launcher to the desktop applications menu, run
 `bash scripts/install-desktop-entry.sh`. Remove
-`$XDG_DATA_HOME/applications/kobra-s1-osd.desktop` (usually
-`~/.local/share/applications/kobra-s1-osd.desktop`) to uninstall the launcher.
-This uses the standard Linux desktop entry and does not require Cinnamon.
+`$XDG_DATA_HOME/applications/io.github.kobra_s1_osd.desktop` (usually
+`~/.local/share/applications/io.github.kobra_s1_osd.desktop`) to uninstall the launcher.
+The matching application ID lets GNOME and Plasma associate the window with
+this launcher on Wayland.
 To start the app automatically when logging in, run
 `bash scripts/install-desktop-entry.sh --autostart`; it writes to
-`$XDG_CONFIG_HOME/autostart/kobra-s1-osd.desktop` (usually
-`~/.config/autostart/kobra-s1-osd.desktop`). Remove that file to disable
+`$XDG_CONFIG_HOME/autostart/io.github.kobra_s1_osd.desktop` (usually
+`~/.config/autostart/io.github.kobra_s1_osd.desktop`). Remove that file to disable
 autostart.
+
+Cinnamon receives print progress through libxapp. Plasma and some docks,
+including GNOME Dash-to-Dock, receive it through the Unity LauncherEntry D-Bus
+protocol. GNOME Shell without a dock extension has no standard launcher
+progress display. The app and printer monitor continue to work when these
+optional APIs are unavailable.
 
 On X11 the app requests its saved position and an above-windows state. On
 Wayland the compositor controls placement and stacking; enable always-on-top in

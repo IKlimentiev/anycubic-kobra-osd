@@ -53,6 +53,7 @@ py-modules = [
     "camera",
     "config",
     "desktop_notifications",
+    "desktop_integration",
     "domain",
     "errors",
     "font_utils",
