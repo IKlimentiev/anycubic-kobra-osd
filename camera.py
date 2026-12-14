@@ -95,7 +95,10 @@ def build_camera_command(url: str, quality: str = DEFAULT_CAMERA_QUALITY) -> lis
         width, height, max_fps = CAMERA_QUALITY_MODES[quality]
     except KeyError as exc:
         raise ValueError(f"unsupported camera quality: {quality!r}") from exc
-    frame_interval = f"{1 / max_fps:.6f}".rstrip("0").rstrip(".")
+    # Keep a tiny tolerance below the mathematical interval: rounding 1/15
+    # to six decimals gives 0.066667, which skips every other eligible frame
+    # on a 30 FPS source and silently reduces the balanced profile to 10 FPS.
+    frame_interval = f"{1 / max_fps - 1e-9:.9f}".rstrip("0").rstrip(".")
     video_filter = (
         f"select='isnan(prev_selected_t)+gte(t-prev_selected_t,{frame_interval})',"
         f"scale=w='min(iw,{width})':h='min(ih,{height})':"

@@ -257,6 +257,54 @@ class RawAceColorTests(unittest.TestCase):
         solid = _apply_ace_color_groups(snapshot, cache)
         self.assertEqual(solid.ace_details[0].slots[0].color_group, ())
 
+    def test_partial_and_malformed_reports_preserve_palettes_by_box_and_slot(self):
+        from anycubic_lan import parse_message
+
+        def remember(cache, slots):
+            report = parse_message(
+                {
+                    "type": "multi_color_box",
+                    "action": "report",
+                    "state": "success",
+                    "data": {"multi_color_box": [{"id": 7, "slots": slots}]},
+                }
+            )
+            _remember_ace_color_groups(cache, report)
+
+        first = [[25, 70, 180, 255], [210, 45, 80, 255], [250, 190, 40, 255]]
+        second = [[10, 160, 50, 255], [40, 90, 210, 255]]
+        updated = [[140, 30, 200, 255], [250, 220, 30, 255]]
+        cache = {}
+        remember(cache, [{"index": 0, "color_group": first}, {"index": 1, "color_group": second}])
+
+        # A state fragment with no palette is not a request to clear it.
+        remember(cache, [{"index": 0, "color": [25, 70, 180]}])
+        # A malformed non-empty palette must not replace the last valid one.
+        remember(cache, [{"index": 0, "color_group": ["not-an-rgb-color"]}])
+
+        snapshot = lan_snapshot(
+            {
+                "ace_boxes": [
+                    {"id": 8, "slots": [{"index": 0}]},
+                    {"id": 7, "slots": [{"index": 0}, {"index": 1}]},
+                ]
+            }
+        )
+        colored = _apply_ace_color_groups(snapshot, cache)
+        self.assertEqual(colored.ace_details[1].slots[0].color_group, ((25, 70, 180), (210, 45, 80), (250, 190, 40)))
+        self.assertEqual(colored.ace_details[1].slots[1].color_group, ((10, 160, 50), (40, 90, 210)))
+
+        remember(cache, [{"index": 0, "color_group": updated}])
+        updated_snapshot = _apply_ace_color_groups(snapshot, cache)
+        self.assertEqual(updated_snapshot.ace_details[1].slots[0].color_group, ((140, 30, 200), (250, 220, 30)))
+        self.assertEqual(updated_snapshot.ace_details[1].slots[1].color_group, ((10, 160, 50), (40, 90, 210)))
+
+        # Only an explicit empty list clears that slot; its neighbour survives.
+        remember(cache, [{"index": 0, "color_group": []}])
+        cleared_snapshot = _apply_ace_color_groups(snapshot, cache)
+        self.assertEqual(cleared_snapshot.ace_details[1].slots[0].color_group, ())
+        self.assertEqual(cleared_snapshot.ace_details[1].slots[1].color_group, ((10, 160, 50), (40, 90, 210)))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from config import config_from_mapping, load_settings, migrate_settings, save_settings, setting_default
-from camera import CameraStream
+from camera import CAMERA_QUALITY_MODES, CameraStream
 from localization import SETTINGS_TEXT
 from kobra_osd import (
     GTK_CSS,
@@ -746,6 +746,21 @@ class FormattingTests(unittest.TestCase):
         self.assertIn("flags=lanczos", command[command.index("-vf") + 1])
         self.assertEqual(command[command.index("-fps_mode") + 1], "passthrough")
         self.assertEqual(command[command.index("-i") + 1], "http://printer:18088/flv")
+
+    def test_camera_quality_labels_match_all_processing_limits(self):
+        for quality, (width, height, fps) in CAMERA_QUALITY_MODES.items():
+            command = build_camera_command("http://printer/live", quality)
+            video_filter = command[command.index("-vf") + 1]
+            interval = float(video_filter.partition("gte(t-prev_selected_t,")[2].partition(")")[0])
+            with self.subTest(quality=quality):
+                self.assertGreater(interval, 1 / fps - 1e-8)
+                self.assertLess(interval, 1 / fps)
+                self.assertIn(f"min(iw,{width})", video_filter)
+                self.assertIn(f"min(ih,{height})", video_filter)
+                for language in ("ru", "en"):
+                    label = SETTINGS_TEXT[language][f"camera_quality_{quality}"]
+                    self.assertIn(f"{width}×{height}", label)
+                    self.assertIn(f"{fps} FPS", label)
 
     def test_worker_controller_stops_a_monitor_generation(self):
         stopped = threading.Event()

@@ -28,6 +28,44 @@ LAN raw reports are observed before the library merges them. This preserves
 short-lived events such as filament feeding and nozzle purging, which are not
 stored as persistent fields in `PrinterState`.
 
+## Gradient and camera end-to-end checks
+
+Repeated code-and-fixture audit on 2026-12-14 (no live printer query):
+
+| Received value | Ingest and normalization | What the user sees | Guard against data loss |
+| --- | --- | --- | --- |
+| LAN ACE slot `color_group` | `_ObservedLanClient` parses the raw report before the LAN library; `telemetry._remember_ace_color_groups` caches by physical box ID and slot index; `domain.lan_snapshot` builds `ace_details`; `_apply_ace_color_groups` overlays raw palettes | GTK ACE cells render interpolated color stops; detail text lists slot/material/status metadata | A partial report updates only fields it contains. Missing, null, and malformed palettes preserve the last valid value; only explicit `[]` clears that slot. |
+| Cloud ACE slot `color_group` | `domain.cloud_ace_boxes` carries the field into `ace_details`; `filament_color_group` validates and converts RGB/RGBA stops | Same GTK ACE gradient renderer | Unit coverage verifies the Cloud adapter and normalized stops. |
+| Camera quality selection | Settings/CLI value -> `CAMERA_QUALITY_MODES` -> FFmpeg width/height and frame-interval filter -> bounded PPM decoder | Badge reads dimensions from decoded PPM frames, then shows the actual recent frame-update rate | Automated checks compare all three mode caps with RU/EN labels; local FFmpeg smoke checks effective dimensions/FPS and no upscaling. |
+
+The compact GTK HUD can draw up to four ACE units and four slots per unit.
+The text detail view retains every normalized unit and slot but lists filament
+metadata rather than swatch colors. When the legacy fallback summary is used
+without `ace_details`, only its single RGB color is available to draw.
+
+The video badge reports the dimensions of frames received and decoded by the
+OSD, before they are scaled to fit the preview. Its FPS is calculated from
+recent decoded/displayed frame timestamps; it is not the camera's advertised
+or raw-stream FPS. The two-frame queue keeps the newest frames, so a slow
+source or UI can report a lower value than the selected profile's ceiling.
+The profile labels and FFmpeg filter are ceilings, not promises about the
+camera source. The camera API does not expose a separately verified nominal
+source FPS in this path.
+
+The synthetic FFmpeg run exposed and fixed a real rate mismatch: formatting
+the 15 FPS interval to six decimal places rounded it up, so a 30 FPS test
+source yielded 10 FPS. The filter now applies a nanosecond-scale margin below
+the mathematical interval. A 2-second local test source measured 10, 15 and 30 FPS
+for the three profiles; the 1280×720 source stayed at that size in `high`,
+and a separate 320×240 source stayed 320×240. These are local FFmpeg results,
+not measurements from the printer camera.
+
+Regression coverage now includes reordered ACE boxes, one-slot updates,
+missing and malformed palette fields, and explicit clears. Existing Cloud
+palette coverage verifies the other adapter path. These checks use synthetic
+payloads and a local test pattern; this audit did not read the physical
+printer or its camera.
+
 ## Work plan and result
 
 1. Inventory the installed library dataclasses and report kinds. Done: the
@@ -65,8 +103,9 @@ busy. The raw value remains available in the detail view and debug log.
 | --- | --- | --- | --- | --- |
 | name/model/IP/firmware | yes | identity | yes | retained and displayed |
 | `printer_state`, job state, `print_status_raw` | yes | status | raw + localized | unknown values stay raw |
-| current `Job` filename/task/progress/layers/time/material | yes | main metrics | yes | `name` is shown compactly, full filename retained |
+| current `Job` filename/progress/layers/time | yes | job, progress, remaining, layers, print-time hint | job text + progress chart | `name` is shortened visually; full filename stays in `Snapshot` |
 | `Job.local_task` and `last_job` | yes | no | yes | added after audit |
+| `Job.supplies_usage` | yes | no live metric | print history | LAN value is aggregate millimetres; conversion to grams requires known spool density and diameter |
 | `speed_mode_raw` / derived speed preset | yes | preset | preset + raw | LAN has no speed percentage field |
 | nozzle/bed/chamber temperatures | yes | nozzle/bed | all | chamber is `—` when `has_chamber` is false |
 | fans | yes | main fan | all | auxiliary and box values retained |
@@ -152,6 +191,9 @@ the API exposes it:
 Some LAN-only fields are legitimately unavailable in Cloud mode, especially
 the local IP, local camera stream URL, live axis position before an explicit
 axis request, and raw local MQTT envelopes.
+Cloud `print_supplies_usage` is retained in the normalized snapshot and print
+history. Its unit remains unknown unless the API provides one; the UI does
+not invent a live usage unit.
 
 ## Known limits
 
@@ -160,8 +202,8 @@ axis request, and raw local MQTT envelopes.
   handler. It does not publish commands or alter the merge behavior.
 - Firmware-specific phase strings remain open-ended. Unknown values are
   retained and should be added to the alias table only after live evidence.
-- The compact ACE drawing shows at most two units and four slots per unit;
-  the detail model keeps every unit and slot returned by the library.
+- The compact GTK ACE drawing shows at most four units and four slots per
+  unit; the detail model keeps every unit and slot returned by the library.
 - Active calibration/drying operations are not started automatically during
   tests. They require a deliberate live-printer test because they change
   printer state.

@@ -106,7 +106,7 @@ def _ace_color_groups(report: Any) -> dict[tuple[int | None, int, int], tuple[tu
         boxes = data.get("multi_color_box")
         if isinstance(boxes, Mapping):
             boxes = [boxes]
-        elif boxes is None and data.get("id") is not None:
+        elif boxes is None and (data.get("id") is not None or data.get("box_id") is not None):
             boxes = [data]
     else:
         return {}
@@ -127,10 +127,23 @@ def _ace_color_groups(report: Any) -> dict[tuple[int | None, int, int], tuple[tu
             slot_index = _int_or_none(slot.get("index", slot.get("slot_index", slot_order)))
             if slot_index is None:
                 continue
-            palette = filament_color_group(slot.get("color_group", ()))
-            result[(box_id, box_order, slot_index)] = palette
-            # Keep order as a fallback for LAN states that omit the physical box ID.
-            result[(None, box_order, slot_index)] = palette
+            # Missing/None means that this report did not include a palette
+            # update. Only an explicit empty list clears a cached gradient.
+            raw_palette = slot.get("color_group")
+            if not isinstance(raw_palette, (tuple, list)):
+                continue
+            palette = filament_color_group(raw_palette)
+            if raw_palette and not palette:
+                # Do not let a malformed non-empty payload erase the last
+                # usable palette. An explicit [] remains the clear signal.
+                continue
+            if box_id is not None:
+                # The physical box ID survives a changed list/order in partial reports.
+                result[(box_id, 0, slot_index)] = palette
+            else:
+                # Order is the only available identity when both raw and
+                # normalized LAN states omit the physical box ID.
+                result[(None, box_order, slot_index)] = palette
     return result
 
 
@@ -140,10 +153,8 @@ def _remember_ace_color_groups(
     updates = _ace_color_groups(report)
     if not updates:
         return
-    changed_boxes = {key[1] for key in updates}
-    for key in tuple(cache):
-        if key[1] in changed_boxes:
-            del cache[key]
+    # Reports may contain only one slot. Update only fields actually present;
+    # clearing a whole box here drops palettes for untouched slots.
     cache.update(updates)
 
 
@@ -157,7 +168,8 @@ def _apply_ace_color_groups(snapshot: Any, cache: Mapping) -> Any:
             slot_index = getattr(slot, "index", None)
             if slot_index is None:
                 slot_index = slot_order
-            palette = cache.get((getattr(box, "box_id", None), box_order, slot_index))
+            box_id = getattr(box, "box_id", None)
+            palette = cache.get((box_id, 0, slot_index)) if box_id is not None else None
             if palette is None:
                 palette = cache.get((None, box_order, slot_index))
             if palette is not None:
