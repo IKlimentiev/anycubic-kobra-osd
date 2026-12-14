@@ -15,13 +15,14 @@ import logging
 import random
 import threading
 from collections import deque
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable
 
 import aiohttp
 from anycubic_lan import AnycubicLanClient, handshake, parse_message
 
-from domain import TelemetryEvent, report_event
+from domain import TelemetryEvent, filament_color_group, report_event
 from errors import AuthenticationError, DependencyError, KobraError, NetworkError, PayloadError, classify_error
 from observability import RuntimeMetrics
 from acepro import FilamentPath, parse_acepro_status
@@ -87,6 +88,84 @@ def _pick(obj: Any, *names: str, default: Any = None) -> Any:
         if value is not None:
             return value
     return default
+
+
+def _int_or_none(value: Any) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _ace_color_groups(report: Any) -> dict[tuple[int | None, int, int], tuple[tuple[int, int, int], ...]]:
+    """Read slot palettes from the raw ACE payload before the LAN parser drops them."""
+    data = _pick(report, "envelope.data")
+    if isinstance(data, list):
+        boxes = data
+    elif isinstance(data, Mapping):
+        boxes = data.get("multi_color_box")
+        if isinstance(boxes, Mapping):
+            boxes = [boxes]
+        elif boxes is None and data.get("id") is not None:
+            boxes = [data]
+    else:
+        return {}
+    if not isinstance(boxes, list):
+        return {}
+
+    result: dict[tuple[int | None, int, int], tuple[tuple[int, int, int], ...]] = {}
+    for box_order, box in enumerate(boxes, start=1):
+        if not isinstance(box, Mapping):
+            continue
+        box_id = _int_or_none(box.get("id", box.get("box_id")))
+        slots = box.get("slots")
+        if not isinstance(slots, list):
+            continue
+        for slot_order, slot in enumerate(slots):
+            if not isinstance(slot, Mapping):
+                continue
+            slot_index = _int_or_none(slot.get("index", slot.get("slot_index", slot_order)))
+            if slot_index is None:
+                continue
+            palette = filament_color_group(slot.get("color_group", ()))
+            result[(box_id, box_order, slot_index)] = palette
+            # Keep order as a fallback for LAN states that omit the physical box ID.
+            result[(None, box_order, slot_index)] = palette
+    return result
+
+
+def _remember_ace_color_groups(
+    cache: dict[tuple[int | None, int, int], tuple[tuple[int, int, int], ...]], report: Any
+) -> None:
+    updates = _ace_color_groups(report)
+    if not updates:
+        return
+    changed_boxes = {key[1] for key in updates}
+    for key in tuple(cache):
+        if key[1] in changed_boxes:
+            del cache[key]
+    cache.update(updates)
+
+
+def _apply_ace_color_groups(snapshot: Any, cache: Mapping) -> Any:
+    """Overlay raw slot palettes onto normalized snapshots without mutating state."""
+    details = []
+    changed = False
+    for box_order, box in enumerate(getattr(snapshot, "ace_details", ()) or (), start=1):
+        slots = []
+        for slot_order, slot in enumerate(getattr(box, "slots", ()) or ()):
+            slot_index = getattr(slot, "index", None)
+            if slot_index is None:
+                slot_index = slot_order
+            palette = cache.get((getattr(box, "box_id", None), box_order, slot_index))
+            if palette is None:
+                palette = cache.get((None, box_order, slot_index))
+            if palette is not None:
+                slot = replace(slot, color_group=palette)
+                changed = True
+            slots.append(slot)
+        details.append(replace(box, slots=tuple(slots)))
+    return replace(snapshot, ace_details=tuple(details)) if changed else snapshot
 
 
 def _redact(message: Any, *secrets: str | None) -> str:
@@ -259,8 +338,10 @@ class Monitor:
                 events: deque[TelemetryEvent] = deque(maxlen=40)
                 latest_event: list[TelemetryEvent | None] = [None]
                 latest_path: list[FilamentPath] = [FilamentPath()]
+                ace_palette_cache: dict[tuple[int | None, int, int], tuple[tuple[int, int, int], ...]] = {}
 
                 def report_listener(report: Any) -> None:
+                    _remember_ace_color_groups(ace_palette_cache, report)
                     event = report_event(report)
                     if not event.meaningful:
                         return
@@ -283,6 +364,7 @@ class Monitor:
                         latest_event[0],
                         tuple(events),
                     )
+                    snapshot = _apply_ace_color_groups(snapshot, ace_palette_cache)
                     snapshot = replace(snapshot, filament_path=latest_path[0])
                     # Keep protocol state words visible in DEBUG logs while
                     # the normalized UI remains fully localized. This makes
@@ -321,7 +403,10 @@ class Monitor:
                     if state is not None and _lan_snapshot is not None:
                         self.publish(
                             replace(
-                                _lan_snapshot(state, latest_event[0], tuple(events)),
+                                _apply_ace_color_groups(
+                                    _lan_snapshot(state, latest_event[0], tuple(events)),
+                                    ace_palette_cache,
+                                ),
                                 filament_path=latest_path[0],
                             )
                         )

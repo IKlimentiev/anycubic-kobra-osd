@@ -189,6 +189,25 @@ class FormattingTests(unittest.TestCase):
         self.assertTrue(details[0].slots[0].loaded)
         self.assertEqual(details[0].slots[0].remaining, "64%")
 
+    def test_ace_details_preserve_multi_color_spool_palette(self):
+        details = ace_details(
+            [
+                {
+                    "slots": [
+                        {
+                            "color": [25, 70, 180],
+                            "color_group": [[25, 70, 180, 255], [210, 45, 80, 255], [250, 190, 40, 255]],
+                        }
+                    ]
+                }
+            ]
+        )
+
+        self.assertEqual(
+            details[0].slots[0].color_group,
+            ((25, 70, 180), (210, 45, 80), (250, 190, 40)),
+        )
+
     def test_report_event_keeps_transient_protocol_state_and_feed(self):
         from anycubic_lan import parse_message
 
@@ -315,7 +334,11 @@ class FormattingTests(unittest.TestCase):
             current_temperature=30,
             loaded_slot=1,
             slots=[
-                SimpleNamespace(material_type="PLA", color=[255, 0, 0]),
+                SimpleNamespace(
+                    material_type="PLA",
+                    color=[255, 0, 0],
+                    color_group=[[255, 0, 0, 255], [0, 200, 220, 255]],
+                ),
                 SimpleNamespace(material_type="PETG", color=[120, 120, 120]),
             ],
         )
@@ -340,6 +363,7 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(snapshot.filament_color, (120, 120, 120))
         self.assertEqual(snapshot.filament_material, "PETG")
         self.assertEqual(snapshot.ace_temperatures, ("30°C",))
+        self.assertEqual(snapshot.ace_details[0].slots[0].color_group, ((255, 0, 0), (0, 200, 220)))
         self.assertEqual(snapshot.speed, "STANDARD")
 
     def test_cloud_snapshot_does_not_show_missing_ace_temperature_as_zero(self):

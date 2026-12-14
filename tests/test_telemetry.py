@@ -10,7 +10,9 @@ from unittest.mock import AsyncMock, patch
 
 from errors import AuthenticationError, NetworkError
 from kobra_osd import CloudMonitor, Monitor
+from domain import lan_snapshot
 from observability import RuntimeMetrics
+from telemetry import _apply_ace_color_groups, _remember_ace_color_groups
 
 
 class FakeSession:
@@ -214,6 +216,46 @@ class TelemetryContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api_kwargs["region"], "china")
         self.assertTrue(published)
         self.assertIsNone(monitor.last_error)
+
+
+class RawAceColorTests(unittest.TestCase):
+    def test_raw_lan_palette_survives_parser_and_clears_when_slot_becomes_solid(self):
+        from anycubic_lan import parse_message
+
+        cache = {}
+        raw_message = {
+            "type": "multi_color_box",
+            "action": "report",
+            "state": "success",
+            "data": {
+                "multi_color_box": [
+                    {
+                        "id": 7,
+                        "slots": [
+                            {
+                                "index": 0,
+                                "color": [25, 70, 180],
+                                "color_group": [[25, 70, 180, 255], [210, 45, 80, 255], [250, 190, 40, 255]],
+                            }
+                        ],
+                    }
+                ]
+            },
+        }
+        _remember_ace_color_groups(cache, parse_message(raw_message))
+        snapshot = lan_snapshot(
+            {"ace_boxes": [{"id": 7, "loaded_slot": 0, "slots": [{"index": 0, "color": [25, 70, 180]}]}]}
+        )
+        colored = _apply_ace_color_groups(snapshot, cache)
+        self.assertEqual(
+            colored.ace_details[0].slots[0].color_group,
+            ((25, 70, 180), (210, 45, 80), (250, 190, 40)),
+        )
+
+        raw_message["data"]["multi_color_box"][0]["slots"][0]["color_group"] = []
+        _remember_ace_color_groups(cache, parse_message(raw_message))
+        solid = _apply_ace_color_groups(snapshot, cache)
+        self.assertEqual(solid.ace_details[0].slots[0].color_group, ())
 
 
 if __name__ == "__main__":

@@ -25,6 +25,7 @@ __all__ = [
     "duration",
     "fan_text",
     "filament_color",
+    "filament_color_group",
     "filament_material",
     "format_telemetry_details",
     "report_event",
@@ -63,6 +64,7 @@ class AceSlotDetail:
     index: int | None = None
     material: str = "—"
     color: tuple[int, int, int] | None = None
+    color_group: tuple[tuple[int, int, int], ...] = ()
     sku: str = "—"
     status: int | None = None
     edit_status: int | None = None
@@ -403,6 +405,20 @@ def _color_value(value: Any) -> tuple[int, int, int] | None:
     return channels if all(0 <= channel <= 255 for channel in channels) else None
 
 
+def filament_color_group(value: Any) -> tuple[tuple[int, int, int], ...]:
+    """Normalize Anycubic's RGBA color list to displayable RGB swatches."""
+    if not isinstance(value, (tuple, list)):
+        return ()
+    colors = []
+    for raw_color in value:
+        if not isinstance(raw_color, (tuple, list)) or len(raw_color) not in (3, 4):
+            continue
+        color = _color_value(raw_color[:3])
+        if color is not None:
+            colors.append(color)
+    return tuple(colors)
+
+
 def _feed_payload(box: Any) -> Any:
     return pick(box, "feed_status", "box_info_object.feed_status", default=None)
 
@@ -492,6 +508,7 @@ def ace_details(boxes: Any) -> tuple[AceBoxDetail, ...]:
                     index=_int_value(pick(slot, "index", "slot_index")),
                     material=str(pick(slot, "material", "material_type", "type", default="—") or "—"),
                     color=_color_value(pick(slot, "color", "color_data")),
+                    color_group=filament_color_group(pick(slot, "color_group", default=())),
                     sku=str(pick(slot, "sku", default="—") or "—"),
                     status=status,
                     edit_status=edit_status,
@@ -553,6 +570,7 @@ def cloud_ace_boxes(printer: Any) -> tuple[dict[str, Any], ...]:
                     "index": pick(slot, "index", "slot_index", default=slot_index),
                     "material": pick(slot, "material_type", "material", "type", default="—"),
                     "color": pick(slot, "color", default=None),
+                    "color_group": pick(slot, "color_group", default=()),
                     "spool_loaded": pick(slot, "spool_loaded", default=False),
                     "sku": pick(slot, "sku", default="—"),
                     "status": pick(slot, "status", default=None),

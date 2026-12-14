@@ -2765,6 +2765,45 @@ class GtkOSD:
         else:
             cr.new_path()
 
+    def _palette_box(
+        self,
+        cr: Any,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        colors: tuple[tuple[int, int, int], ...],
+        radius: float,
+    ) -> None:
+        """Paint an ACE multicolor spool as clipped vertical color bands."""
+        if not colors:
+            return
+        cr.save()
+        self._rounded_path(cr, x, y, width, height, radius)
+        cr.clip()
+        band_width = width / len(colors)
+        for index, color in enumerate(colors):
+            self._set_source(cr, self._filament_surface(color))
+            cr.rectangle(x + index * band_width, y, band_width + 0.5, height)
+            cr.fill()
+        cr.restore()
+
+    def _stroke_rounded_box(
+        self,
+        cr: Any,
+        x: float,
+        y: float,
+        width: float,
+        height: float,
+        color: str,
+        radius: float,
+        line_width: float,
+    ) -> None:
+        self._rounded_path(cr, x, y, width, height, radius)
+        self._set_source(cr, color)
+        cr.set_line_width(line_width)
+        cr.stroke()
+
     def _text(
         self,
         cr: Any,
@@ -3159,25 +3198,40 @@ class GtkOSD:
         self._draw_speed_icon(cr, speed_card.right - 15, speed_card.y + 27)
         path = snapshot.filament_path
         path_available = bool(getattr(path, "available", False))
-        ace_units: list[tuple[str, list[tuple[int, tuple[int, int, int] | None, bool, str]], str]] = []
+        ace_units: list[
+            tuple[
+                str,
+                list[tuple[int, tuple[int, int, int] | None, tuple[tuple[int, int, int], ...], bool, str]],
+                str,
+            ]
+        ] = []
         if snapshot.ace_details:
             for unit_number, box in enumerate(snapshot.ace_details[: self.G.ACE_MAX_UNITS], start=1):
                 loaded_slot = getattr(box, "loaded_slot", None)
                 raw_slots = list(getattr(box, "slots", ()) or ())[:4]
-                slots: list[tuple[int, tuple[int, int, int] | None, bool, str]] = []
+                slots: list[tuple[int, tuple[int, int, int] | None, tuple[tuple[int, int, int], ...], bool, str]] = []
                 for slot_number, slot in enumerate(raw_slots, start=1):
                     # Slot-level `loaded` can be true for multiple spools;
                     # only the ACE box's loaded_slot identifies the selection.
                     loaded = slot_number - 1 == loaded_slot
                     present = getattr(slot, "present", None)
                     color = getattr(slot, "color", None)
+                    color_group = tuple(getattr(slot, "color_group", ()) or ())
                     material = str(getattr(slot, "material", "—") or "—").strip()
-                    has_data = color is not None or material not in ("", "—", "-")
+                    has_data = color is not None or bool(color_group) or material not in ("", "—", "-")
                     if present is False and not loaded:
                         continue
                     if present is None and not has_data and not loaded:
                         continue
-                    slots.append((slot_number, color, loaded, material if material not in ("", "—", "-") else ""))
+                    slots.append(
+                        (
+                            slot_number,
+                            color,
+                            color_group,
+                            loaded,
+                            material if material not in ("", "—", "-") else "",
+                        )
+                    )
                 all_absent = bool(raw_slots) and all(getattr(slot, "present", None) is False for slot in raw_slots)
                 empty_label = self.labels["ace_no_spools"] if all_absent else self.labels["ace_slots_unavailable"]
                 ace_units.append((self.labels["ace_pro_unit"].format(unit=unit_number), slots, empty_label))
@@ -3192,6 +3246,7 @@ class GtkOSD:
                     (
                         slot_number,
                         color,
+                        (),
                         slot_number - 1 == loaded_slot,
                         material_label if slot_number - 1 == loaded_slot else "",
                     )
@@ -3275,30 +3330,34 @@ class GtkOSD:
                     )
                     continue
 
-                for slot_number, color, loaded, material in slots:
-                    fill = self._filament_surface(color) if color is not None else self.CARD
+                for slot_number, color, color_group, loaded, material in slots:
+                    surface_color = color or (color_group[0] if color_group else None)
+                    fill = self._filament_surface(surface_color) if surface_color is not None else self.CARD
+                    gradient = len(color_group) > 1
+                    if gradient:
+                        self._palette_box(cr, slot_x, slot_y, slot_width, self.G.ACE_SLOT_SIZE, color_group, 8)
+                    else:
+                        self._rounded_box(cr, slot_x, slot_y, slot_width, self.G.ACE_SLOT_SIZE, fill, radius=8)
                     if loaded:
-                        self._rounded_box(
+                        self._stroke_rounded_box(
                             cr,
                             slot_x,
                             slot_y,
                             slot_width,
                             self.G.ACE_SLOT_SIZE,
-                            fill,
                             self.PANEL,
                             8,
-                            outline_width=self.G.ACE_ACTIVE_HALO_WIDTH,
+                            self.G.ACE_ACTIVE_HALO_WIDTH,
                         )
-                        self._rounded_box(
+                        self._stroke_rounded_box(
                             cr,
                             slot_x,
                             slot_y,
                             slot_width,
                             self.G.ACE_SLOT_SIZE,
-                            fill,
                             self.GREEN,
                             8,
-                            outline_width=self.G.ACE_ACTIVE_OUTLINE_WIDTH,
+                            self.G.ACE_ACTIVE_OUTLINE_WIDTH,
                         )
                         cr.new_path()
                         filament_x = slot_x + slot_width - self.G.ACE_FILAMENT_EDGE_INSET_X
@@ -3308,17 +3367,22 @@ class GtkOSD:
                         cr.set_line_width(self.G.ACE_FILAMENT_LINE_WIDTH)
                         cr.stroke()
                     else:
-                        self._rounded_box(
+                        self._stroke_rounded_box(
                             cr,
                             slot_x,
                             slot_y,
                             slot_width,
                             self.G.ACE_SLOT_SIZE,
-                            fill,
                             self.BORDER,
                             8,
+                            1,
                         )
-                    number_color = self._surface_text(fill) if color is not None else self.MUTED
+                    contrast_color = color_group[len(color_group) // 2] if gradient else surface_color
+                    number_color = (
+                        self._surface_text(self._filament_surface(contrast_color))
+                        if contrast_color is not None
+                        else self.MUTED
+                    )
                     self._text(
                         cr,
                         str(slot_number),
