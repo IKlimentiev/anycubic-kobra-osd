@@ -2066,7 +2066,11 @@ class GtkOSD:
         self.window.set_app_paintable(True)
         self._set_keep_above(self.window, True)
         self.window.set_property("opacity", args.opacity)
-        self.window.set_type_hint(self.Gdk.WindowTypeHint.UTILITY)
+        # Cinnamon marks UTILITY windows SKIP_TASKBAR, which also prevents the
+        # libxapp progress overlay from appearing in the panel's window list.
+        self.window.set_type_hint(self.Gdk.WindowTypeHint.NORMAL)
+        self.window.set_skip_taskbar_hint(False)
+        self.window.set_skip_pager_hint(True)
         screen = self.Gdk.Screen.get_default()
         if screen is not None:
             visual = screen.get_rgba_visual()
