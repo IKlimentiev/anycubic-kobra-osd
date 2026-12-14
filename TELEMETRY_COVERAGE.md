@@ -15,12 +15,12 @@ The current environment uses:
 LAN MQTT report
   -> anycubic-lan Report / Envelope
   -> merged PrinterState
-  -> Snapshot + TelemetryEvent history
+  -> Snapshot + TelemetryEvent history + report freshness/schema summary
   -> compact HUD / detail window
 
 Cloud API + MQTT
   -> AnycubicPrinter + AnycubicProject
-  -> Snapshot
+  -> Snapshot + last successful API update time
   -> compact HUD / detail window
 ```
 
@@ -51,6 +51,46 @@ source or UI can report a lower value than the selected profile's ceiling.
 The profile labels and FFmpeg filter are ceilings, not promises about the
 camera source. The camera API does not expose a separately verified nominal
 source FPS in this path.
+
+The telemetry detail window lists the last-seen age for each LAN report kind
+and the last successful Cloud API update. A report kind is marked stale after
+twice the configured poll interval, with a 10-second minimum. This is a
+per-report freshness signal; it does not claim that every optional field in a
+partial report was present.
+
+LAN report field names and primitive/container types are summarized in memory
+for the current connection only. The bounded schema view counts observations
+and their latest time, but never stores values, full MQTT payloads, upload URLs
+or credentials. It retains up to 256 distinct field/type combinations, samples
+only the first two items of nested arrays, and applies fixed depth and node
+limits. The details window shows a recent, per-report-kind selection for
+review alongside the coverage matrix without pretending every field is new or
+unmapped. Cloud mode has no equivalent raw LAN envelope; it reports the last
+API update time only.
+
+The detail view makes recent ACE feed events explicit, including the reported
+source, unit/box and slot when those fields are available. Printer-specific
+reason codes remain mapped only when supported by observed evidence; unknown
+codes and firmware states remain visible as received.
+
+Camera diagnostics in the detail view include the last displayed-frame age,
+frames handed to the UI, frames replaced in its bounded latest-frame queue,
+decoder/stream errors and camera process restarts. Queue replacements are not
+source packet-loss measurements. End-to-end camera latency cannot be measured
+because the current stream path does not expose a verified source timestamp.
+
+### Passive LAN capture on 2026-12-14
+
+A read-only 8-second run of the application monitor received 44 merged state
+updates across eight report kinds (`info`, `tempature`, `fan`, `light`,
+`multiColorBox`, `aiSettings`, `peripherie`, `axis`). No print-state event was
+active during this capture, so it did not validate pause/resume or feed
+transitions. The nested ACE schema included `color`, `color_group`, material
+type, SKU, slot status/edit status, consumables percentage, drying fields and
+feed-status fields. The normalized `Snapshot` contained corresponding ACE
+details, gradients, remaining percentages, thermal/fan values, capabilities,
+position, lights and AI fields. No raw field values were written to the audit
+summary, and no printer control commands or camera stream were used.
 
 The synthetic FFmpeg run exposed and fixed a real rate mismatch: formatting
 the 15 FPS interval to six decimal places rounded it up, so a 30 FPS test
@@ -202,6 +242,12 @@ not invent a live usage unit.
   handler. It does not publish commands or alter the merge behavior.
 - Firmware-specific phase strings remain open-ended. Unknown values are
   retained and should be added to the alias table only after live evidence.
+- Report freshness and the raw field/type inventory are session-local. A raw
+  field's presence does not by itself establish its meaning or whether it is
+  represented elsewhere in the normalized Snapshot.
+- The camera FPS is the decoded/displayed rate. Queue replacement counts only
+  frames superseded in the OSD's two-frame queue; it does not count camera or
+  network packet loss.
 - The compact GTK ACE drawing shows at most four units and four slots per
   unit; the detail model keeps every unit and slot returned by the library.
 - Active calibration/drying operations are not started automatically during

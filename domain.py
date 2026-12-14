@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import queue
+import re
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
+from itertools import islice
 from typing import Any
 
 
@@ -14,6 +17,7 @@ __all__ = [
     "AceBoxDetail",
     "AceSlotDetail",
     "DeviceError",
+    "ReportFieldObservation",
     "Snapshot",
     "TelemetryEvent",
     "ace_data",
@@ -120,6 +124,7 @@ class TelemetryEvent:
     message_id: str = ""
     topic: str = ""
     payload_keys: tuple[str, ...] = ()
+    payload_schema: tuple[tuple[str, str], ...] = ()
 
     @property
     def is_error(self) -> bool:
@@ -128,6 +133,18 @@ class TelemetryEvent:
     @property
     def meaningful(self) -> bool:
         return _event_is_meaningful(self)
+
+
+@dataclass(frozen=True)
+class ReportFieldObservation:
+    """Bounded, value-free observation of a field in a printer report."""
+
+    kind: str = ""
+    action: str = ""
+    field: str = ""
+    value_type: str = ""
+    count: int = 0
+    last_seen_at: float = 0.0
 
 
 @dataclass
@@ -197,6 +214,8 @@ class Snapshot:
     device_errors: tuple[DeviceError, ...] = ()
     last_event: TelemetryEvent | None = None
     event_history: tuple[TelemetryEvent, ...] = ()
+    report_received_at: tuple[tuple[str, float], ...] = ()
+    report_fields: tuple[ReportFieldObservation, ...] = ()
     external_filament: str = "—"
     external_filament_details: tuple[str, ...] = ()
     error_code: int | None = None
@@ -698,6 +717,59 @@ def _phase_from_value(value: Any) -> str:
     return _PHASE_ALIASES.get(_status_text(value), "")
 
 
+_SCHEMA_KEY = re.compile(r"[A-Za-z0-9_-]{1,48}\Z")
+
+
+def _payload_schema(payload: Any) -> tuple[tuple[str, str], ...]:
+    """Describe bounded payload structure without retaining any field values."""
+    fields: dict[str, set[str]] = {}
+    node_budget = 96
+
+    def value_type(value: Any) -> str:
+        if value is None:
+            return "null"
+        if isinstance(value, bool):
+            return "boolean"
+        if isinstance(value, int):
+            return "integer"
+        if isinstance(value, float):
+            return "number"
+        if isinstance(value, str):
+            return "string"
+        if isinstance(value, Mapping):
+            return "object"
+        if isinstance(value, (tuple, list)):
+            return "array"
+        return "other"
+
+    def visit(value: Any, path: str = "", depth: int = 0) -> None:
+        nonlocal node_budget
+        if node_budget <= 0 or depth > 7:
+            return
+        kind = value_type(value)
+        if path:
+            fields.setdefault(path, set()).add(kind)
+            node_budget -= 1
+        if depth >= 7:
+            return
+        if isinstance(value, Mapping):
+            for key, child in islice(value.items(), 32):
+                safe_key = str(key)
+                if not _SCHEMA_KEY.fullmatch(safe_key):
+                    continue
+                child_path = f"{path}.{safe_key}" if path else safe_key
+                visit(child, child_path, depth + 1)
+        elif isinstance(value, (tuple, list)):
+            # Inspect only two item shapes. Values themselves never leave this scope.
+            for child in value[:2]:
+                child_path = f"{path}[]" if path else "[]"
+                visit(child, child_path, depth + 1)
+
+    if isinstance(payload, (Mapping, tuple, list)):
+        visit(payload)
+    return tuple((field, value_type) for field in sorted(fields) for value_type in sorted(fields[field]))
+
+
 def report_event(report: Any) -> TelemetryEvent:
     """Convert an anycubic-lan report into a safe, UI-friendly event."""
     envelope = pick(report, "envelope")
@@ -706,6 +778,11 @@ def report_event(report: Any) -> TelemetryEvent:
     feed = pick(report, "feed")
     feed_source = str(pick(feed, "source", default="") or "")
     payload = pick(envelope, "data", default={})
+    payload_keys = (
+        tuple(key for raw_key in islice(payload.keys(), 32) if (key := str(raw_key)) and _SCHEMA_KEY.fullmatch(key))
+        if isinstance(payload, Mapping)
+        else ()
+    )
     event = TelemetryEvent(
         kind=str(pick(envelope, "kind", default=pick(report, "kind", default="")) or ""),
         action=str(pick(envelope, "action", default="") or ""),
@@ -722,7 +799,8 @@ def report_event(report: Any) -> TelemetryEvent:
         feed_unit=_int_value(pick(feed, "unit_no")),
         message_id=_safe_string(pick(envelope, "msgid"), ""),
         topic=_safe_string(pick(envelope, "topic"), ""),
-        payload_keys=tuple(str(key) for key in payload) if isinstance(payload, Mapping) else (),
+        payload_keys=payload_keys,
+        payload_schema=_payload_schema(payload),
     )
     return event
 
@@ -1228,6 +1306,46 @@ def lan_snapshot(
     )
 
 
+def _telemetry_event_summary(event: TelemetryEvent, labels: Mapping[str, str]) -> str:
+    if event.feed_source or event.filament_step or event.feed_slot is not None:
+        parts = [labels.get("event_filament_feed", "Filament feed")]
+        source = event.feed_source.strip().lower()
+        if source in {"ace", "multi_color_box", "multicolorbox"}:
+            parts.append(labels.get("event_source_ace", "ACE"))
+        elif source in {"external", "extfilbox", "external_filament"}:
+            parts.append(labels.get("event_source_external", "external holder"))
+        elif event.feed_source:
+            parts.append(event.feed_source[:48])
+        if event.feed_unit is not None:
+            parts.append(f"{labels.get('event_unit', 'unit')} {event.feed_unit}")
+        elif event.feed_box is not None:
+            parts.append(f"{labels.get('event_box', 'box')} {event.feed_box}")
+        if event.feed_slot is not None:
+            parts.append(f"{labels.get('event_slot', 'slot')} {event.feed_slot}")
+    else:
+        report_key = {
+            "info": "report_info",
+            "tempature": "report_temperature",
+            "fan": "report_fan",
+            "light": "report_light",
+            "multiColorBox": "report_ace",
+            "print": "report_print",
+            "aiSettings": "report_ai",
+            "peripherie": "report_peripherals",
+            "axis": "report_axis",
+            "extfilbox": "report_external_filament",
+            "cloud": "report_cloud",
+            "unknown": "report_unknown",
+        }.get(event.kind)
+        event_name = labels.get(report_key, event.kind) if report_key else event.kind
+        raw = event.phase or event.job_state or event.state or event.action or "—"
+        phase = labels.get(f"phase_{raw}", raw)
+        parts = [labels.get("event_error", "Error") if event.is_error else event_name, phase]
+    if event.code is not None:
+        parts.append(f"[{event.code}]")
+    return " · ".join(parts)
+
+
 def format_telemetry_details(
     snapshot: Snapshot,
     labels: Mapping[str, str],
@@ -1235,6 +1353,8 @@ def format_telemetry_details(
     status_text: str,
     phase_text: str,
     duration_formatter: Callable[[str], str] | None = None,
+    report_interval_seconds: int | float = 5,
+    camera_diagnostics: str = "",
 ) -> str:
     """Build the localized detail window text for both frontends."""
     format_duration = duration_formatter or (lambda value: value)
@@ -1279,6 +1399,64 @@ def format_telemetry_details(
         f"{labels.get('details_ai_fields', 'AI fields')}: {snapshot.ai_type} / {snapshot.ai_count} / {snapshot.ai_notice_type} / {snapshot.ai_sensitivity_level}",
         f"{labels.get('details_channel', 'Channel')}: {snapshot.channel_no if snapshot.channel_no is not None else '—'} / {', '.join(str(item) for item in snapshot.channel_loaded_slots) or '—'}",
     ]
+    if snapshot.report_received_at:
+        now = time.monotonic()
+        stale_limit = max(10.0, float(report_interval_seconds) * 2)
+        seconds_suffix = labels.get("seconds_short", "s")
+        lines.append(f"{labels.get('details_report_freshness', 'Report updates')}")
+        for kind, last_seen_at in sorted(snapshot.report_received_at, key=lambda item: item[1], reverse=True):
+            age = max(0, int(now - last_seen_at))
+            report_key = {
+                "info": "report_info",
+                "tempature": "report_temperature",
+                "fan": "report_fan",
+                "light": "report_light",
+                "multiColorBox": "report_ace",
+                "print": "report_print",
+                "aiSettings": "report_ai",
+                "peripherie": "report_peripherals",
+                "axis": "report_axis",
+                "extfilbox": "report_external_filament",
+                "cloud": "report_cloud",
+                "unknown": "report_unknown",
+            }.get(kind)
+            report_name = labels.get(report_key, kind) if report_key else kind
+            state_key = "details_report_stale" if age > stale_limit else "details_report_fresh"
+            state_text = labels.get(state_key, "stale" if age > stale_limit else "recent")
+            lines.append(f"  {report_name}: {age}{seconds_suffix} · {state_text}")
+    if snapshot.report_fields:
+        lines.append(f"{labels.get('details_report_schema', 'Observed report fields (names and types only)')}")
+        now = time.monotonic()
+        seconds_suffix = labels.get("seconds_short", "s")
+        observations = sorted(snapshot.report_fields, key=lambda item: item.last_seen_at, reverse=True)
+        displayed: list[ReportFieldObservation] = []
+        per_kind: dict[str, int] = {}
+        for observation in observations:
+            if per_kind.get(observation.kind, 0) >= 4:
+                continue
+            displayed.append(observation)
+            per_kind[observation.kind] = per_kind.get(observation.kind, 0) + 1
+            if len(displayed) >= 32:
+                break
+        if len(displayed) < 32:
+            displayed_keys = {(item.kind, item.action, item.field, item.value_type) for item in displayed}
+            for observation in observations:
+                key = (observation.kind, observation.action, observation.field, observation.value_type)
+                if key in displayed_keys:
+                    continue
+                displayed.append(observation)
+                displayed_keys.add(key)
+                if len(displayed) >= 32:
+                    break
+        for observation in displayed:
+            age = max(0, int(now - observation.last_seen_at))
+            prefix = f"{observation.kind}/{observation.action}: " if observation.action else f"{observation.kind}: "
+            lines.append(
+                f"  {prefix}{observation.field} · {observation.value_type} · ×{observation.count} · {age}{seconds_suffix}"
+            )
+    if camera_diagnostics:
+        lines.append(f"{labels.get('details_camera_diagnostics', 'Camera diagnostics')}:")
+        lines.extend(f"  {line}" for line in camera_diagnostics.splitlines() if line)
     reason = _printer_reason(snapshot, labels)
     if reason:
         lines.insert(4, f"{labels.get('details_pause_reason', 'Pause / error reason')}: {reason}")
@@ -1325,10 +1503,7 @@ def format_telemetry_details(
     if snapshot.last_event is not None:
         event = snapshot.last_event
         lines.append(f"{labels.get('details_last_event', 'Last event')}:")
-        lines.append(
-            f"  {event.kind} {event.action or '—'} {event.state or '—'}"
-            + (f" [{event.code}]" if event.code is not None else "")
-        )
+        lines.append(f"  {_telemetry_event_summary(event, labels)}")
         if event.message:
             lines.append(f"  {event.message}")
         if event.payload_keys:
@@ -1336,8 +1511,7 @@ def format_telemetry_details(
     if snapshot.event_history:
         lines.append(f"{labels.get('details_history', 'Recent events')}:")
         for event in snapshot.event_history[-8:]:
-            raw = event.state or event.job_state or event.phase or "—"
-            lines.append(f"  {event.kind}: {raw}")
+            lines.append(f"  {_telemetry_event_summary(event, labels)}")
     return "\n".join(lines)
 
 

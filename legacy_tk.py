@@ -13,6 +13,7 @@ import subprocess
 import threading
 import time
 import webbrowser
+from collections import deque
 from typing import Any, Callable
 
 try:
@@ -962,6 +963,7 @@ class TkOSD(OSD):
         self._updates: queue.Queue[Snapshot] = queue.Queue(maxsize=1)
         self._camera_frames: queue.Queue[bytes] = queue.Queue(maxsize=2)
         self._camera_photo: tk.PhotoImage | None = None
+        self._camera_frame_times: deque[float] = deque(maxlen=60)
         self._last_snapshot_at: float | None = None
         self.snapshot = Snapshot()
         self.root.after(100, self._drain_updates)
@@ -989,6 +991,14 @@ class TkOSD(OSD):
             self.root.geometry(self.args.geometry)
 
     def _start_workers(self) -> None:
+        self._camera_frame_times.clear()
+        self._camera_photo = None
+        while True:
+            try:
+                self._camera_frames.get_nowait()
+            except queue.Empty:
+                break
+
         def monitor_factory(stop_event: threading.Event, publish: Callable[[Snapshot], None]) -> Monitor | CloudMonitor:
             if self.args.mode == "cloud":
                 return CloudMonitor(
@@ -1401,10 +1411,15 @@ class TkOSD(OSD):
         except queue.Empty:
             pass
         if latest_frame is not None and self.camera_item is not None:
-            self._camera_photo = tk.PhotoImage(data=latest_frame, format="PPM")
-            self.canvas.itemconfigure(self.camera_item, image=self._camera_photo, state="normal")
-            if self.camera_hint is not None:
-                self.canvas.itemconfigure(self.camera_hint, text=self.labels["camera_hide"])
+            try:
+                self._camera_photo = tk.PhotoImage(data=latest_frame, format="PPM")
+                self.canvas.itemconfigure(self.camera_item, image=self._camera_photo, state="normal")
+                self._camera_frame_times.append(time.monotonic())
+                if self.camera_hint is not None:
+                    self.canvas.itemconfigure(self.camera_hint, text=self.labels["camera_hide"])
+            except tk.TclError:
+                if self._workers is not None:
+                    self._workers.metrics.record_camera_error()
         try:
             self.root.after(100, self._drain_updates)
         except tk.TclError:
@@ -1437,6 +1452,38 @@ class TkOSD(OSD):
                 self._camera_frames.put_nowait(frame)
             except queue.Empty:
                 pass
+
+    def _camera_diagnostics_text(self) -> str:
+        if not self.args.camera:
+            return ""
+        metrics = self._workers.metrics.snapshot() if self._workers is not None else None
+        queued_frames = metrics.camera_frames if metrics is not None else 0
+        queue_replacements = metrics.dropped_camera_frames if metrics is not None else 0
+        reconnects = getattr(metrics, "camera_reconnects", 0) if metrics is not None else 0
+        camera_errors = getattr(metrics, "camera_errors", 0) if metrics is not None else 0
+        seconds = self.labels.get("seconds_short", "s")
+        if not self._camera_frame_times:
+            frame_state = self.labels["camera_no_frame"]
+        else:
+            age = max(0, int(time.monotonic() - self._camera_frame_times[-1]))
+            key = "camera_frame_stale" if age > 3 else "camera_frame_recent"
+            frame_state = self.labels[key].format(age=age, seconds=seconds)
+        resolution = "—"
+        if self._camera_photo is not None:
+            resolution = f"{self._camera_photo.width()}×{self._camera_photo.height()}"
+        recent = [sample for sample in self._camera_frame_times if time.monotonic() - sample <= 1.5]
+        fps = round((len(recent) - 1) / (recent[-1] - recent[0])) if len(recent) > 1 and recent[-1] > recent[0] else "—"
+        values = (
+            self.labels["camera_stat_resolution"].format(value=resolution),
+            self.labels["camera_stat_fps"].format(value=fps),
+            self.labels["camera_stat_frame_age"].format(value=frame_state),
+            self.labels["camera_stat_frames"].format(value=queued_frames),
+            self.labels["camera_stat_queue_replacements"].format(value=queue_replacements),
+            self.labels["camera_stat_reconnects"].format(value=reconnects),
+            self.labels["camera_stat_errors"].format(value=camera_errors),
+            self.labels["camera_stat_latency_unknown"],
+        )
+        return "\n".join(values)
 
     def _toggle_camera(self, _event: tk.Event) -> None:
         if self.camera_item is not None:
@@ -1493,6 +1540,8 @@ class TkOSD(OSD):
                 status_text=self._display_status(getattr(self, "snapshot", Snapshot()).status),
                 phase_text=self._display_phase(getattr(self, "snapshot", Snapshot()).phase),
                 duration_formatter=self._display_duration,
+                report_interval_seconds=self.args.poll,
+                camera_diagnostics=self._camera_diagnostics_text(),
             )
             self.details_text.configure(state="normal")
             self.details_text.delete("1.0", "end")

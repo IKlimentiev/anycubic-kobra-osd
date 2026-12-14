@@ -14,6 +14,7 @@ from dataclasses import replace
 import logging
 import random
 import threading
+import time
 from collections import deque
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -22,7 +23,7 @@ from typing import Any, Callable
 import aiohttp
 from anycubic_lan import AnycubicLanClient, handshake, parse_message
 
-from domain import TelemetryEvent, filament_color_group, report_event
+from domain import ReportFieldObservation, TelemetryEvent, filament_color_group, report_event
 from errors import AuthenticationError, DependencyError, KobraError, NetworkError, PayloadError, classify_error
 from observability import RuntimeMetrics
 from acepro import FilamentPath, parse_acepro_status
@@ -37,6 +38,40 @@ _Snapshot: type[Any] | None = None
 _lan_snapshot: Callable[[Any], Any] | None = None
 _cloud_snapshot: Callable[[Any], Any] | None = None
 _redact_message: Callable[..., str] | None = None
+
+
+class _ReportSchemaTracker:
+    """Keep a bounded session-only count of field paths and value types."""
+
+    MAX_FIELDS = 256
+
+    def __init__(self) -> None:
+        self._fields: dict[tuple[str, str, str, str], ReportFieldObservation] = {}
+
+    @staticmethod
+    def _label(value: str) -> str:
+        value = value[:48]
+        return value if value.isascii() and all(char.isalnum() or char in "_-" for char in value) else "unknown"
+
+    def observe(self, event: TelemetryEvent) -> None:
+        now = time.monotonic()
+        for field, value_type in event.payload_schema:
+            key = (self._label(event.kind), self._label(event.action), field[:180], value_type[:24])
+            previous = self._fields.get(key)
+            self._fields[key] = ReportFieldObservation(
+                kind=key[0],
+                action=key[1],
+                field=key[2],
+                value_type=key[3],
+                count=(previous.count + 1) if previous is not None else 1,
+                last_seen_at=now,
+            )
+        while len(self._fields) > self.MAX_FIELDS:
+            oldest = min(self._fields, key=lambda key: self._fields[key].last_seen_at)
+            del self._fields[oldest]
+
+    def snapshot(self) -> tuple[ReportFieldObservation, ...]:
+        return tuple(sorted(self._fields.values(), key=lambda item: item.last_seen_at, reverse=True))
 
 
 class _ObservedLanClient(AnycubicLanClient):
@@ -351,14 +386,43 @@ class Monitor:
                 latest_event: list[TelemetryEvent | None] = [None]
                 latest_path: list[FilamentPath] = [FilamentPath()]
                 ace_palette_cache: dict[tuple[int | None, int, int], tuple[tuple[int, int, int], ...]] = {}
+                report_received_at: dict[str, float] = {}
+                report_schema = _ReportSchemaTracker()
+                observation_lock = threading.RLock()
+
+                def with_report_observations(snapshot: Any) -> Any:
+                    with observation_lock:
+                        return replace(
+                            snapshot,
+                            report_received_at=tuple(report_received_at.items()),
+                            report_fields=report_schema.snapshot(),
+                        )
+
+                def report_context() -> tuple[
+                    TelemetryEvent | None,
+                    tuple[TelemetryEvent, ...],
+                    dict[tuple[int | None, int, int], tuple[tuple[int, int, int], ...]],
+                ]:
+                    with observation_lock:
+                        return latest_event[0], tuple(events), dict(ace_palette_cache)
 
                 def report_listener(report: Any) -> None:
-                    _remember_ace_color_groups(ace_palette_cache, report)
                     event = report_event(report)
-                    if not event.meaningful:
-                        return
-                    events.append(event)
-                    latest_event[0] = event
+                    with observation_lock:
+                        _remember_ace_color_groups(ace_palette_cache, report)
+                        if event.kind:
+                            report_kind = event.kind[:48]
+                            if not report_kind.isascii() or not all(
+                                char.isalnum() or char in "_-" for char in report_kind
+                            ):
+                                report_kind = "unknown"
+                            if report_kind not in report_received_at and len(report_received_at) >= 24:
+                                report_kind = "unknown"
+                            report_received_at[report_kind] = time.monotonic()
+                        report_schema.observe(event)
+                        if event.meaningful:
+                            events.append(event)
+                            latest_event[0] = event
 
                 if AnycubicLanClient is _ORIGINAL_LAN_CLIENT:
                     client = _ObservedLanClient(info, report_listener=report_listener)
@@ -371,12 +435,9 @@ class Monitor:
                 def state_listener(state: Any) -> None:
                     if _lan_snapshot is None:
                         raise RuntimeError("LAN snapshot normalizer is not configured")
-                    snapshot = _lan_snapshot(
-                        state,
-                        latest_event[0],
-                        tuple(events),
-                    )
-                    snapshot = _apply_ace_color_groups(snapshot, ace_palette_cache)
+                    event, event_history, palette_cache = report_context()
+                    snapshot = _lan_snapshot(state, event, event_history)
+                    snapshot = with_report_observations(_apply_ace_color_groups(snapshot, palette_cache))
                     snapshot = replace(snapshot, filament_path=latest_path[0])
                     # Keep protocol state words visible in DEBUG logs while
                     # the normalized UI remains fully localized. This makes
@@ -390,13 +451,13 @@ class Monitor:
                         tuple(_pick(box, "drying.status") for box in (_pick(state, "ace_boxes", default=()) or ())),
                         tuple(_pick(box, "feed_status") for box in (_pick(state, "ace_boxes", default=()) or ())),
                     )
-                    if latest_event[0] is not None:
+                    if event is not None:
                         LOGGER.debug(
                             "LAN event: kind=%r action=%r state=%r code=%r",
-                            latest_event[0].kind,
-                            latest_event[0].action,
-                            latest_event[0].state,
-                            latest_event[0].code,
+                            event.kind,
+                            event.action,
+                            event.state,
+                            event.code,
                         )
                     self.publish(snapshot)
 
@@ -413,11 +474,14 @@ class Monitor:
                     latest_path[0] = await self._acepro_path()
                     state = getattr(client, "state", None)
                     if state is not None and _lan_snapshot is not None:
+                        event, event_history, palette_cache = report_context()
                         self.publish(
                             replace(
-                                _apply_ace_color_groups(
-                                    _lan_snapshot(state, latest_event[0], tuple(events)),
-                                    ace_palette_cache,
+                                with_report_observations(
+                                    _apply_ace_color_groups(
+                                        _lan_snapshot(state, event, event_history),
+                                        palette_cache,
+                                    )
                                 ),
                                 filament_path=latest_path[0],
                             )
@@ -538,7 +602,11 @@ class CloudMonitor:
                         await printer.update_info_from_api(with_project=True)
                         if _cloud_snapshot is None:
                             raise RuntimeError("Cloud snapshot normalizer is not configured")
-                        self.publish(_cloud_snapshot(printer))
+                        cloud_snapshot = replace(
+                            _cloud_snapshot(printer),
+                            report_received_at=(("cloud", time.monotonic()),),
+                        )
+                        self.publish(cloud_snapshot)
                         await self._wait(self.poll)
             except Exception as exc:  # cloud failures must not kill the OSD
                 if self.stop_event.is_set():

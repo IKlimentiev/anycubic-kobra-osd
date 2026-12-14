@@ -1070,6 +1070,8 @@ class GtkTelemetryDetails:
                 status_text=self.owner._display_status(self.owner.snapshot.status),
                 phase_text=self.owner._display_phase(self.owner.snapshot.phase),
                 duration_formatter=self.owner._display_duration,
+                report_interval_seconds=self.owner.args.poll,
+                camera_diagnostics=self.owner._camera_diagnostics_text(),
             )
         )
         self.thermal_chart.queue_draw()
@@ -2421,6 +2423,15 @@ class GtkOSD:
         request_keep_above(window, enabled, wayland=self._wayland_session)
 
     def _start_workers(self) -> None:
+        self._camera_frame_times.clear()
+        self._camera_resolution = None
+        self._camera_pixbuf = None
+        while True:
+            try:
+                self._camera_frames.get_nowait()
+            except queue.Empty:
+                break
+
         def monitor_factory(stop_event: threading.Event, publish: Callable[[Snapshot], None]) -> Monitor | CloudMonitor:
             if self.args.mode == "cloud":
                 monitor = CloudMonitor(
@@ -2622,6 +2633,8 @@ class GtkOSD:
                     )
                     self._camera_frame_times.append(time.monotonic())
             except Exception as exc:
+                if self._workers is not None:
+                    self._workers.metrics.record_camera_error()
                 LOGGER.debug("Cannot decode camera frame: %s", exc)
         badge_refresh_time = time.monotonic()
         if (
@@ -3579,6 +3592,40 @@ class GtkOSD:
         if len(recent) < 2 or recent[-1] <= recent[0]:
             return None
         return round((len(recent) - 1) / (recent[-1] - recent[0]))
+
+    def _camera_diagnostics_text(self) -> str:
+        if not self.args.camera:
+            return ""
+        metrics = self._workers.metrics.snapshot() if self._workers is not None else None
+        if metrics is None:
+            queued_frames = queue_replacements = reconnects = camera_errors = 0
+        else:
+            queued_frames = metrics.camera_frames
+            queue_replacements = metrics.dropped_camera_frames
+            reconnects = getattr(metrics, "camera_reconnects", 0)
+            camera_errors = getattr(metrics, "camera_errors", 0)
+        seconds = self.labels.get("seconds_short", "s")
+        if not self._camera_frame_times:
+            frame_state = self.labels["camera_no_frame"]
+        else:
+            age = max(0, int(time.monotonic() - self._camera_frame_times[-1]))
+            key = "camera_frame_stale" if age > 3 else "camera_frame_recent"
+            frame_state = self.labels[key].format(age=age, seconds=seconds)
+        resolution = "—"
+        if self._camera_resolution is not None:
+            resolution = f"{self._camera_resolution[0]}×{self._camera_resolution[1]}"
+        fps = self._camera_display_fps()
+        values = (
+            self.labels["camera_stat_resolution"].format(value=resolution),
+            self.labels["camera_stat_fps"].format(value=fps if fps is not None else "—"),
+            self.labels["camera_stat_frame_age"].format(value=frame_state),
+            self.labels["camera_stat_frames"].format(value=queued_frames),
+            self.labels["camera_stat_queue_replacements"].format(value=queue_replacements),
+            self.labels["camera_stat_reconnects"].format(value=reconnects),
+            self.labels["camera_stat_errors"].format(value=camera_errors),
+            self.labels["camera_stat_latency_unknown"],
+        )
+        return "\n".join(values)
 
     def _button_press(self, _widget: Any, event: Any) -> bool:
         if event.button != 1:

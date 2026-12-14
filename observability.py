@@ -24,6 +24,8 @@ class MetricsSnapshot:
     errors: int
     dropped_camera_frames: int
     reconnects: int
+    camera_errors: int
+    camera_reconnects: int
     last_error: str
 
 
@@ -50,6 +52,8 @@ class RuntimeMetrics:
             self._errors = 0
             self._dropped_camera_frames = 0
             self._reconnects = 0
+            self._camera_errors = 0
+            self._camera_reconnects = 0
             self._last_error = ""
 
     def record_update(self) -> None:
@@ -65,6 +69,14 @@ class RuntimeMetrics:
     def record_camera_drop(self) -> None:
         with self._lock:
             self._dropped_camera_frames += 1
+
+    def record_camera_error(self) -> None:
+        with self._lock:
+            self._camera_errors += 1
+
+    def record_camera_reconnect(self) -> None:
+        with self._lock:
+            self._camera_reconnects += 1
 
     def record_reconnect(self) -> None:
         with self._lock:
@@ -88,6 +100,8 @@ class RuntimeMetrics:
                 errors=self._errors,
                 dropped_camera_frames=self._dropped_camera_frames,
                 reconnects=self._reconnects,
+                camera_errors=self._camera_errors,
+                camera_reconnects=self._camera_reconnects,
                 last_error=self._last_error,
             )
 

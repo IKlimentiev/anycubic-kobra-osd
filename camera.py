@@ -200,6 +200,7 @@ class CameraStream:
 
     def run(self) -> None:
         command = build_camera_command(self.url, self.quality)
+        started_once = False
         while not self.stop_event.is_set():
             try:
                 self.process = subprocess.Popen(
@@ -208,6 +209,9 @@ class CameraStream:
                     stderr=subprocess.DEVNULL,
                     start_new_session=os.name != "nt",
                 )
+                if started_once and self.metrics is not None:
+                    self.metrics.record_camera_reconnect()
+                started_once = True
                 stdout = self.process.stdout
                 if stdout is None:
                     raise CameraError("ffmpeg stdout unavailable")
@@ -223,6 +227,7 @@ class CameraStream:
                 self.last_error = CameraError(str(exc))
                 if self.metrics is not None:
                     self.metrics.record_error(self.last_error)
+                    self.metrics.record_camera_error()
                 LOGGER.warning("Camera stream failed: %s", self.last_error)
             finally:
                 self._terminate_process()
