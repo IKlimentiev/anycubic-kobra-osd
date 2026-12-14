@@ -705,8 +705,9 @@ class FormattingTests(unittest.TestCase):
     def test_camera_command_is_noninteractive_and_bounded(self):
         command = build_camera_command("http://printer:18088/flv")
         self.assertIn("-nostdin", command)
-        self.assertIn("fps=10", command[command.index("-vf") + 1])
+        self.assertIn("fps=15", command[command.index("-vf") + 1])
         self.assertIn("scale=460:259", command[command.index("-vf") + 1])
+        self.assertIn("flags=lanczos", command[command.index("-vf") + 1])
         self.assertEqual(command[command.index("-i") + 1], "http://printer:18088/flv")
 
     def test_worker_controller_stops_a_monitor_generation(self):

@@ -19,7 +19,7 @@ from observability import RuntimeMetrics
 LOGGER = logging.getLogger(__name__)
 CAMERA_WIDTH = 460
 CAMERA_HEIGHT = 259
-CAMERA_FPS = 10
+CAMERA_FPS = 15
 MAX_CAMERA_PIXELS = 1920 * 1080
 MAX_PPM_TOKEN_BYTES = 64
 MAX_PPM_COMMENT_BYTES = 1024
@@ -53,7 +53,7 @@ def capture_camera_snapshot(url: str, destination: Path, *, timeout: float = 15.
             "-frames:v",
             "1",
             "-vf",
-            f"scale={CAMERA_WIDTH}:{CAMERA_HEIGHT}:force_original_aspect_ratio=decrease,pad={CAMERA_WIDTH}:{CAMERA_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black",
+            f"scale={CAMERA_WIDTH}:{CAMERA_HEIGHT}:force_original_aspect_ratio=decrease:flags=lanczos,pad={CAMERA_WIDTH}:{CAMERA_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black",
             "-fs",
             str(MAX_SNAPSHOT_BYTES),
             "-f",
@@ -95,7 +95,7 @@ def build_camera_command(url: str) -> list[str]:
         "-i",
         url,
         "-vf",
-        f"fps={CAMERA_FPS},scale={CAMERA_WIDTH}:{CAMERA_HEIGHT}:force_original_aspect_ratio=decrease,pad={CAMERA_WIDTH}:{CAMERA_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black",
+        f"fps={CAMERA_FPS},scale={CAMERA_WIDTH}:{CAMERA_HEIGHT}:force_original_aspect_ratio=decrease:flags=lanczos,pad={CAMERA_WIDTH}:{CAMERA_HEIGHT}:(ow-iw)/2:(oh-ih)/2:color=black",
         "-f",
         "image2pipe",
         "-vcodec",
