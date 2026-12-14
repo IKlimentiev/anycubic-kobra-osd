@@ -8,3 +8,4 @@ Icon=printer
 Terminal=false
 Categories=System;Monitor;
 StartupNotify=true
+StartupWMClass=KobraS1OSD

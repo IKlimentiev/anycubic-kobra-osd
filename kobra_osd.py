@@ -401,6 +401,18 @@ def load_gtk_modules() -> tuple[Any, Any, Any, Any, Any, Any]:
     return Gtk, Gdk, GdkPixbuf, GLib, Pango, PangoCairo
 
 
+def load_xapp_module() -> Any | None:
+    """Load libxapp's optional taskbar progress integration when available."""
+    try:
+        import gi
+
+        gi.require_version("XApp", "1.0")
+        from gi.repository import XApp
+    except (ImportError, ValueError):
+        return None
+    return XApp if callable(getattr(XApp, "set_window_progress", None)) else None
+
+
 # The transport module stays UI-independent, while the compatibility helpers
 # and Snapshot remain importable from kobra_osd for existing integrations.
 configure_runtime(Snapshot, lan_snapshot, cloud_snapshot, redact_message)
@@ -2035,6 +2047,8 @@ class GtkOSD:
 
     def __init__(self, args: argparse.Namespace, *, history_path: Path | None = None):
         self.Gtk, self.Gdk, self.GdkPixbuf, self.GLib, self.Pango, self.PangoCairo = load_gtk_modules()
+        self._xapp = load_xapp_module()
+        self._taskbar_progress_value: int | None = None
         self.args = args
         self.language = args.language
         self.labels = UI_TEXT[self.language]
@@ -2044,6 +2058,8 @@ class GtkOSD:
         self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
         self.window.set_name("kobra-osd")
         self.window.get_style_context().add_class("kobra-window")
+        if not self._wayland_session and hasattr(self.window, "set_wmclass"):
+            self.window.set_wmclass("kobra-s1-osd", "KobraS1OSD")
         self.window.set_title(f"Anycubic OSD · {args.ip}" if getattr(args, "multi_printer", False) else "Anycubic OSD")
         self.window.set_decorated(False)
         self.window.set_resizable(False)
@@ -2171,9 +2187,51 @@ class GtkOSD:
     def _tick_draw(self) -> bool:
         if self._closing:
             return False
+        self._sync_taskbar_progress()
         self._sync_display_size()
         self.area.queue_draw()
         return True
+
+    def _sync_taskbar_progress(self) -> None:
+        """Publish fresh print progress for Cinnamon's window-list applets."""
+        if self._xapp is None:
+            return
+
+        desired: int | None = None
+        snapshot = self.snapshot
+        if snapshot.connected and self._last_snapshot_at is not None:
+            stale_after = max(10.0, float(self.args.poll) * 2)
+            if time.monotonic() - self._last_snapshot_at <= stale_after:
+                phase = (snapshot.phase or "").strip().lower().replace("-", "_").replace(" ", "_")
+                if not phase:
+                    for raw_phase in (snapshot.raw_phase, snapshot.raw_status):
+                        phase = (raw_phase or "").strip().lower().replace("-", "_").replace(" ", "_")
+                        phase = {
+                            "print": "printing",
+                            "resuming": "printing",
+                            "resumed": "printing",
+                            "pause": "paused",
+                            "pausing": "paused",
+                        }.get(phase, phase)
+                        if phase in {"printing", "paused"}:
+                            break
+                if phase in {"printing", "paused"}:
+                    progress = progress_value(snapshot.progress)
+                    if progress is not None:
+                        desired = int(round(progress))
+
+        # libxapp treats zero as a request to remove the progress indicator.
+        applied = desired or 0
+        if applied == self._taskbar_progress_value:
+            return
+        try:
+            self._xapp.set_window_progress(self.window, applied)
+        except Exception as exc:  # noqa: BLE001 - optional desktop integration must not break the OSD
+            LOGGER.warning("Cannot update Cinnamon taskbar progress: %s", type(exc).__name__)
+            self._xapp = None
+            self._taskbar_progress_value = None
+            return
+        self._taskbar_progress_value = applied
 
     def _workarea_height(self) -> int:
         display = self.Gdk.Display.get_default()
@@ -2608,9 +2666,14 @@ class GtkOSD:
                 title += f" · {self.args.ip}"
             self.window.set_title(title)
             if latest.connected and (
-                latest.job != "—" or latest.nozzle != "—" or latest.bed != "—" or latest.ace_boxes
+                latest.job != "—"
+                or latest.nozzle != "—"
+                or latest.bed != "—"
+                or latest.ace_boxes
+                or progress_value(latest.progress) is not None
             ):
                 self._last_snapshot_at = time.monotonic()
+            self._sync_taskbar_progress()
         if history_changed and self.history_window is not None:
             self.history_window.refresh()
         if history_changed:
@@ -4130,6 +4193,11 @@ class GtkOSD:
         if self._pending_window_position is not None:
             self._persist_window_position()
         self._closing = True
+        if self._xapp is not None:
+            try:
+                self._xapp.set_window_progress(self.window, 0)
+            except Exception as exc:  # noqa: BLE001 - closing must not depend on the optional integration
+                LOGGER.debug("Cannot clear Cinnamon taskbar progress: %s", type(exc).__name__)
         if self.settings_window is not None:
             self.settings_window.destroy()
             self.settings_window = None
