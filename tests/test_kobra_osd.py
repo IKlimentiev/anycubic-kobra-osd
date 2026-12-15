@@ -35,7 +35,6 @@ from kobra_osd import (
     _gradient_color_samples,
     lan_status,
     lan_snapshot,
-    parse_cinnamon_font_spec,
     pick,
     printer_display_name,
     progress_value,
@@ -626,11 +625,6 @@ class FormattingTests(unittest.TestCase):
         self.assertIn("font-size: 10pt", GTK_CSS)
         self.assertIn(".kobra-combo button", GTK_CSS)
 
-    def test_cinnamon_font_spec_preserves_family_with_spaces(self):
-        self.assertEqual(parse_cinnamon_font_spec("'Myriad Pro 11'"), ("Myriad Pro", 11))
-        self.assertEqual(parse_cinnamon_font_spec("Noto Sans 10.5"), ("Noto Sans", 11))
-        self.assertIsNone(parse_cinnamon_font_spec("not-a-font"))
-
     def test_slicer_token_can_be_found_in_local_logs(self):
         token = "eyJhbGciOiJSUzI1NiJ9abcdefgh." + ("a" * 30) + "." + ("b" * 30)
         with TemporaryDirectory() as directory:
@@ -946,13 +940,6 @@ class FormattingTests(unittest.TestCase):
         with patch("camera.subprocess.Popen", return_value=FakeProcess()), patch("camera.os.killpg"):
             stream.run()
         self.assertEqual(str(stream.last_error), "camera stream ended")
-
-    def test_legacy_tk_names_remain_lazy_compatibility_exports(self):
-        from kobra_osd import LegacyTkOSD, SettingsDialog
-        from legacy_tk import SettingsDialog as LegacySettingsDialog, TkOSD
-
-        self.assertIs(LegacyTkOSD, TkOSD)
-        self.assertIs(SettingsDialog, LegacySettingsDialog)
 
     def test_cli_does_not_accept_or_expose_cloud_token(self):
         parser = build_parser({"mode": "cloud"})

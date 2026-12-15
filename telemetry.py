@@ -1,9 +1,9 @@
 """LAN and Cloud telemetry adapters.
 
-The transport layer intentionally knows nothing about GTK or Tk.  The active
+The transport layer intentionally knows nothing about the UI. The GTK
 frontend registers the Snapshot normalizers once during application import;
-this keeps the public compatibility helpers in ``kobra_osd`` while allowing
-network workers to be tested and evolved independently.
+this keeps the public helpers in ``kobra_osd`` while allowing network workers
+to be tested and evolved independently.
 """
 
 from __future__ import annotations

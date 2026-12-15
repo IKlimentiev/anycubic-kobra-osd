@@ -59,7 +59,6 @@ from domain import (
     temp,  # noqa: F401 - compatibility re-export
     temp_pair,
 )
-from font_utils import parse_cinnamon_font_spec  # noqa: F401 - compatibility re-export
 from localization import UI_TEXT, settings_text
 from maintenance import maintenance_status, observe_print, record_service, remove_interval, set_interval
 from material_usage_import import (
@@ -427,22 +426,9 @@ def load_xapp_module() -> Any | None:
     return XApp if callable(getattr(XApp, "set_window_progress", None)) else None
 
 
-# The transport module stays UI-independent, while the compatibility helpers
-# and Snapshot remain importable from kobra_osd for existing integrations.
+# The transport module stays UI-independent, while the public helpers and
+# Snapshot remain importable from kobra_osd for existing integrations.
 configure_runtime(Snapshot, lan_snapshot, cloud_snapshot, redact_message)
-
-
-def __getattr__(name: str) -> Any:
-    """Lazy compatibility access for the retired Tk frontend."""
-    if name == "SettingsDialog":
-        from legacy_tk import SettingsDialog
-
-        return SettingsDialog
-    if name == "LegacyTkOSD":
-        from legacy_tk import TkOSD
-
-        return TkOSD
-    raise AttributeError(name)
 
 
 class GtkSettingsDialog:

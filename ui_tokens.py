@@ -314,7 +314,7 @@ class LayoutGrid:
 
 
 class OSD:
-    """Palette and geometry helpers shared by GTK and the legacy Tk frontend."""
+    """Palette and geometry helpers for the GTK frontend."""
 
     WIDTH = 520
     COMPACT_HEIGHT = 470

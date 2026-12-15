@@ -56,7 +56,6 @@ py-modules = [
     "desktop_integration",
     "domain",
     "errors",
-    "font_utils",
     "localization",
     "maintenance",
     "material_usage_import",
@@ -70,6 +69,5 @@ py-modules = [
     "ui_tokens",
     "window_platform",
     "worker_runtime",
-    "legacy_tk",
     "kobra_osd",
 ]

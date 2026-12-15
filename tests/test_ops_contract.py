@@ -36,7 +36,6 @@ class OperationsContractTests(unittest.TestCase):
             "domain",
             "desktop_integration",
             "errors",
-            "legacy_tk",
             "kobra_osd",
             "printer_files",
             "spool_inventory",

@@ -14,8 +14,7 @@ GtkOSD
   └── printer_files.py (разовый read-only LAN-каталог и локальные 3MF превью)
 ```
 
-GTK является активным frontend. `legacy_tk.py` оставлен только для обратной
-совместимости и не используется обычным запуском.
+GTK — единственный frontend приложения.
 
 Границы, которые уже зафиксированы кодом:
 
@@ -47,17 +46,16 @@ GTK является активным frontend. `legacy_tk.py` оставлен 
 - позиционирование и запрос keep-above применяются в X11; в Wayland размещением
   и порядком окон управляет композитор;
 - `telemetry.py` изолирует LAN/Cloud transport, reconnect backoff и не знает о
-  GTK/Tk; ошибки наружу выходят как `NetworkError`, `AuthenticationError`,
+  UI; ошибки наружу выходят как `NetworkError`, `AuthenticationError`,
   `DependencyError` или `PayloadError`, а последний сбой доступен через
   `last_error`;
 - `observability.py` содержит bounded thread-safe counters для lifecycle и
   reconnect diagnostics;
 - `worker_runtime.py` владеет поколением worker’ов, их состояниями и
   инвалидизацией устаревших callback’ов;
-- `legacy_tk.py` содержит весь compatibility Tk frontend и загружается лениво;
 - `kobra_osd.py` содержит GTK frontend и application bootstrap, а также
-  re-export-ы для старых импортов. Domain normalizers находятся в `domain.py`;
-  legacy Tk имена доступны через lazy compatibility exports.
+  публичные re-export-ы для интеграций. Domain normalizers находятся в
+  `domain.py`.
 
 ## Lifecycle
 

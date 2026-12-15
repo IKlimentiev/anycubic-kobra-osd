@@ -1,4 +1,4 @@
-"""Localized text shared by the active GTK and compatibility Tk frontends."""
+"""Localized text for the GTK frontend."""
 
 from __future__ import annotations
 
