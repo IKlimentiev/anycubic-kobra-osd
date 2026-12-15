@@ -3366,6 +3366,24 @@ class GtkOSD:
         cr.move_to(x, y)
         self.PangoCairo.show_layout(cr, layout)
 
+    def _draw_progress_label(self, cr: Any, text: str, bar: Any, progress_width: float) -> None:
+        label_x, label_y = self.G.PROGRESS_LABEL_CENTER
+        if progress_width > 0:
+            cr.save()
+            cr.rectangle(bar.x, bar.y, min(progress_width, bar.width), bar.height)
+            cr.clip()
+            self._text(cr, text, label_x, label_y, 22, self.PROGRESS_TEXT, bold=True, anchor="center")
+            cr.restore()
+
+        track_x = bar.x + max(0, min(progress_width, bar.width))
+        track_width = max(0, bar.x + bar.width - track_x)
+        if track_width > 0:
+            cr.save()
+            cr.rectangle(track_x, bar.y, track_width, bar.height)
+            cr.clip()
+            self._text(cr, text, label_x, label_y, 22, self.TEXT, bold=True, anchor="center")
+            cr.restore()
+
     def _draw_printer_icon(self, cr: Any, x: float, y: float) -> None:
         self._rounded_box(cr, x - 10, y - 10, 20, 20, self.CARD, self.BORDER, 10)
         self._set_source(cr, self.ACCENT)
@@ -3757,15 +3775,17 @@ class GtkOSD:
                 cr.rectangle(progress_bar.x, progress_bar.y, progress_width, progress_bar.height)
                 cr.fill()
                 cr.restore()
-        self._text(
-            cr,
-            progress_text,
-            *self.G.PROGRESS_LABEL_CENTER,
-            22 if has_progress else 18,
-            self.PROGRESS_TEXT if has_progress else self.MUTED,
-            bold=bool(has_progress),
-            anchor="center",
-        )
+        if has_progress:
+            self._draw_progress_label(cr, progress_text, progress_bar, progress_width)
+        else:
+            self._text(
+                cr,
+                progress_text,
+                *self.G.PROGRESS_LABEL_CENTER,
+                18,
+                self.MUTED,
+                anchor="center",
+            )
 
         metric_cards = (
             (self.G.METRIC_CARDS[0], self.labels["remaining"], self._display_duration(snapshot.remaining)),
