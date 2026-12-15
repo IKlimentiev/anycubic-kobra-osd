@@ -5,6 +5,7 @@ import json
 import queue
 import threading
 from datetime import date
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
@@ -53,6 +54,55 @@ from observability import RuntimeMetrics
 
 
 class FormattingTests(unittest.TestCase):
+    def test_live_chart_text_alternative_reports_ranges_and_targets(self):
+        app = object.__new__(GtkOSD)
+        app.labels = UI_TEXT["en"]
+        now = time.monotonic()
+        app._live_samples = [
+            (now - 30, 200.0, 210.0, 60.0, 65.0, 20.0),
+            (now - 10, 220.0, 230.0, 70.0, 75.0, 35.0),
+        ]
+
+        thermal, progress = app._live_chart_summaries()
+
+        self.assertIn("Nozzle: latest 220 °C; target 230 °C; range over 40 min 200–220 °C", thermal)
+        self.assertIn("Bed: latest 70 °C; target 75 °C; range over 40 min 60–70 °C", thermal)
+        self.assertIn("Print progress: latest 35%; range over 40 min 20–35%", progress)
+
+    def test_history_chart_text_alternative_lists_daily_units_and_coverage(self):
+        history = object.__new__(GtkPrintHistory)
+        history.owner = SimpleNamespace(labels=UI_TEXT["en"])
+        records = [
+            SimpleNamespace(
+                completed_at="2026-12-15T12:00:00+00:00",
+                print_time="00:10:00",
+                material_usage="12 g",
+                material_usage_unit="g",
+                outcome="completed",
+            ),
+            SimpleNamespace(
+                completed_at="2026-12-15T14:00:00+00:00",
+                print_time="unknown",
+                material_usage="—",
+                material_usage_unit="",
+                outcome="failed",
+            ),
+            SimpleNamespace(
+                completed_at="undated",
+                print_time="00:01:00",
+                material_usage="1 mm",
+                material_usage_unit="mm",
+                outcome="completed",
+            ),
+        ]
+
+        summary = history._format_chart_accessible_summary(records)
+
+        self.assertIn("Undated records: 1", summary)
+        self.assertIn("2026-12-15: 2 prints", summary)
+        self.assertIn("average duration 10.0 min (1/2 known)", summary)
+        self.assertIn("usage 12.0 g (1/2 known), — (0/2 known)", summary)
+
     def test_live_thermal_chart_maps_heater_color_and_dashes_to_series(self):
         self.assertEqual(
             GtkOSD.LIVE_THERMAL_TRACKS,

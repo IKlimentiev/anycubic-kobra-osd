@@ -1050,11 +1050,19 @@ class GtkTelemetryDetails:
         self.thermal_chart = self.Gtk.DrawingArea()
         self.thermal_chart.set_size_request(-1, 152)
         self.thermal_chart.connect("draw", lambda area, cr: owner._draw_live_chart(area, cr, "thermal"))
+        self.thermal_chart.get_accessible().set_name(owner.labels["live_thermal"])
         self.progress_chart = self.Gtk.DrawingArea()
         self.progress_chart.set_size_request(-1, 86)
         self.progress_chart.connect("draw", lambda area, cr: owner._draw_live_chart(area, cr, "progress"))
+        self.progress_chart.get_accessible().set_name(owner.labels["live_progress"])
         charts.pack_start(self.thermal_chart, False, False, 0)
         charts.pack_start(self.progress_chart, False, False, 0)
+        self.chart_summary = self.Gtk.Label(xalign=0)
+        self.chart_summary.set_line_wrap(True)
+        self.chart_summary.set_line_wrap_mode(owner.Pango.WrapMode.WORD_CHAR)
+        self.chart_summary.set_selectable(True)
+        self.chart_summary.get_style_context().add_class("kobra-muted")
+        charts.pack_start(self.chart_summary, False, False, 0)
         root.pack_start(charts, False, False, 0)
         scrolled.add(self.text)
         root.pack_start(scrolled, True, True, 0)
@@ -1076,6 +1084,10 @@ class GtkTelemetryDetails:
     def refresh(self) -> bool:
         if self.owner._closing or self.owner.details_window is None:
             return False
+        thermal_summary, progress_summary = self.owner._live_chart_summaries()
+        self.thermal_chart.get_accessible().set_description(thermal_summary)
+        self.progress_chart.get_accessible().set_description(progress_summary)
+        self.chart_summary.set_text(f"{thermal_summary}\n{progress_summary}")
         self.text.set_text(
             format_telemetry_details(
                 self.owner.snapshot,
@@ -1154,10 +1166,19 @@ class GtkPrintHistory:
         summary.pack_start(self.history_spool_area, False, False, 0)
         self.chart_expander = self.Gtk.Expander(label=owner.labels["history_analytics"])
         self.chart_expander.set_expanded(False)
+        chart_content = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
         self.chart = self.Gtk.DrawingArea()
         self.chart.set_size_request(-1, 232)
         self.chart.connect("draw", self._draw_history)
-        self.chart_expander.add(self.chart)
+        self.chart.get_accessible().set_name(owner.labels["history_analytics"])
+        chart_content.pack_start(self.chart, False, False, 0)
+        self.chart_text_summary = self.Gtk.Label(xalign=0, yalign=0)
+        self.chart_text_summary.set_line_wrap(True)
+        self.chart_text_summary.set_line_wrap_mode(owner.Pango.WrapMode.WORD_CHAR)
+        self.chart_text_summary.set_selectable(True)
+        self.chart_text_summary.get_style_context().add_class("kobra-muted")
+        chart_content.pack_start(self.chart_text_summary, False, False, 0)
+        self.chart_expander.add(chart_content)
         summary.pack_start(self.chart_expander, False, False, 0)
         root.pack_start(summary, False, False, 0)
 
@@ -1254,6 +1275,76 @@ class GtkPrintHistory:
             completed = record.completed_at
         return f"{record.job}\n{labels['history_result']}: {outcome} · {completed}"
 
+    @staticmethod
+    def _duration_seconds(value: str) -> int | None:
+        match = re.fullmatch(r"(?:(\d+)\s+(?:days?|д)\s*,?\s*)?(\d+):([0-5]\d):([0-5]\d)", value.strip(), re.I)
+        if match is None:
+            return None
+        days, hours, minutes, seconds = match.groups()
+        return int(days or 0) * 86400 + int(hours) * 3600 + int(minutes) * 60 + int(seconds)
+
+    def _format_chart_accessible_summary(self, records: list[PrintRecord]) -> str:
+        parsed: list[tuple[PrintRecord, datetime.date | None, int | None, float | None, str | None]] = []
+        for record in records:
+            try:
+                day = datetime.fromisoformat(record.completed_at).astimezone().date()
+            except ValueError:
+                day = None
+            duration_seconds = self._duration_seconds(record.print_time)
+            usage_match = re.search(r"\d+(?:\.\d+)?", record.material_usage)
+            usage = float(usage_match.group()) if usage_match else None
+            unit = record.material_usage_unit.lower()
+            if unit not in {"g", "mm"}:
+                unit = None
+            parsed.append((record, day, duration_seconds, usage if unit else None, unit))
+        dated_days = [item[1] for item in parsed if item[1] is not None]
+        if not dated_days:
+            return self.owner.labels["history_chart_empty"]
+
+        days = self._chart_days(max(dated_days))
+        undated_count = sum(item[1] is None for item in parsed)
+        lines = [
+            self.owner.labels["history_chart_accessible_header"].format(
+                start=days[0].isoformat(),
+                end=days[-1].isoformat(),
+                undated=undated_count,
+            )
+        ]
+        for day in days:
+            subset = [item for item in parsed if item[1] == day]
+            if not subset:
+                lines.append(self.owner.labels["history_chart_accessible_empty_day"].format(date=day.isoformat()))
+                continue
+            completed = sum(item[0].outcome == "completed" for item in subset)
+            cancelled = sum(item[0].outcome == "cancelled" for item in subset)
+            failed = sum(item[0].outcome == "failed" for item in subset)
+            other = len(subset) - completed - cancelled - failed
+            duration_values = [item[2] for item in subset if item[2] is not None]
+            grams = [item[3] for item in subset if item[3] is not None and item[4] == "g"]
+            millimeters = [item[3] for item in subset if item[3] is not None and item[4] == "mm"]
+            lines.append(
+                self.owner.labels["history_chart_accessible_day"].format(
+                    date=day.isoformat(),
+                    jobs=len(subset),
+                    completed=completed,
+                    cancelled=cancelled,
+                    failed=failed,
+                    other=other,
+                    duration=(
+                        f"{sum(duration_values) / len(duration_values) / 60:.1f} "
+                        f"{self.owner.labels['history_chart_minute_unit']}"
+                        if duration_values
+                        else "—"
+                    ),
+                    duration_coverage=f"{len(duration_values)}/{len(subset)}",
+                    grams=(f"{sum(grams):.1f} g" if grams else "—"),
+                    grams_coverage=f"{len(grams)}/{len(subset)}",
+                    millimeters=(f"{sum(millimeters):.1f} mm" if millimeters else "—"),
+                    millimeters_coverage=f"{len(millimeters)}/{len(subset)}",
+                )
+            )
+        return "\n".join(lines)
+
     def refresh(self) -> bool:
         if self.owner._closing or self.owner.history_window is not self:
             return False
@@ -1272,6 +1363,9 @@ class GtkPrintHistory:
         self.window.set_default_size(700, history_height)
         self.window.resize(700, history_height)
         self.chart.set_size_request(-1, 232 if dated_records else 72)
+        chart_summary = self._format_chart_accessible_summary(records)
+        self.chart_text_summary.set_text(chart_summary)
+        self.chart.get_accessible().set_description(chart_summary.splitlines()[0])
         self.summary_text.set_text(self._format_summary(records[0]) if records else self.owner.labels["history_empty"])
         statistics = summarize_history(records)
         top_materials = sorted(
@@ -1391,11 +1485,7 @@ class GtkPrintHistory:
                 day = datetime.fromisoformat(record.completed_at).astimezone().date()
             except ValueError:
                 day = None
-            duration_match = re.fullmatch(r"(?:(\d+)\s+(?:days?|д)\s*,?\s*)?(\d+):([0-5]\d):([0-5]\d)", record.print_time.strip(), re.I)
-            seconds = None
-            if duration_match:
-                days, hours, minutes, secs = duration_match.groups()
-                seconds = int(days or 0) * 86400 + int(hours) * 3600 + int(minutes) * 60 + int(secs)
+            seconds = self._duration_seconds(record.print_time)
             usage_match = re.search(r"\d+(?:\.\d+)?", record.material_usage)
             usage = float(usage_match.group()) if usage_match else None
             unit = record.material_usage_unit.lower()
@@ -2914,6 +3004,33 @@ class GtkOSD:
         match = re.search(r"-?\d+(?:\.\d+)?", str(value))
         return float(match.group()) if match else None
 
+    def _live_chart_summaries(self) -> tuple[str, str]:
+        window_start = time.monotonic() - 40 * 60
+        samples = tuple(sample for sample in self._live_samples if sample[0] >= window_start)
+        missing = self.labels["live_summary_missing"]
+        temperature_rows = []
+        for label_key, _maximum, lines in self.LIVE_THERMAL_TRACKS:
+            actual_column, target_column = lines[0][0], lines[1][0]
+            actual_values = [sample[actual_column] for sample in samples if sample[actual_column] is not None]
+            target_values = [sample[target_column] for sample in samples if sample[target_column] is not None]
+            current = f"{actual_values[-1]:g} °C" if actual_values else missing
+            target = f"{target_values[-1]:g} °C" if target_values else missing
+            value_range = f"{min(actual_values):g}–{max(actual_values):g} °C" if actual_values else missing
+            temperature_rows.append(
+                self.labels["live_temp_summary"].format(
+                    name=self.labels[label_key],
+                    current=current,
+                    target=target,
+                    range=value_range,
+                )
+            )
+        progress_values = [sample[5] for sample in samples if sample[5] is not None]
+        progress = self.labels["live_progress_summary"].format(
+            current=f"{progress_values[-1]:g}%" if progress_values else missing,
+            range=f"{min(progress_values):g}–{max(progress_values):g}%" if progress_values else missing,
+        )
+        return "\n".join(temperature_rows), progress
+
     def _draw_live_chart(self, area: Any, cr: Any, kind: str) -> bool:
         width, height = area.get_allocated_width(), area.get_allocated_height()
         cr.set_source_rgba(*self._hex_rgba(self.PANEL))
@@ -2923,6 +3040,7 @@ class GtkOSD:
         window_seconds = 40 * 60
         now = time.monotonic()
         window_start = now - window_seconds
+        samples = tuple(sample for sample in samples if sample[0] >= window_start)
 
         def draw_label(text: str, x: float, y: float, *, size: int = 8, color: str | None = None) -> None:
             layout = area.create_pango_layout(text)
