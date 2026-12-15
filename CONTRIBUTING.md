@@ -8,6 +8,14 @@ issues and describe the problem or proposed change clearly.
 The project targets Python 3.13 and Linux with GTK 3/PyGObject. Create an
 environment and install the development and GUI dependencies:
 
+On Debian/Ubuntu, first install the GTK build dependencies:
+
+```bash
+sudo apt-get install build-essential gobject-introspection \
+  libgirepository-2.0-dev libcairo2-dev libgtk-3-dev pkg-config \
+  gir1.2-gtk-3.0
+```
+
 ```bash
 python3 -m venv .venv
 .venv/bin/pip install -e '.[dev,gui]'
@@ -77,6 +85,14 @@ draft. Cloud support is an optional extra and is not bundled into the wheel.
 
 Проект рассчитан на Python 3.13 и Linux с GTK 3/PyGObject. Создайте окружение
 и установите зависимости разработки и GUI:
+
+В Debian/Ubuntu сначала установите системные зависимости для сборки GTK bindings:
+
+```bash
+sudo apt-get install build-essential gobject-introspection \
+  libgirepository-2.0-dev libcairo2-dev libgtk-3-dev pkg-config \
+  gir1.2-gtk-3.0
+```
 
 ```bash
 python3 -m venv .venv
