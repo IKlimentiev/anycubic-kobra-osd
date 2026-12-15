@@ -187,6 +187,7 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
             "started_at_utc",
             "start_observed",
             "outcome",
+            "record_source",
             "job",
             "print_time",
             "material",
@@ -208,6 +209,7 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
                 record.started_at or "",
                 "" if record.start_observed is None else str(record.start_observed).lower(),
                 record.outcome,
+                record.record_source,
                 record.job,
                 record.print_time,
                 record.material,
@@ -232,12 +234,15 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
     materials: dict[str, dict[str, Any]] = {}
     feeders: dict[str, dict[str, Any]] = {}
     spools: dict[str, dict[str, Any]] = {}
+    record_sources = {"printer": 0, "cloud": 0}
     multi_feeder_records = 0
     raw_usage_records = 0
     gram_usage_records = 0
     millimeter_usage_records = 0
     for record in records:
         outcomes[record.outcome] += 1
+        if record.record_source in record_sources:
+            record_sources[record.record_source] += 1
         if len(record.feed_locations) > 1:
             multi_feeder_records += 1
         material = record.material.strip()
@@ -320,6 +325,7 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
     return {
         "record_count": len(records),
         "outcomes": outcomes,
+        "record_sources": record_sources,
         "completed_at_utc": {
             "oldest": min(timestamps).isoformat(timespec="seconds") if timestamps else None,
             "newest": max(timestamps).isoformat(timespec="seconds") if timestamps else None,
@@ -337,9 +343,7 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
             "usage_in_millimeters_records": millimeter_usage_records,
             "total_records": len(records),
         },
-        "materials": _finalize_usage_groups(
-            {key: materials[key] for key in sorted(materials, key=str.casefold)}
-        ),
+        "materials": _finalize_usage_groups({key: materials[key] for key in sorted(materials, key=str.casefold)}),
         "feeders": _finalize_usage_groups({key: feeders[key] for key in sorted(feeders)}),
         "spools": _finalize_usage_groups({key: spools[key] for key in sorted(spools)}),
         "multi_feeder_records": multi_feeder_records,
@@ -395,6 +399,8 @@ def write_history_summary_csv(
     writer.writerow(("summary", "newest_completion", "", date_range.get("newest") or "", "UTC", "local print history"))
     for outcome, count in sorted(summary.get("outcomes", {}).items()):
         writer.writerow(("outcomes", outcome, count, count, "prints", "local print history"))
+    for source, count in sorted(summary.get("record_sources", {}).items()):
+        writer.writerow(("sources", source, count, count, "prints", f"{source} history records"))
     duration = summary.get("print_duration", {})
     writer.writerow(
         (
@@ -461,9 +467,20 @@ def write_history_summary_csv(
                     "reported printer usage",
                 )
             )
-    writer.writerow(("coverage", "multi_feeder_records", summary.get("multi_feeder_records", 0), summary.get("multi_feeder_records", 0), "prints", "local print history"))
+    writer.writerow(
+        (
+            "coverage",
+            "multi_feeder_records",
+            summary.get("multi_feeder_records", 0),
+            summary.get("multi_feeder_records", 0),
+            "prints",
+            "local print history",
+        )
+    )
     if imported_usage:
-        for material, values in sorted(imported_usage.get("materials", {}).items(), key=lambda item: item[0].casefold()):
+        for material, values in sorted(
+            imported_usage.get("materials", {}).items(), key=lambda item: item[0].casefold()
+        ):
             for source in values.get("sources", ()):
                 for key, unit, count_key in (
                     ("usage_g", "grams", "usage_g_records"),
@@ -587,6 +604,10 @@ class PrintRecord:
     start_observed: bool | None = None
     started_at: str = ""
     feed_spool_ids: tuple[tuple[str, str], ...] = ()
+    record_source: str = "printer"
+    source_record_id: str = ""
+    source_created_at: str = ""
+    source_finished_at: str = ""
 
     @classmethod
     def from_mapping(cls, value: Any) -> "PrintRecord | None":
@@ -614,9 +635,15 @@ class PrintRecord:
                 feed_slot=_bounded_optional_int(value.get("feed_slot")),
                 feed_locations=_feed_locations(value.get("feed_locations")),
                 feed_spool_ids=_feed_spool_ids(value.get("feed_spool_ids")),
-                start_observed=(
-                    value.get("start_observed") if isinstance(value.get("start_observed"), bool) else None
+                start_observed=(value.get("start_observed") if isinstance(value.get("start_observed"), bool) else None),
+                record_source=(
+                    _clean(value.get("record_source"), 16).lower()
+                    if _clean(value.get("record_source"), 16).lower() in {"printer", "cloud"}
+                    else "printer"
                 ),
+                source_record_id=_clean(value.get("source_record_id"), 80),
+                source_created_at=_clean(value.get("source_created_at"), 80),
+                source_finished_at=_clean(value.get("source_finished_at"), 80),
             )
             datetime.fromisoformat(record.completed_at)
             if record.started_at:
@@ -792,7 +819,17 @@ class PrintHistoryTracker:
     def _event_fingerprint(event: Any) -> tuple[Any, ...]:
         return tuple(
             getattr(event, field, None)
-            for field in ("timestamp", "message_id", "kind", "action", "state", "feed_source", "feed_unit", "feed_box", "feed_slot")
+            for field in (
+                "timestamp",
+                "message_id",
+                "kind",
+                "action",
+                "state",
+                "feed_source",
+                "feed_unit",
+                "feed_box",
+                "feed_slot",
+            )
         )
 
     @classmethod
@@ -877,8 +914,7 @@ class PrintHistoryTracker:
             if location != "external"
             and self._active_start_observed
             and location in self._active_assignment_snapshot
-            and (start_assignment := self._active_assignment_snapshot[location])
-            == completed_assignments.get(location)
+            and (start_assignment := self._active_assignment_snapshot[location]) == completed_assignments.get(location)
         )
         single_ace_feed = sorted_feed_locations[0] if len(sorted_feed_locations) == 1 else ""
         if single_ace_feed.startswith("ace:"):

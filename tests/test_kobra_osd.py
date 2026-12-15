@@ -958,6 +958,20 @@ class FormattingTests(unittest.TestCase):
         selected = monitor._select_printer([{"id": "42", "name": "Kobra"}])
         self.assertEqual(selected["name"], "Kobra")
 
+    def test_cloud_printer_selection_matches_names_case_insensitively(self):
+        monitor = CloudMonitor(
+            token="token",
+            auth_mode="web",
+            region="international",
+            printer_id=None,
+            printer_name="kobra s1",
+            poll=15,
+            publish=lambda _snapshot: None,
+            stop_event=threading.Event(),
+        )
+        selected = monitor._select_printer([{"id": 7, "name": "Kobra S1"}, {"id": 8, "name": "Other"}])
+        self.assertEqual(selected["id"], 7)
+
     def test_error_diagnostics_redact_secrets_and_have_a_bound(self):
         message = redact_message("prefix secret-token " + ("x" * 300), "secret-token")
         self.assertNotIn("secret-token", message)
@@ -1064,6 +1078,16 @@ class FormattingTests(unittest.TestCase):
     def test_cli_namespace_keeps_non_cli_cloud_token_for_config(self):
         args = build_parser({"cloud_token": "secret-token"}).parse_args([])
         self.assertEqual(args.cloud_token, "secret-token")
+
+    def test_cloud_read_actions_are_explicit_and_do_not_add_token_arguments(self):
+        parser = build_parser({"mode": "cloud", "cloud_token": "secret-token"})
+        files = parser.parse_args(["--list-cloud-files"])
+        history = parser.parse_args(["--sync-cloud-history"])
+        self.assertTrue(files.list_cloud_files)
+        self.assertTrue(history.sync_cloud_history)
+        self.assertNotIn("secret-token", parser.format_help())
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["--list-cloud-files", "--sync-cloud-history"])
 
     def test_cli_exposes_application_version(self):
         parser = build_parser({})

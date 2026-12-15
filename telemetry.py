@@ -535,6 +535,130 @@ class CloudMonitor:
         self.stop_event = stop_event
         self.metrics = metrics
         self.last_error: KobraError | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._api: Any | None = None
+        self._printer: Any | None = None
+        self._latest_snapshot: Any | None = None
+        self._last_status_received_at = 0.0
+
+    @property
+    def controls_available(self) -> bool:
+        """Whether a recent Cloud snapshot and a live session can accept commands."""
+        return bool(
+            self._api is not None
+            and self._printer is not None
+            and self._loop is not None
+            and self._loop.is_running()
+            and not self.stop_event.is_set()
+            and self._latest_snapshot is not None
+            and time.monotonic() - self._last_status_received_at <= max(15.0, float(self.poll) * 2)
+        )
+
+    def command(
+        self,
+        action: str,
+        *,
+        box_id: int | None = None,
+        slot_index: int | None = None,
+        target_temp: int | None = None,
+        speed_mode: int | None = None,
+    ) -> concurrent.futures.Future[str]:
+        """Schedule an explicit Cloud control on the monitor's existing session."""
+        loop = self._loop
+        if not self.controls_available or loop is None:
+            future: concurrent.futures.Future[str] = concurrent.futures.Future()
+            future.set_exception(RuntimeError("Cloud status is disconnected or stale"))
+            return future
+        return asyncio.run_coroutine_threadsafe(
+            self._send_command(
+                action,
+                box_id=box_id,
+                slot_index=slot_index,
+                target_temp=target_temp,
+                speed_mode=speed_mode,
+            ),
+            loop,
+        )
+
+    def supports_speed_mode(self, speed_mode: int) -> bool:
+        """Return true only when the selected Cloud project advertises this mode."""
+        if not self.controls_available:
+            return False
+        project = _pick(self._printer, "latest_project")
+        modes = _pick(project, "available_print_speed_modes")
+        if not isinstance(modes, (tuple, list)):
+            return False
+        return any(_int_or_none(_pick(mode, "mode", default=mode)) == speed_mode for mode in modes)
+
+    async def _send_command(
+        self,
+        action: str,
+        *,
+        box_id: int | None,
+        slot_index: int | None,
+        target_temp: int | None,
+        speed_mode: int | None,
+    ) -> str:
+        if not self.controls_available:
+            raise RuntimeError("Cloud status is disconnected or stale")
+        api, printer = self._api, self._printer
+        project = _pick(printer, "latest_project")
+        in_progress = bool(_pick(project, "print_in_progress", default=False))
+        paused = bool(_pick(project, "print_is_paused", default=False))
+        try:
+            if action == "pause":
+                if not in_progress or paused:
+                    raise RuntimeError("Cloud printer is not actively printing")
+                result = await api.pause_print(printer, project=project)
+            elif action == "resume":
+                if not in_progress or not paused:
+                    raise RuntimeError("Cloud printer is not paused")
+                result = await api.resume_print(printer, project=project)
+            elif action == "stop":
+                if not in_progress:
+                    raise RuntimeError("Cloud printer has no active print to stop")
+                result = await api.cancel_print(printer, project=project)
+            elif action in {"light_on", "light_off"}:
+                result = await printer.set_light(action == "light_on")
+            elif action in {"set_nozzle_temp", "set_bed_temp"}:
+                if target_temp is None:
+                    raise ValueError("A target temperature is required")
+                limit = 300 if action == "set_nozzle_temp" else 110
+                if not 0 <= target_temp <= limit:
+                    raise ValueError(f"Temperature must be between 0 and {limit} °C")
+                result = await printer.set_target_temperature(
+                    target_nozzle_temp=target_temp if action == "set_nozzle_temp" else None,
+                    target_hotbed_temp=target_temp if action == "set_bed_temp" else None,
+                )
+            elif action == "set_speed_mode":
+                if speed_mode not in {1, 2, 3}:
+                    raise ValueError("Speed mode must be 1 (silent), 2 (standard), or 3 (sport)")
+                if not in_progress:
+                    raise RuntimeError("Cloud printer has no active print")
+                if not self.supports_speed_mode(speed_mode):
+                    raise RuntimeError("Cloud project does not report support for this speed mode")
+                result = await printer.change_print_setting_speed_mode(speed_mode)
+            elif action == "ace_finish":
+                if box_id is None or slot_index is None:
+                    raise ValueError("ACE box and loaded slot are required")
+                boxes = _pick(self._latest_snapshot, "ace_details", default=()) or ()
+                matching_box = next(
+                    (box for box in boxes if _int_or_none(_pick(box, "box_id")) == box_id),
+                    None,
+                )
+                if matching_box is None or _int_or_none(_pick(matching_box, "loaded_slot")) != slot_index:
+                    raise RuntimeError("Requested ACE slot is not the currently loaded slot")
+                result = await printer.multi_color_box_feed_filament(
+                    slot_index=slot_index,
+                    box_id=box_id,
+                    finish=True,
+                )
+            else:
+                raise ValueError(f"Unsupported Cloud action: {action}")
+        except Exception as exc:
+            error = _safe_adapter_error(exc, self.token, cloud=True)
+            raise RuntimeError(str(error)) from None
+        return str(result or "Cloud command accepted")
 
     async def _wait(self, seconds: float) -> None:
         deadline = asyncio.get_running_loop().time() + max(0.0, seconds)
@@ -564,6 +688,7 @@ class CloudMonitor:
         return candidates[0]
 
     async def run(self) -> None:
+        self._loop = asyncio.get_running_loop()
         try:
             from anycubic_cloud_api import AnycubicAuthMode, AnycubicMQTTAPI
         except ImportError as exc:
@@ -583,6 +708,10 @@ class CloudMonitor:
         auth_mode = auth_modes[self.auth_mode]
         backoff = ReconnectBackoff()
         while not self.stop_event.is_set():
+            self._api = None
+            self._printer = None
+            self._latest_snapshot = None
+            self._last_status_received_at = 0.0
             try:
                 timeout = aiohttp.ClientTimeout(total=20)
                 async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -608,17 +737,21 @@ class CloudMonitor:
                     if not await api.check_api_tokens():
                         raise AuthenticationError("Облачный токен недействителен или истёк")
                     printer = self._select_printer(await api.list_my_printers(ignore_init_errors=True))
+                    self._api = api
+                    self._printer = printer
                     backoff.reset()
                     self.last_error = None
                     if _cloud_snapshot is None:
                         raise RuntimeError("Cloud snapshot normalizer is not configured")
 
                     def publish_current_printer() -> None:
-                        cloud_snapshot = replace(
+                        snapshot = replace(
                             _cloud_snapshot(printer),
                             report_received_at=(("cloud", time.monotonic()),),
                         )
-                        self.publish(cloud_snapshot)
+                        self._latest_snapshot = snapshot
+                        self._last_status_received_at = time.monotonic()
+                        self.publish(snapshot)
 
                     mqtt_supported = bool(getattr(getattr(api, "anycubic_auth", None), "supports_mqtt_login", False))
                     mqtt_task: asyncio.Task[None] | None = None
@@ -677,9 +810,20 @@ class CloudMonitor:
                                 await asyncio.wait_for(mqtt_task, timeout=3.0)
                             except (Exception, TimeoutError):
                                 LOGGER.debug("Cloud MQTT shutdown did not finish cleanly", exc_info=True)
+                    self._api = None
+                    self._printer = None
+                    self._latest_snapshot = None
+                    self._last_status_received_at = 0.0
             except Exception as exc:  # cloud failures must not kill the OSD
                 if self.stop_event.is_set():
+                    self._api = None
+                    self._printer = None
+                    self._latest_snapshot = None
                     break
+                self._api = None
+                self._printer = None
+                self._latest_snapshot = None
+                self._last_status_received_at = 0.0
                 error = _safe_adapter_error(exc, self.token, cloud=True)
                 self.last_error = error
                 message = str(error)

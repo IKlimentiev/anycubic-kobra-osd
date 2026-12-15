@@ -33,6 +33,7 @@ class OperationsContractTests(unittest.TestCase):
         for module in (
             "camera",
             "config",
+            "cloud_history",
             "domain",
             "desktop_integration",
             "errors",

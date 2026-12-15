@@ -6,7 +6,8 @@
 ## Подтверждено в текущем checkout
 
 - [x] `py_compile` всех runtime-модулей.
-- [x] `./.venv/bin/python -m pytest -q` — все тесты проходят.
+- [x] `PYTHONPATH=. ./.venv/bin/python -m pytest -vv` — 123 passed, 2 GTK smoke skipped;
+  `Gtk.init_check()` не смог открыть настроенный display.
 - [x] `./.venv/bin/ruff format --check .`, `./.venv/bin/ruff check .` и
   `git diff --check`.
 - [x] Проверка скопированного в `.service` unit с подставленным абсолютным
@@ -22,6 +23,10 @@
   `material_usage_import.py`, Cloud-зависимость осталась только в optional extra.
 - [x] Wheel из чистого коммита `3d51192` собран в `/tmp`; в архив вошёл
   `material_usage_import.py` с отдельной сводкой provenance по источникам.
+- [x] Wheel 0.1.0 из текущего checkout собран через `scripts/build-wheel.sh`,
+  установлен в чистый `/tmp`-target и проверен вне checkout; в архив вошёл
+  `cloud_history.py`, CLI вернул версию `0.1.0`, а Cloud SDK остался в metadata
+  только как optional extra `cloud`.
 - [x] GTK smoke и реальные RU/EN screenshots в X11: компактный OSD `520×470`, камера `520×780`, настройки `640×480`.
 - [x] Живой LAN/camera smoke на Kobra S1: handshake, печать, температуры, ACE и JPEG preview.
 - [x] user-systemd: `active/running` после установки и `inactive/dead`, `Result=success`, `ExecMainStatus=0` после SIGINT.
@@ -58,6 +63,8 @@
 ## Требует отдельного целевого доступа
 
 - [ ] Cloud auth mode/region и выбор принтера: нужен действующий Cloud-токен.
+  Read-only auth/listing запрос 2026-12-15 завершился timeout через 30 секунд;
+  список принтеров не получен.
 - [ ] Физический обрыв LAN и восстановление на том же принтере: не выполняется
   автоматически, чтобы не вмешиваться в текущую печать; transport recovery
   покрыт отдельным контрактным тестом.

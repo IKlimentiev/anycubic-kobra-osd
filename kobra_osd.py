@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from camera import CameraStream, build_camera_command, capture_camera_snapshot, read_ppm_frame  # noqa: F401 - compatibility re-exports
+from cloud_history import MAX_CLOUD_HISTORY_PAGES, fetch_cloud_files, fetch_completed_cloud_records
 from config import (
     CONFIG_KEYS,
     coerce_setting,
@@ -1270,10 +1271,12 @@ class GtkPrintHistory:
         if record.material_usage_source:
             usage = f"{usage} · {labels['history_usage_source']}: {record.material_usage_source.upper()}"
         progress = f"{record.progress:.0f}%" if record.progress is not None else "—"
+        source = labels[f"history_source_{record.record_source}"]
         return "\n".join(
             (
                 f"{labels['history_job']}: {record.job}",
-                f"{labels['history_result']}: {result} · {completed} · {progress}",
+                f"{labels['history_result']}: {result} · {completed} · {progress} · "
+                f"{labels['history_source']}: {source}",
                 f"{labels['history_duration']}: {self.owner._display_duration(record.print_time)}",
                 f"{labels['history_material']}: {record.material} · {labels['history_usage']}: {usage}",
                 f"{labels['history_feed_slot']}: {feeder}",
@@ -1425,7 +1428,8 @@ class GtkPrintHistory:
             location = (summary_item["ace_unit"], summary_item["slot"])
             spool_item = next(
                 (
-                    item for item in catalogue
+                    item
+                    for item in catalogue
                     if (item.get("location") or {}).get("unit") == location[0]
                     and (item.get("location") or {}).get("slot") == location[1]
                 ),
@@ -1433,14 +1437,18 @@ class GtkPrintHistory:
             )
             full = spool_item.get("full_filament_grams") if spool_item else None
             try:
-                full_value = float(full) if full is not None and math.isfinite(float(full)) and float(full) > 0 else None
+                full_value = (
+                    float(full) if full is not None and math.isfinite(float(full)) and float(full) > 0 else None
+                )
             except (TypeError, ValueError):
                 full_value = None
-            self._history_spools.append((
-                f"ACE {location[0]} · {location[1]}",
-                float(summary_item["estimated_remaining_grams"]),
-                full_value,
-            ))
+            self._history_spools.append(
+                (
+                    f"ACE {location[0]} · {location[1]}",
+                    float(summary_item["estimated_remaining_grams"]),
+                    full_value,
+                )
+            )
         self.history_spool_area.set_size_request(-1, len(self._history_spools) * 22)
         self.history_spool_area.queue_draw()
         self.statistics_text.set_text(summary_text if records else "")
@@ -1488,7 +1496,13 @@ class GtkPrintHistory:
             cr.rectangle(bar_x, bar_y, bar_width, bar_height)
             cr.fill()
             threshold = self.owner.args.spool_low_threshold_grams
-            color = self.owner.RED if remaining <= 0 else self.owner.AMBER if threshold > 0 and remaining <= threshold else self.owner.GREEN
+            color = (
+                self.owner.RED
+                if remaining <= 0
+                else self.owner.AMBER
+                if threshold > 0 and remaining <= threshold
+                else self.owner.GREEN
+            )
             self.owner._set_source(cr, color)
             cr.rectangle(bar_x, bar_y, bar_width * fraction, bar_height)
             cr.fill()
@@ -1593,14 +1607,18 @@ class GtkPrintHistory:
                         cr.rectangle(x - bar_width / 2, chart_bottom - bar_height, bar_width, bar_height)
                         cr.fill()
                 if index % 2 == 0:
-                    self._history_chart_text(area, cr, day.strftime("%m-%d"), x, chart_bottom + 1, size=8, centered=True)
+                    self._history_chart_text(
+                        area, cr, day.strftime("%m-%d"), x, chart_bottom + 1, size=8, centered=True
+                    )
         return False
 
     @classmethod
     def _chart_days(cls, last_day: datetime.date) -> list[datetime.date]:
         return [last_day - timedelta(days=cls.CHART_DAYS - 1 - index) for index in range(cls.CHART_DAYS)]
 
-    def _history_chart_text(self, area: Any, cr: Any, text: str, x: float, y: float, *, size: int = 8, centered: bool = False) -> None:
+    def _history_chart_text(
+        self, area: Any, cr: Any, text: str, x: float, y: float, *, size: int = 8, centered: bool = False
+    ) -> None:
         layout = area.create_pango_layout(str(text))
         layout.set_font_description(self.owner.Pango.FontDescription(f"Sans {size}"))
         if centered:
@@ -2071,16 +2089,25 @@ class GtkSpoolCatalog:
             except (TypeError, ValueError):
                 full_value = None
             valid_bar = (
-                remaining_value is not None and math.isfinite(remaining_value)
-                and full_value is not None and math.isfinite(full_value)
-                and full_value > 0 and remaining_value >= 0
+                remaining_value is not None
+                and math.isfinite(remaining_value)
+                and full_value is not None
+                and math.isfinite(full_value)
+                and full_value > 0
+                and remaining_value >= 0
             )
             if valid_bar:
                 percentage = min(100.0, max(0.0, remaining_value / full_value * 100))
-                state_key = "spool_empty_state" if remaining_value <= 0 else "spool_low_state" if (
-                    self.owner.args.spool_low_threshold_grams > 0
-                    and remaining_value <= self.owner.args.spool_low_threshold_grams
-                ) else None
+                state_key = (
+                    "spool_empty_state"
+                    if remaining_value <= 0
+                    else "spool_low_state"
+                    if (
+                        self.owner.args.spool_low_threshold_grams > 0
+                        and remaining_value <= self.owner.args.spool_low_threshold_grams
+                    )
+                    else None
+                )
                 if state_key:
                     text += f" · {self.owner.labels[state_key]}"
             if item.get("remaining_source") == "estimate":
@@ -2253,7 +2280,9 @@ class GtkOSD:
         self._last_camera_badge_refresh = 0.0
         self._camera_visible = True
         self._last_snapshot_at: float | None = None
-        self._live_samples: deque[tuple[float, float | None, float | None, float | None, float | None, float | None]] = deque(maxlen=240)
+        self._live_samples: deque[
+            tuple[float, float | None, float | None, float | None, float | None, float | None]
+        ] = deque(maxlen=240)
         self._last_live_sample_at: float | None = None
         self.snapshot = Snapshot()
         self._window_requested_height = self.CAMERA_HEIGHT if args.camera else self.COMPACT_HEIGHT
@@ -2703,9 +2732,7 @@ class GtkOSD:
                 if previous_connection_state is not None and not previous_connection_state:
                     phase = "connection_restored" if self._notification_ever_connected else "connected"
                     if notifications_enabled:
-                        self._notification_updates.put(
-                            (phase, self.labels[f"notification_{phase}_body"], "")
-                        )
+                        self._notification_updates.put((phase, self.labels[f"notification_{phase}_body"], ""))
                 self._notification_ever_connected = True
             elif previous_connection_state:
                 if notifications_enabled:
@@ -2716,12 +2743,7 @@ class GtkOSD:
                             "",
                         )
                     )
-            if (
-                notifications_enabled
-                and event is not None
-                and event.kind in {"print", "project"}
-                and event.meaningful
-            ):
+            if notifications_enabled and event is not None and event.kind in {"print", "project"} and event.meaningful:
                 signature = (
                     snapshot.task_id if snapshot.task_id != "—" else snapshot.job,
                     event.phase or event.job_state.lower(),
@@ -2798,14 +2820,16 @@ class GtkOSD:
             self._update_accessible_summary()
             sample_time = time.monotonic()
             if self._last_live_sample_at is None or sample_time - self._last_live_sample_at >= 10:
-                self._live_samples.append((
-                    sample_time,
-                    self._chart_number(latest.nozzle),
-                    self._chart_number(latest.nozzle_target),
-                    self._chart_number(latest.bed),
-                    self._chart_number(latest.bed_target),
-                    progress_value(latest.progress),
-                ))
+                self._live_samples.append(
+                    (
+                        sample_time,
+                        self._chart_number(latest.nozzle),
+                        self._chart_number(latest.nozzle_target),
+                        self._chart_number(latest.bed),
+                        self._chart_number(latest.bed_target),
+                        progress_value(latest.progress),
+                    )
+                )
                 self._last_live_sample_at = sample_time
             model_name = printer_display_name(latest, "")
             title = f"Anycubic OSD · {model_name}" if model_name else "Anycubic OSD"
@@ -3535,10 +3559,7 @@ class GtkOSD:
             critical_kinds.add("multiColorBox")
         stale_limit = max(10.0, float(self.args.poll) * 2)
         current_time = time.monotonic() if now is None else now
-        return any(
-            kind in received and current_time - received[kind] > stale_limit
-            for kind in critical_kinds
-        )
+        return any(kind in received and current_time - received[kind] > stale_limit for kind in critical_kinds)
 
     def _feed_activity(self) -> str:
         event = self.snapshot.last_event
@@ -3555,10 +3576,7 @@ class GtkOSD:
             "external_filament",
         }
         has_feed_signal = (
-            event.filament_step
-            or bool(event.feed_source)
-            or event.feed_slot is not None
-            or event.phase in phases
+            event.filament_step or bool(event.feed_source) or event.feed_slot is not None or event.phase in phases
         )
         if event.kind not in {"print", "multiColorBox", "extfilbox"} or not has_feed_signal:
             return ""
@@ -3828,9 +3846,11 @@ class GtkOSD:
             for unit_index, (unit_title, slots, empty_label) in enumerate(ace_units):
                 unit_width = ace.width - self.G.ACE_UNIT_INSET_X * 2
                 unit_x = ace.x + self.G.ACE_UNIT_INSET_X
-                unit_y = ace.y + (
-                    self.G.ACE_UNIT_WITH_PATH_OFFSET if path_available else self.G.ACE_UNIT_INSET_TOP
-                ) + unit_index * (unit_height + self.G.ACE_UNIT_GAP)
+                unit_y = (
+                    ace.y
+                    + (self.G.ACE_UNIT_WITH_PATH_OFFSET if path_available else self.G.ACE_UNIT_INSET_TOP)
+                    + unit_index * (unit_height + self.G.ACE_UNIT_GAP)
+                )
                 self._rounded_box(
                     cr,
                     unit_x,
@@ -4124,10 +4144,7 @@ class GtkOSD:
             else None
         )
         if tooltip_key is None:
-            tooltip = (
-                f"{self.labels['details_hint']} · {self.labels['history_hint']} · "
-                f"{self.labels['controls_hint']}"
-            )
+            tooltip = f"{self.labels['details_hint']} · {self.labels['history_hint']} · {self.labels['controls_hint']}"
         else:
             tooltip = self.labels[tooltip_key]
         self._set_area_tooltip(tooltip)
@@ -4138,7 +4155,9 @@ class GtkOSD:
             reverse = bool(event.state & self.Gdk.ModifierType.SHIFT_MASK) or event.keyval == getattr(
                 self.Gdk, "KEY_ISO_Left_Tab", self.Gdk.KEY_Tab
             )
-            focus_order = [button for button in self._accessible_focus_order if button.get_visible() and button.get_sensitive()]
+            focus_order = [
+                button for button in self._accessible_focus_order if button.get_visible() and button.get_sensitive()
+            ]
             if focus_order:
                 current = self.window.get_focus()
                 try:
@@ -4194,9 +4213,6 @@ class GtkOSD:
         GtkPrintHistory(self)
 
     def open_controls(self, *_args: Any) -> None:
-        if self.args.mode != "lan":
-            self._show_control_notice(self.labels["control_unavailable"])
-            return
         Gtk = self.Gtk
         dialog = Gtk.Dialog(title=self.labels["controls_title"], transient_for=self.window, flags=0)
         dialog.set_name("kobra-controls")
@@ -4215,7 +4231,14 @@ class GtkOSD:
         body.pack_start(status, False, False, 8)
 
         client = getattr(self._monitor, "_client", None) if self._monitor else None
-        connected = bool(client is not None and client.is_connected)
+        if self.args.mode == "cloud":
+            connected = bool(
+                self._monitor is not None
+                and getattr(self._monitor, "controls_available", False)
+                and self.snapshot.connected
+            )
+        else:
+            connected = bool(client is not None and client.is_connected)
         status.set_text(self.labels["controls_ready"] if connected else self.labels["control_unavailable"])
         printing = self.snapshot.status in ("Печать", "Занят")
         paused = self.snapshot.status == "Пауза"
@@ -4303,7 +4326,22 @@ class GtkOSD:
         control_grid.attach(speed, 1, speed_row_index, 2, 1)
         apply_speed = Gtk.Button(label=self.labels["control_apply"])
         apply_speed.get_style_context().add_class("kobra-primary")
-        apply_speed.set_sensitive(connected and printing and self.snapshot.task_id not in {"", "—"})
+
+        def speed_available() -> bool:
+            if self.args.mode != "cloud":
+                return True
+            selected = int(speed.get_active_id() or 0)
+            return bool(self._monitor and self._monitor.supports_speed_mode(selected))
+
+        apply_speed.set_sensitive(
+            connected and printing and self.snapshot.task_id not in {"", "—"} and speed_available()
+        )
+        speed.connect(
+            "changed",
+            lambda combo: apply_speed.set_sensitive(
+                connected and printing and self.snapshot.task_id not in {"", "—"} and speed_available()
+            ),
+        )
         apply_speed.connect("clicked", self._dispatch_printer_command, "set_speed_mode", dialog, status, False, speed)
         control_grid.attach(apply_speed, 3, speed_row_index, 1, 1)
         dialog.connect("response", lambda *_args: dialog.destroy())
@@ -4490,6 +4528,12 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     parser.add_argument("--history-job", metavar="TEXT", help="фильтр по части имени задания")
     history_actions.add_argument(
         "--list-files", action="store_true", help="получить read-only список файлов локального хранилища принтера"
+    )
+    history_actions.add_argument(
+        "--list-cloud-files", action="store_true", help="показать read-only список Cloud-файлов и slicer metadata"
+    )
+    history_actions.add_argument(
+        "--sync-cloud-history", action="store_true", help="импортировать завершённые Cloud-задания в локальную историю"
     )
     parser.add_argument("--files-search", metavar="TEXT", help="фильтр имени для --list-files")
     parser.add_argument("--files-sort", choices=("name", "size", "time", "plate"), help="сортировка списка файлов")
@@ -4793,7 +4837,10 @@ def main() -> None:
         parser.error("--preview-output используется вместе с --extract-preview")
     if args.spool_reason and not (args.spool_set_weight or args.spool_stock_in or args.spool_stock_out):
         parser.error("--spool-reason используется вместе с командой корректировки/поступления/списания")
-    if any((args.drying_profile_brand, args.drying_profile_sku, args.drying_profile_notes)) and not args.drying_profile_add:
+    if (
+        any((args.drying_profile_brand, args.drying_profile_sku, args.drying_profile_notes))
+        and not args.drying_profile_add
+    ):
         parser.error("--drying-profile-brand/sku/notes используются вместе с --drying-profile-add")
     if any(
         (
@@ -5234,6 +5281,87 @@ def main() -> None:
             print(format_file_catalog(files))
         except Exception as exc:
             parser.error(f"не удалось получить список файлов принтера: {exc}")
+        return
+    if args.list_cloud_files or args.sync_cloud_history:
+        if args.mode != "cloud":
+            parser.error("--list-cloud-files и --sync-cloud-history требуют --mode cloud")
+        if not args.cloud_token:
+            parser.error("для Cloud-действия настройте Cloud-токен в параметрах подключения")
+
+        async def cloud_read_action() -> tuple[list[dict[str, Any]], str, str]:
+            from anycubic_cloud_api import AnycubicAuthMode, AnycubicMQTTAPI
+
+            auth_modes = {
+                "web": AnycubicAuthMode.WEB,
+                "slicer": AnycubicAuthMode.SLICER,
+                "android": AnycubicAuthMode.ANDROID,
+            }
+            timeout = aiohttp.ClientTimeout(total=30)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                api = AnycubicMQTTAPI(
+                    session=session,
+                    cookie_jar=aiohttp.CookieJar(),
+                    auth_token=args.cloud_token,
+                    auth_mode=auth_modes[args.cloud_auth_mode],
+                    region=args.cloud_region,
+                )
+                if not await api.check_api_tokens():
+                    raise RuntimeError("Cloud token is invalid or expired")
+                if args.list_cloud_files:
+                    files = await fetch_cloud_files(api)
+                    return [item.as_public_dict() for item in files], "", ""
+                printers = await api.list_my_printers(ignore_init_errors=True)
+                selector = CloudMonitor(
+                    token=args.cloud_token,
+                    auth_mode=args.cloud_auth_mode,
+                    region=args.cloud_region,
+                    printer_id=args.cloud_printer_id,
+                    printer_name=args.cloud_printer_name,
+                    poll=args.poll,
+                    publish=lambda _snapshot: None,
+                    stop_event=threading.Event(),
+                )
+                printer = selector._select_printer(printers)
+                records = await fetch_completed_cloud_records(api, printer)
+                return [asdict(item) for item in records], str(pick(printer, "name", default="Anycubic printer")), ""
+
+        try:
+            from dataclasses import asdict
+            import aiohttp
+
+            records, printer_name, _ = asyncio.run(cloud_read_action())
+            if args.list_cloud_files:
+                print(json.dumps(records, ensure_ascii=False, indent=2))
+                return
+            store = PrintHistoryStore(retention_days=args.history_retention_days)
+            existing_ids = {item.record_id for item in store.records}
+            for value in records:
+                record = PrintRecord.from_mapping(value)
+                if record is not None:
+                    store.add(record)
+            added = sum(1 for value in records if value.get("record_id") not in existing_ids)
+            print(
+                json.dumps(
+                    {
+                        "source": "Anycubic Cloud",
+                        "printer": printer_name,
+                        "fetched_completed_records": len(records),
+                        "added_records": added,
+                        "already_present": len(records) - added,
+                        "history_page_limit": MAX_CLOUD_HISTORY_PAGES,
+                        "coverage": {
+                            "cloud_record_ids": "stable printer and project IDs",
+                            "start_time": "not exposed by the public project model",
+                            "print_duration": "unknown",
+                            "material_usage": "unknown; slicer estimates are not imported",
+                        },
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        except Exception as exc:
+            parser.error(f"не удалось выполнить Cloud-действие: {redact_message(exc, args.cloud_token)}")
         return
     logging.basicConfig(level=getattr(logging, args.log_level), format="%(asctime)s %(levelname)s %(message)s")
     if not 0.25 <= args.opacity <= 1:

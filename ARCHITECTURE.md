@@ -10,6 +10,7 @@ GtkOSD
   └── CameraStream
               └── PPM-кадр → очередь GTK
   └── PrintHistoryTracker → PrintHistoryStore (локальная SQLite)
+  └── cloud_history.py (явная Cloud-история и Cloud-файлы, read-only API)
   └── spool_catalog.py + spool_inventory.py → spool-ledger.sqlite3
   └── printer_files.py (разовый read-only LAN-каталог и локальные 3MF превью)
   └── CLI: support_bundle.py, printer_discovery.py, Lib3MF validator
@@ -20,11 +21,15 @@ GTK — единственный frontend приложения.
 Границы, которые уже зафиксированы кодом:
 
 - `config.py` отвечает за нормализацию, приоритеты и безопасное сохранение;
-- `print_history.py` записывает только наблюдаемые переходы активной печати в
-  owner-only SQLite с ограничением срока хранения и числа записей; старый JSON
-  импортируется при первом доступе и остаётся резервной копией. Хранятся явные
-  единицы расхода и последний наблюдавшийся ACE-слот; адреса, токены и сырые
-  сетевые payload не сохраняются;
+- `print_history.py` хранит наблюдаемые OSD переходы и явно импортированные
+  Cloud-записи в owner-only SQLite с ограничением срока хранения и числа
+  записей; старый JSON импортируется при первом доступе и остаётся резервной
+  копией. Источник, единицы расхода и последний наблюдавшийся ACE-слот
+  сохраняются отдельно; адреса, токены и сырые сетевые payload не сохраняются;
+- `cloud_history.py` по отдельной CLI-команде читает завершённые проекты и
+  список Cloud-файлов через optional Cloud API. Данные проходят allowlist,
+  Cloud job IDs задают стабильную дедупликацию, slicer estimates не становятся
+  фактическим расходом;
 - `local_store.py` централизует owner-only SQLite-коннекты и транзакционные
   документы; `spool_inventory.py` и `spool_catalog.py` используют одну базу
   `spool-ledger.sqlite3` и автоматически импортируют свои старые JSON-файлы;
@@ -58,7 +63,9 @@ GTK — единственный frontend приложения.
   UI; ошибки наружу выходят как `NetworkError`, `AuthenticationError`,
   `DependencyError` или `PayloadError`, а последний сбой доступен через
   `last_error`; Cloud применяет MQTT callbacks при поддерживаемом типе токена,
-  сохраняя API polling как начальную загрузку и резервное обновление;
+  сохраняя API polling как начальную загрузку и резервное обновление. Cloud
+  controls отправляются только через текущую свежую сессию; speed mode требует
+  явной поддержки выбранного Cloud project;
 - `observability.py` содержит bounded thread-safe counters для lifecycle и
   reconnect diagnostics;
 - `worker_runtime.py` владеет поколением worker’ов, их состояниями и

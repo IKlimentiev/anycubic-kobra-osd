@@ -36,6 +36,8 @@
 - путь филамента ACEPRO через RDM и датчик головки, если ACEPRO доступен по
   Moonraker на порту 7125;
 - локальное окно истории с результатом, длительностью и расходом материала;
+- явный read-only импорт завершённых заданий и список файлов Anycubic Cloud;
+- управление через Cloud API по свежему статусу принтера;
 - каталог физических катушек с уникальными ID, привязкой к ACE/внешней подаче и
   печатными QR-этикетками;
 - локальное превью камеры по LAN через `ffmpeg`;
@@ -254,6 +256,8 @@ JSON-сводку:
 
 JSON также показывает покрытие истории: сколько записей содержит материал,
 распознанную длительность, сообщённый расход и расход, выраженный в граммах.
+Сводка и экспорт также различают задания, записанные OSD при наблюдении
+принтера, и импортированные завершённые задания Cloud.
 Сводка и CSV группируют распознанные граммы и миллиметры отдельно по материалу
 и месту подачи; пустые значения остаются пустыми, когда измерения нет. Суммарный
 расход multi-feeder задания не распределяется по материалам или слотам.
@@ -289,6 +293,22 @@ read-only запрос (LAN Mode):
 .venv/bin/kobra-osd --list-files --ip 192.168.1.50 --files-search vase --files-sort time --files-descending
 ```
 
+Список файлов аккаунта Anycubic Cloud можно прочитать отдельно. Установите
+Cloud extra и задайте токен через Secret Service, сохранённый профиль или
+`ANYCUBIC_CLOUD_TOKEN`:
+
+```bash
+.venv/bin/kobra-osd --mode cloud --list-cloud-files
+.venv/bin/kobra-osd --mode cloud --sync-cloud-history
+```
+
+Cloud-файлы выводятся отдельно от памяти принтера; ответ ограничен безопасными
+полями имени, размера и slicer metadata, без URL и приватного payload. Синхронизация
+добавляет завершённые задания выбранного Cloud-принтера с дедупликацией по ID
+принтера и проекта. Для Cloud-записей неизвестные длительность, материал и
+фактический расход остаются неизвестными; slicer-оценки не импортируются как
+измеренный расход. Импорт ограничен 25 страницами за один запуск.
+
 Принтер принимает одно LAN MQTT-подключение за раз, поэтому запрос каталога не
 следует запускать одновременно с окном OSD. Для локального sliced `.3mf` можно
 сохранить встроенную миниатюру в PNG:
@@ -319,9 +339,10 @@ read-only запрос (LAN Mode):
 
 Lib3MF не требуется для обычного запуска или чтения превью и статистики.
 
-В LAN-режиме кнопка управления в заголовке (или клавиша `C`) отправляет Pause,
+Кнопка управления в заголовке (или клавиша `C`) отправляет Pause,
 Resume, Stop, Finish подачи из ACE Pro, подсветку, целевую температуру сопла и
-стола и режим скорости печати по активному MQTT-соединению OSD. Stop, Finish
+стола и режим скорости печати через текущее LAN MQTT или Cloud API-соединение.
+В Cloud-режиме панель доступна только при свежем статусе. Stop, Finish
 и изменение температуры требуют подтверждения. Температура ограничена 0–300°C
 для сопла и 0–110°C для стола. Скорость доступна только во время печати.
 Команды ACE Finish и смены режима скорости описаны сообществом; их поведение
@@ -542,9 +563,9 @@ export ANYCUBIC_CLOUD_PRINTER_ID=123456
 .venv/bin/python kobra_osd.py --mode cloud
 ```
 
-Для токена из Anycubic Slicer Next укажите режим `slicer`. Сейчас OSD всё ещё
-получает данные опросом API, но этот профиль аутентификации сохранён для
-дальнейшего real-time MQTT-подключения:
+Для токена из Anycubic Slicer Next укажите режим `slicer`. Если этот тип
+токена поддерживает MQTT, OSD использует MQTT-события и периодический polling
+как резерв:
 
 ```bash
 .venv/bin/python kobra_osd.py --mode cloud --cloud-auth-mode slicer
@@ -556,9 +577,14 @@ export ANYCUBIC_CLOUD_PRINTER_ID=123456
 .venv/bin/python kobra_osd.py --mode cloud --cloud-region china
 ```
 
-Cloud-режим пока получает телеметрию опросом API. Локальная камера остаётся
-LAN-функцией: `--camera` вместе с `--mode cloud` отклоняется с понятной
-ошибкой.
+Cloud-режим получает телеметрию через MQTT с периодическим polling fallback,
+если выбранный тип токена поддерживает MQTT. Панель управления доступна при
+свежем статусе и использует Cloud API для паузы, продолжения, остановки, света,
+температур, скорости и Finish подачи ACE. Остановка, ACE Finish и изменение
+температуры требуют подтверждения. Поддержка этих Cloud-команд зависит от
+аккаунта, модели и прошивки; проверьте её на своём принтере. OSD не запускает
+печать и не отправляет G-code. Локальная камера остаётся LAN-функцией:
+`--camera` вместе с `--mode cloud` отклоняется.
 
 Для этого принтера:
 
@@ -745,7 +771,9 @@ history entries are demonstration data.
 - ACE status and filament slots when reported by the printer;
 - optional ACEPRO filament path from Moonraker, using its saved filament position
   and configured RDM/toolhead sensors;
-- local print history with result, duration, and material usage;
+- local print history with result, duration, and material usage, plus an
+  explicit read-only Cloud history import;
+- Cloud account file listing and guarded Cloud printer controls;
 - a physical spool catalogue with unique IDs, ACE/external-feed assignments,
   and printable QR labels;
 - LAN camera preview through `ffmpeg`;
@@ -849,6 +877,21 @@ export ANYCUBIC_CLOUD_TOKEN='your-token'
 .venv/bin/kobra-osd --mode cloud
 ```
 
+With that Cloud profile, list account files or synchronize completed jobs:
+
+```bash
+.venv/bin/kobra-osd --mode cloud --list-cloud-files
+.venv/bin/kobra-osd --mode cloud --sync-cloud-history
+```
+
+Cloud files are listed separately from printer storage. Output includes only
+filenames, sizes, and allowlisted slicer metadata, with URLs and raw payloads
+omitted. History sync deduplicates by stable printer and project IDs and is
+bounded to 25 pages per run. It preserves Cloud provenance and original
+creation/completion times. Duration, material, and measured usage remain
+unknown when not verified by the project API; slicer estimates are not imported
+as measured usage.
+
 Useful shortcuts: `D` opens telemetry details, `H` opens print history, `V`
 toggles the camera preview, and `Esc` closes the OSD.
 
@@ -922,6 +965,8 @@ duration, reported usage, and usage expressible in grams or millimeters. The
 summary and CSV keep gram and millimeter totals separate by material and feeder;
 missing measurements stay blank. Job-wide usage from multi-feeder prints is not
 assigned to a material or slot.
+Summaries and exports also separate OSD-observed records from imported Cloud
+completions.
 JSON includes imported data under `imported_material_usage`, grouped by source
 type and description for each material. CSV uses a separate
 `imported_material_usage` section with the same provenance.
@@ -983,9 +1028,11 @@ Optional structural validation uses Lib3MF:
 
 The `3mf` extra is not needed for the base application.
 
-In LAN mode, the controls icon in the header (or `C`) sends Pause, Resume,
+The controls icon in the header (or `C`) sends Pause, Resume,
 Stop, ACE Pro feed Finish, light commands, nozzle and bed target temperatures,
-and the print speed mode over the OSD's existing MQTT connection. Stop, Finish,
+and the print speed mode over the existing LAN MQTT or Cloud API connection.
+Cloud controls are enabled only while a fresh status snapshot is available.
+Stop, Finish,
 and temperature changes require confirmation. Temperature inputs are bounded
 to 0–300°C for the nozzle and 0–110°C for the bed; speed mode is available only
 while printing. ACE Finish and speed mode use community documented commands,

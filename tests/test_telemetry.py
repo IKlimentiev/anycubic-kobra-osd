@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import sys
 import threading
+import time
 import types
 import unittest
 from types import SimpleNamespace
@@ -122,6 +123,42 @@ class TelemetryContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(metrics.snapshot().errors, 1)
         self.assertEqual(metrics.snapshot().reconnects, 1)
 
+    async def test_lan_monitor_recovers_after_an_established_connection_drops(self):
+        stop_event = threading.Event()
+        published = []
+        metrics = RuntimeMetrics()
+        clients = []
+
+        class FlakyClient(FakeLanClient):
+            async def query_all(self):
+                if len(clients) == 1:
+                    raise OSError("connection reset")
+                self.state_listener({"printer_state": "free"})
+                stop_event.set()
+
+        def make_client(info):
+            client = FlakyClient(info)
+            clients.append(client)
+            return client
+
+        monitor = Monitor("192.168.1.50", 60, published.append, stop_event, metrics)
+        with (
+            patch("telemetry.aiohttp.ClientSession", return_value=FakeSession()),
+            patch("telemetry.handshake", new=AsyncMock(side_effect=[SimpleNamespace(), SimpleNamespace()])),
+            patch("telemetry.AnycubicLanClient", side_effect=make_client),
+            patch.object(Monitor, "_acepro_path", new=AsyncMock(return_value=SimpleNamespace())),
+            patch("telemetry.ReconnectBackoff.next_delay", return_value=0),
+        ):
+            await asyncio.wait_for(monitor.run(), timeout=1)
+
+        self.assertEqual(len(clients), 2)
+        self.assertTrue(all(client.disconnected for client in clients))
+        self.assertEqual(
+            [snapshot.status for snapshot in published],
+            ["Онлайн", "Нет связи", "Онлайн", "Готов"],
+        )
+        self.assertEqual(metrics.snapshot().reconnects, 1)
+
     async def test_cloud_monitor_exposes_authentication_failure_without_token(self):
         stop_event = threading.Event()
         published = []
@@ -216,6 +253,166 @@ class TelemetryContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api_kwargs["region"], "china")
         self.assertTrue(published)
         self.assertIsNone(monitor.last_error)
+
+    async def test_cloud_api_polling_continues_after_mqtt_connect_failure(self):
+        stop_event = threading.Event()
+        published = []
+        api_kwargs = {}
+
+        class FakePrinter:
+            id = 42
+            name = "Kobra S1"
+
+            def __init__(self):
+                self.updates = 0
+
+            async def update_info_from_api(self, *, with_project):
+                self.updates += 1
+                self.with_project = with_project
+                api_kwargs["mqtt_callback_printer_update"]()
+                if self.updates >= 3:
+                    stop_event.set()
+
+        printer = FakePrinter()
+
+        class FakeCloudAPI:
+            def __init__(self, **kwargs):
+                api_kwargs.update(kwargs)
+                self.anycubic_auth = SimpleNamespace(supports_mqtt_login=True)
+
+            async def check_api_tokens(self):
+                return True
+
+            async def list_my_printers(self, *, ignore_init_errors):
+                return [printer]
+
+            def mqtt_add_subscribed_printer(self, _printer):
+                return None
+
+            def connect_mqtt(self):
+                raise OSError("temporary MQTT failure")
+
+            def disconnect_mqtt(self):
+                return None
+
+        cloud_module = types.ModuleType("anycubic_cloud_api")
+        cloud_module.AnycubicAuthMode = SimpleNamespace(WEB="web", SLICER="slicer", ANDROID="android")
+        cloud_module.AnycubicMQTTAPI = FakeCloudAPI
+        monitor = CloudMonitor(
+            token="token",
+            auth_mode="web",
+            region="international",
+            printer_id=None,
+            printer_name=None,
+            poll=0.01,
+            publish=published.append,
+            stop_event=stop_event,
+        )
+
+        with (
+            patch.dict(sys.modules, {"anycubic_cloud_api": cloud_module}),
+            patch("telemetry.aiohttp.ClientSession", return_value=FakeSession()),
+            patch("telemetry._cloud_snapshot", side_effect=lambda _printer: Snapshot(status="Готов")),
+        ):
+            await asyncio.wait_for(monitor.run(), timeout=1)
+
+        self.assertGreaterEqual(printer.updates, 3)
+        self.assertTrue(published)
+        self.assertTrue(api_kwargs["mqtt_callback_printer_update"])
+
+
+class CloudControlTests(unittest.IsolatedAsyncioTestCase):
+    def make_monitor(self, *, printer, api, status_age=0.0):
+        monitor = CloudMonitor(
+            token="secret-token",
+            auth_mode="web",
+            region="international",
+            printer_id=42,
+            printer_name=None,
+            poll=15,
+            publish=lambda _snapshot: None,
+            stop_event=threading.Event(),
+        )
+        monitor._loop = asyncio.get_running_loop()
+        monitor._api = api
+        monitor._printer = printer
+        monitor._latest_snapshot = SimpleNamespace(ace_details=())
+        monitor._last_status_received_at = time.monotonic() - status_age
+        return monitor
+
+    async def test_cloud_commands_require_fresh_status_and_use_existing_api(self):
+        project = SimpleNamespace(print_in_progress=True, print_is_paused=False)
+        printer = SimpleNamespace(latest_project=project, set_light=AsyncMock(return_value=None))
+        api = SimpleNamespace(pause_print=AsyncMock(return_value="paused"))
+        monitor = self.make_monitor(printer=printer, api=api)
+
+        self.assertEqual(
+            await monitor._send_command("pause", box_id=None, slot_index=None, target_temp=None, speed_mode=None),
+            "paused",
+        )
+        self.assertEqual(
+            await monitor._send_command("light_on", box_id=None, slot_index=None, target_temp=None, speed_mode=None),
+            "Cloud command accepted",
+        )
+        api.pause_print.assert_awaited_once_with(printer, project=project)
+        printer.set_light.assert_awaited_once_with(True)
+
+    async def test_cloud_commands_reject_stale_status_before_calling_api(self):
+        printer = SimpleNamespace(latest_project=SimpleNamespace(print_in_progress=True, print_is_paused=False))
+        api = SimpleNamespace(pause_print=AsyncMock())
+        monitor = self.make_monitor(printer=printer, api=api, status_age=31)
+
+        self.assertFalse(monitor.controls_available)
+        with self.assertRaisesRegex(RuntimeError, "stale"):
+            await monitor._send_command("pause", box_id=None, slot_index=None, target_temp=None, speed_mode=None)
+        api.pause_print.assert_not_awaited()
+
+    async def test_cloud_commands_bound_temperature_and_verify_loaded_ace_slot(self):
+        printer = SimpleNamespace(
+            latest_project=SimpleNamespace(print_in_progress=True, print_is_paused=False),
+            set_target_temperature=AsyncMock(return_value="temperature-set"),
+            multi_color_box_feed_filament=AsyncMock(return_value="feed-finished"),
+        )
+        api = SimpleNamespace()
+        monitor = self.make_monitor(printer=printer, api=api)
+        monitor._latest_snapshot = SimpleNamespace(
+            ace_details=(SimpleNamespace(box_id=2, loaded_slot=1),),
+        )
+
+        with self.assertRaisesRegex(RuntimeError, "between 0 and 300"):
+            await monitor._send_command(
+                "set_nozzle_temp", box_id=None, slot_index=None, target_temp=301, speed_mode=None
+            )
+        with self.assertRaisesRegex(RuntimeError, "currently loaded"):
+            await monitor._send_command("ace_finish", box_id=2, slot_index=0, target_temp=None, speed_mode=None)
+        self.assertEqual(
+            await monitor._send_command("ace_finish", box_id=2, slot_index=1, target_temp=None, speed_mode=None),
+            "feed-finished",
+        )
+        printer.set_target_temperature.assert_not_awaited()
+        printer.multi_color_box_feed_filament.assert_awaited_once_with(slot_index=1, box_id=2, finish=True)
+
+    async def test_cloud_speed_mode_requires_model_advertisement(self):
+        project = SimpleNamespace(
+            print_in_progress=True,
+            print_is_paused=False,
+            available_print_speed_modes=[SimpleNamespace(mode=2)],
+        )
+        printer = SimpleNamespace(
+            latest_project=project,
+            change_print_setting_speed_mode=AsyncMock(return_value="mode-set"),
+        )
+        monitor = self.make_monitor(printer=printer, api=SimpleNamespace())
+
+        self.assertTrue(monitor.supports_speed_mode(2))
+        self.assertFalse(monitor.supports_speed_mode(3))
+        with self.assertRaisesRegex(RuntimeError, "does not report support"):
+            await monitor._send_command("set_speed_mode", box_id=None, slot_index=None, target_temp=None, speed_mode=3)
+        self.assertEqual(
+            await monitor._send_command("set_speed_mode", box_id=None, slot_index=None, target_temp=None, speed_mode=2),
+            "mode-set",
+        )
+        printer.change_print_setting_speed_mode.assert_awaited_once_with(2)
 
 
 class RawAceColorTests(unittest.TestCase):
