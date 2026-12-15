@@ -4,6 +4,7 @@ import io
 import json
 import queue
 import threading
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
@@ -14,6 +15,8 @@ from camera import CAMERA_QUALITY_MODES, CameraStream
 from localization import SETTINGS_TEXT
 from kobra_osd import (
     GTK_CSS,
+    GtkOSD,
+    GtkPrintHistory,
     OSD,
     UI_TEXT,
     ReconnectBackoff,
@@ -50,6 +53,33 @@ from observability import RuntimeMetrics
 
 
 class FormattingTests(unittest.TestCase):
+    def test_live_thermal_chart_maps_heater_color_and_dashes_to_series(self):
+        self.assertEqual(
+            GtkOSD.LIVE_THERMAL_SERIES,
+            (
+                ("nozzle", 1, False),
+                ("bed", 3, False),
+                ("nozzle_target", 2, True),
+                ("bed_target", 4, True),
+            ),
+        )
+
+    def test_history_chart_period_is_fourteen_days_ending_at_latest_record(self):
+        dates = GtkPrintHistory._chart_days(date(2026, 12, 15))
+        self.assertEqual(len(dates), 14)
+        self.assertEqual(dates[0].isoformat(), "2026-12-02")
+        self.assertEqual(dates[-1].isoformat(), "2026-12-15")
+        for language in ("ru", "en"):
+            title = UI_TEXT[language]["history_chart_jobs"].format(
+                start=dates[0].isoformat(),
+                end=dates[-1].isoformat(),
+                known=2,
+                unknown="0 (0%)",
+            )
+            self.assertIn(dates[0].isoformat(), title)
+            self.assertIn(dates[-1].isoformat(), title)
+            self.assertNotIn("Last 14 days", title)
+
     def test_printer_display_name_prefers_model_and_handles_unknown_identity(self):
         self.assertEqual(printer_display_name(SimpleNamespace(model="Kobra X")), "Kobra X")
         self.assertEqual(

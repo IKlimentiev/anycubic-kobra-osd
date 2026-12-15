@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 from errors import AuthenticationError, NetworkError
 from kobra_osd import CloudMonitor, Monitor
-from domain import lan_snapshot
+from domain import Snapshot, lan_snapshot
 from observability import RuntimeMetrics
 from telemetry import _apply_ace_color_groups, _remember_ace_color_groups
 
@@ -208,7 +208,7 @@ class TelemetryContractTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.dict(sys.modules, {"anycubic_cloud_api": cloud_module}),
             patch("telemetry.aiohttp.ClientSession", return_value=FakeSession()),
-            patch("telemetry._cloud_snapshot", side_effect=lambda _printer: SimpleNamespace(status="Готов")),
+            patch("telemetry._cloud_snapshot", side_effect=lambda _printer: Snapshot(status="Готов")),
         ):
             await asyncio.wait_for(monitor.run(), timeout=1)
 

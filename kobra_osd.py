@@ -1095,6 +1095,8 @@ class GtkTelemetryDetails:
 class GtkPrintHistory:
     """Scrollable local print log with a summary and explicit clear action."""
 
+    CHART_DAYS = 14
+
     def __init__(self, owner: "GtkOSD"):
         self.owner = owner
         self.Gtk = owner.Gtk
@@ -1402,7 +1404,8 @@ class GtkPrintHistory:
             self._history_chart_text(area, cr, self.owner.labels["history_chart_empty"], 10, height / 2)
             return False
         last_day = max(dated)
-        days = [last_day - timedelta(days=13 - index) for index in range(14)]
+        days = self._chart_days(last_day)
+        chart_period = {"start": days[0].isoformat(), "end": days[-1].isoformat()}
         plot_left, plot_right = 112, width - 18
         row_height = 49
         sections = (
@@ -1419,20 +1422,20 @@ class GtkPrintHistory:
                 known = len(subset)
                 unknown = sum(item[1] is None for item in parsed)
                 missing = f"{unknown} ({unknown * 100 / max(1, len(parsed)):.0f}%)"
-                title = self.owner.labels[title_key].format(known=known, unknown=missing)
+                title = self.owner.labels[title_key].format(known=known, unknown=missing, **chart_period)
                 maxima = max(1, max((sum(1 for item in subset if item[1] == day) for day in days), default=0))
             elif section == 1:
                 valid = [item for item in subset if item[2] is not None]
                 unknown = len(subset) - len(valid)
                 missing = f"{unknown} ({unknown * 100 / max(1, len(subset)):.0f}%)"
-                title = self.owner.labels[title_key].format(known=len(valid), unknown=missing)
+                title = self.owner.labels[title_key].format(known=len(valid), unknown=missing, **chart_period)
                 maxima = max(1, max((item[2] or 0 for item in valid), default=0))
             else:
                 target_unit = "g" if section == 2 else "mm"
                 valid = [item for item in subset if item[3] is not None and item[4] == target_unit]
                 unknown_usage = sum(item[3] is None for item in subset)
                 missing = f"{unknown_usage} ({unknown_usage * 100 / max(1, len(subset)):.0f}%)"
-                title = self.owner.labels[title_key].format(known=len(valid), unknown=missing)
+                title = self.owner.labels[title_key].format(known=len(valid), unknown=missing, **chart_period)
                 maxima = max(1, max((sum(item[3] or 0 for item in valid if item[1] == day) for day in days), default=0))
             self._history_chart_text(area, cr, title, 4, y0 + 5, size=8)
             chart_top, chart_bottom = y0 + 19, y0 + row_height - 11
@@ -1473,6 +1476,10 @@ class GtkPrintHistory:
                 if index % 2 == 0:
                     self._history_chart_text(area, cr, day.strftime("%m-%d"), x, chart_bottom + 1, size=6, centered=True)
         return False
+
+    @classmethod
+    def _chart_days(cls, last_day: datetime.date) -> list[datetime.date]:
+        return [last_day - timedelta(days=cls.CHART_DAYS - 1 - index) for index in range(cls.CHART_DAYS)]
 
     def _history_chart_text(self, area: Any, cr: Any, text: str, x: float, y: float, *, size: int = 8, centered: bool = False) -> None:
         layout = area.create_pango_layout(str(text))
@@ -2027,6 +2034,12 @@ class GtkOSD:
     CAMERA_HEIGHT = 780
     CAMERA_STALL_SECONDS = 3.0
     FEED_ACTIVITY_SECONDS = 10.0
+    LIVE_THERMAL_SERIES = (
+        ("nozzle", 1, False),
+        ("bed", 3, False),
+        ("nozzle_target", 2, True),
+        ("bed_target", 4, True),
+    )
     _instances = 0
     BG = OSD.BG
     PANEL = OSD.PANEL
@@ -2916,8 +2929,12 @@ class GtkOSD:
         cr.stroke()
         samples = tuple(self._live_samples)
         series = (
-            ((1, self.ACCENT, False), (2, self.AMBER, False), (3, self.ACCENT, True), (4, self.AMBER, True))
-            if kind == "thermal" else ((5, self.GREEN, False),)
+            tuple(
+                (column, self.ACCENT if field.startswith("nozzle") else self.AMBER, dashed)
+                for field, column, dashed in self.LIVE_THERMAL_SERIES
+            )
+            if kind == "thermal"
+            else ((5, self.GREEN, False),)
         )
         maximum = 300.0 if kind == "thermal" else 100.0
         value_columns = tuple(item[0] for item in series if not item[2])
