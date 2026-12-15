@@ -3637,6 +3637,7 @@ class GtkOSD:
         self._text(cr, freshness, *self.G.FRESHNESS, 9, freshness_color, anchor="ne")
 
         progress_bar = self.G.PROGRESS_BAR
+        progress_radius = progress_bar.height / 2
         self._rounded_box(
             cr,
             progress_bar.x,
@@ -3644,7 +3645,7 @@ class GtkOSD:
             progress_bar.width,
             progress_bar.height,
             self.TRACK,
-            radius=progress_bar.height / 2,
+            radius=progress_radius,
         )
         show_progress = snapshot.status in ("Печать", "Пауза", "Занят", "Завершено", "Отменено")
         has_progress = show_progress and snapshot.progress is not None
@@ -3653,15 +3654,20 @@ class GtkOSD:
             progress = max(0, min(100, snapshot.progress)) / 100
             progress_width = progress_bar.width * progress
             if progress_width > 0:
-                self._rounded_box(
+                cr.save()
+                self._rounded_path(
                     cr,
                     progress_bar.x,
                     progress_bar.y,
-                    progress_width,
+                    progress_bar.width,
                     progress_bar.height,
-                    self.PROGRESS_FILL,
-                    radius=min(progress_bar.height / 2, progress_width / 2),
+                    progress_radius,
                 )
+                cr.clip()
+                self._set_source(cr, self.PROGRESS_FILL)
+                cr.rectangle(progress_bar.x, progress_bar.y, progress_width, progress_bar.height)
+                cr.fill()
+                cr.restore()
         self._text(
             cr,
             progress_text,
