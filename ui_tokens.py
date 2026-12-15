@@ -353,11 +353,14 @@ class OSD:
 
     @staticmethod
     def _surface_text(surface: str) -> str:
-        red = int(surface[1:3], 16)
-        green = int(surface[3:5], 16)
-        blue = int(surface[5:7], 16)
-        luminance = (0.299 * red) + (0.587 * green) + (0.114 * blue)
-        return OSD.PANEL if luminance > 125 else OSD.TEXT
+        background = _parse_hex_color(surface)
+        if background is None:
+            return OSD.TEXT
+        foreground = _parse_hex_color(OSD.TEXT) or (255, 255, 255)
+        background_color = _parse_hex_color(OSD.BG) or (0, 0, 0)
+        if _contrast(foreground, background) >= _contrast(background_color, background):
+            return OSD.TEXT
+        return OSD.BG
 
     @staticmethod
     def _slot_outline(color: tuple[int, int, int] | None) -> str:
@@ -380,7 +383,270 @@ class OSD:
         return surfaces.get(color, OSD.SURFACE_ACCENT)
 
     @staticmethod
+    def apply_palette(palette: "ThemePalette") -> None:
+        for name in (
+            "BG",
+            "PANEL",
+            "CARD",
+            "TRACK",
+            "PROGRESS_FILL",
+            "BORDER",
+            "TEXT",
+            "MUTED",
+            "ACCENT",
+            "GREEN",
+            "AMBER",
+            "RED",
+            "SURFACE_SUCCESS",
+            "SURFACE_WARNING",
+            "SURFACE_ERROR",
+            "SURFACE_ACCENT",
+            "BORDER_WARNING",
+            "BORDER_ERROR",
+            "DISABLED_TEXT",
+            "ACCENT_HOVER_RGBA",
+            "ACCENT_FOCUS_RGBA",
+        ):
+            setattr(OSD, name, getattr(palette, name))
+
+    @staticmethod
     def _fit_job(job: str) -> str:
         if len(job) <= 44:
             return job
         return f"{job[:27]}…{job[-16:]}"
+
+
+@dataclass(frozen=True)
+class ThemePalette:
+    """Accessible app colors derived from GTK theme and desktop appearance hints."""
+
+    BG: str
+    PANEL: str
+    CARD: str
+    TRACK: str
+    PROGRESS_FILL: str
+    PROGRESS_TEXT: str
+    BORDER: str
+    TEXT: str
+    MUTED: str
+    ACCENT: str
+    ACCENT_TEXT: str
+    GREEN: str
+    AMBER: str
+    RED: str
+    SURFACE_SUCCESS: str
+    SURFACE_WARNING: str
+    SURFACE_ERROR: str
+    SURFACE_ACCENT: str
+    BORDER_WARNING: str
+    BORDER_ERROR: str
+    DISABLED_TEXT: str
+    ACCENT_HOVER_RGBA: str
+    ACCENT_FOCUS_RGBA: str
+    dark: bool
+    high_contrast: bool
+    source: str
+    theme_name: str
+
+    @classmethod
+    def builtin(cls) -> "ThemePalette":
+        return cls(
+            BG="#111820",
+            PANEL="#1a232e",
+            CARD="#242f3b",
+            TRACK="#354454",
+            PROGRESS_FILL="#3f7883",
+            PROGRESS_TEXT="#f3f5f7",
+            BORDER="#445467",
+            TEXT="#f3f5f7",
+            MUTED="#bdc7d3",
+            ACCENT="#77cbd3",
+            ACCENT_TEXT="#1a232e",
+            GREEN="#92d8a9",
+            AMBER="#f2c578",
+            RED="#f29aa4",
+            SURFACE_SUCCESS="#20382c",
+            SURFACE_WARNING="#3e321f",
+            SURFACE_ERROR="#40262d",
+            SURFACE_ACCENT="#1f3940",
+            BORDER_WARNING="#766343",
+            BORDER_ERROR="#80545d",
+            DISABLED_TEXT="#9ba8b5",
+            ACCENT_HOVER_RGBA="rgba(119, 203, 211, 0.12)",
+            ACCENT_FOCUS_RGBA="rgba(119, 203, 211, 0.14)",
+            dark=True,
+            high_contrast=False,
+            source="built-in fallback",
+            theme_name="",
+        )
+
+
+def _parse_hex_color(value: str | None) -> tuple[int, int, int] | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(character * 2 for character in text)
+    if len(text) not in {6, 8}:
+        return None
+    try:
+        values = tuple(int(text[index : index + 2], 16) for index in (0, 2, 4))
+        if len(text) == 8:
+            alpha = int(text[6:8], 16) / 255
+            values = tuple(round(channel * alpha + 255 * (1 - alpha)) for channel in values)
+        return values  # type: ignore[return-value]
+    except ValueError:
+        return None
+
+
+def _hex_color(value: tuple[int, int, int]) -> str:
+    return "#%02x%02x%02x" % tuple(max(0, min(255, int(channel))) for channel in value)
+
+
+def _mix_color(first: tuple[int, int, int], second: tuple[int, int, int], amount: float) -> tuple[int, int, int]:
+    fraction = max(0.0, min(1.0, amount))
+    return tuple(round(left * (1 - fraction) + right * fraction) for left, right in zip(first, second))
+
+
+def _luminance(color: tuple[int, int, int]) -> float:
+    linear = []
+    for channel in color:
+        value = channel / 255
+        linear.append(value / 12.92 if value <= 0.04045 else ((value + 0.055) / 1.055) ** 2.4)
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast(first: tuple[int, int, int], second: tuple[int, int, int]) -> float:
+    brighter, darker = sorted((_luminance(first), _luminance(second)), reverse=True)
+    return (brighter + 0.05) / (darker + 0.05)
+
+
+def _ensure_contrast(
+    foreground: tuple[int, int, int],
+    background: tuple[int, int, int],
+    minimum: float,
+    *,
+    toward: tuple[int, int, int] | None = None,
+) -> tuple[int, int, int]:
+    if _contrast(foreground, background) >= minimum:
+        return foreground
+    target = toward or ((0, 0, 0) if _luminance(background) > 0.45 else (255, 255, 255))
+    low, high = 0.0, 1.0
+    for _ in range(24):
+        middle = (low + high) / 2
+        candidate = _mix_color(foreground, target, middle)
+        if _contrast(candidate, background) >= minimum:
+            high = middle
+        else:
+            low = middle
+    return _mix_color(foreground, target, high)
+
+
+def build_theme_palette(
+    *,
+    background: str | None,
+    foreground: str | None,
+    base: str | None = None,
+    text: str | None = None,
+    accent: str | None = None,
+    dark_preference: bool | None = None,
+    high_contrast: bool = False,
+    theme_name: str = "",
+    source: str = "GTK theme",
+) -> ThemePalette:
+    """Build a theme-aware palette while keeping app geometry and semantic colors."""
+    sampled_background = _parse_hex_color(background)
+    sampled_foreground = _parse_hex_color(foreground) or _parse_hex_color(text)
+    sampled_base = _parse_hex_color(base)
+    sampled_accent = _parse_hex_color(accent)
+    if dark_preference is None:
+        if sampled_background is not None:
+            dark = _luminance(sampled_background) < 0.48
+        elif sampled_foreground is not None:
+            dark = _luminance(sampled_foreground) > 0.55
+        else:
+            dark = "dark" in theme_name.casefold() if theme_name else True
+    else:
+        dark = bool(dark_preference)
+
+    fallback = ThemePalette.builtin()
+    fallback_bg = _parse_hex_color(fallback.BG) or (17, 24, 32)
+    fallback_text = _parse_hex_color(fallback.TEXT) or (243, 245, 247)
+    if sampled_background is None or (dark and _luminance(sampled_background) > 0.70):
+        bg = fallback_bg if dark else (246, 247, 249)
+    elif not dark and _luminance(sampled_background) < 0.30:
+        bg = (246, 247, 249)
+    else:
+        bg = sampled_background
+
+    if sampled_foreground is None or (dark and _luminance(sampled_foreground) < 0.50):
+        foreground_rgb = fallback_text if dark else (31, 36, 42)
+    elif not dark and _luminance(sampled_foreground) > 0.65:
+        foreground_rgb = (31, 36, 42)
+    else:
+        foreground_rgb = sampled_foreground
+    minimum_surface_gap = 0.08 if high_contrast else 0.025
+    panel = _mix_color(bg, foreground_rgb, minimum_surface_gap)
+    card = _mix_color(panel, foreground_rgb, 0.13 if high_contrast else 0.075)
+    if sampled_base is not None and (_luminance(sampled_base) > 0.68) == (not dark):
+        card = _mix_color(card, sampled_base, 0.20)
+    track = _mix_color(card, foreground_rgb, 0.20 if high_contrast else 0.12)
+    border = _mix_color(card, foreground_rgb, 0.52 if high_contrast else 0.28)
+    muted = _mix_color(foreground_rgb, bg, 0.25 if high_contrast else 0.39)
+
+    accent_rgb = sampled_accent or _parse_hex_color(fallback.ACCENT) or (119, 203, 211)
+    accent_minimum = 4.5
+    accent_rgb = _ensure_contrast(accent_rgb, card, accent_minimum)
+    accent_text = max(((0, 0, 0), (255, 255, 255)), key=lambda candidate: _contrast(candidate, accent_rgb))
+    progress = _ensure_contrast(accent_rgb, foreground_rgb, 4.5, toward=(0, 0, 0) if dark else (255, 255, 255))
+
+    if dark:
+        success = (126, 213, 155)
+        warning = (244, 194, 104)
+        error = (244, 145, 157)
+    else:
+        success = (30, 112, 62)
+        warning = (133, 87, 0)
+        error = (176, 35, 54)
+    status_minimum = 4.5 if high_contrast else 3.0
+    success = _ensure_contrast(success, bg, status_minimum)
+    warning = _ensure_contrast(warning, bg, status_minimum)
+    error = _ensure_contrast(error, bg, status_minimum)
+    success_surface = _mix_color(bg, success, 0.19 if dark else 0.12)
+    warning_surface = _mix_color(bg, warning, 0.18 if dark else 0.12)
+    error_surface = _mix_color(bg, error, 0.18 if dark else 0.12)
+    surface_minimum = 4.5 if high_contrast else 3.0
+    success = _ensure_contrast(success, success_surface, surface_minimum)
+    warning = _ensure_contrast(warning, warning_surface, surface_minimum)
+    error = _ensure_contrast(error, error_surface, surface_minimum)
+    accent_surface = _mix_color(bg, accent_rgb, 0.20)
+
+    return ThemePalette(
+        BG=_hex_color(bg),
+        PANEL=_hex_color(panel),
+        CARD=_hex_color(card),
+        TRACK=_hex_color(track),
+        PROGRESS_FILL=_hex_color(progress),
+        PROGRESS_TEXT=_hex_color(foreground_rgb),
+        BORDER=_hex_color(border),
+        TEXT=_hex_color(foreground_rgb),
+        MUTED=_hex_color(muted),
+        ACCENT=_hex_color(accent_rgb),
+        ACCENT_TEXT=_hex_color(accent_text),
+        GREEN=_hex_color(success),
+        AMBER=_hex_color(warning),
+        RED=_hex_color(error),
+        SURFACE_SUCCESS=_hex_color(success_surface),
+        SURFACE_WARNING=_hex_color(warning_surface),
+        SURFACE_ERROR=_hex_color(error_surface),
+        SURFACE_ACCENT=_hex_color(accent_surface),
+        BORDER_WARNING=_hex_color(_mix_color(bg, warning, 0.56)),
+        BORDER_ERROR=_hex_color(_mix_color(bg, error, 0.56)),
+        DISABLED_TEXT=_hex_color(_mix_color(foreground_rgb, bg, 0.58)),
+        ACCENT_HOVER_RGBA=f"rgba({accent_rgb[0]}, {accent_rgb[1]}, {accent_rgb[2]}, 0.12)",
+        ACCENT_FOCUS_RGBA=f"rgba({accent_rgb[0]}, {accent_rgb[1]}, {accent_rgb[2]}, 0.18)",
+        dark=dark,
+        high_contrast=high_contrast,
+        source=source,
+        theme_name=theme_name,
+    )

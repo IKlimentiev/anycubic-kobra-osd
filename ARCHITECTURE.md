@@ -43,6 +43,9 @@ GTK — единственный frontend приложения.
   токенов, адресов, серийных номеров, истории и сетевых payload;
 - `desktop_notifications.py` отправляет уведомления через freedesktop D-Bus и
   не требует Cinnamon или `notify-send`;
+- `desktop_theme.py` читает `color-scheme`, `accent-color` и `contrast` из XDG
+  Desktop Portal, а фон и текст — из активной GTK3-темы; следит за изменениями
+  темы во время работы и использует встроенную палитру как резерв;
 - `window_platform.py` отделяет запросы позиционирования и stacking для X11 от
   поведения Wayland-композитора;
 - `domain.py` содержит Snapshot и чистые LAN/Cloud payload normalizers;

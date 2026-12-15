@@ -60,6 +60,7 @@ py-modules = [
     "config",
     "cloud_history",
     "desktop_notifications",
+    "desktop_theme",
     "desktop_integration",
     "domain",
     "errors",

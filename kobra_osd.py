@@ -36,6 +36,7 @@ from config import (
 )
 from desktop_notifications import DesktopNotifier
 from desktop_integration import APPLICATION_ID, UnityLauncherProgress
+from desktop_theme import DesktopTheme
 from domain import (
     Snapshot,
     ace_details,  # noqa: F401 - compatibility re-export
@@ -115,7 +116,7 @@ from spool_catalog import (
 )
 from spool_inventory import set_spool_baseline, spool_summary
 from telemetry import CloudMonitor, Monitor, ReconnectBackoff, configure_runtime  # noqa: F401 - compatibility re-export
-from ui_tokens import GridRect, OSD
+from ui_tokens import GridRect, OSD, ThemePalette
 from window_platform import is_wayland_session, move_window, request_keep_above
 from worker_runtime import WorkerController
 
@@ -189,7 +190,7 @@ def find_slicer_token() -> str | None:
     return None
 
 
-GTK_CSS = """
+_GTK_CSS_TEMPLATE = """
 #kobra-osd, #kobra-settings, #kobra-notice, #kobra-controls,
 .kobra-window {
     background-color: #111820;
@@ -322,7 +323,7 @@ GTK_CSS = """
 }
 .kobra-primary {
     background-color: #77cbd3;
-    color: #1a232e;
+    color: __ACCENT_TEXT__;
     background-image: none;
     box-shadow: none;
     border: 0;
@@ -376,7 +377,7 @@ GTK_CSS = """
 }
 .kobra-mode:checked {
     background-color: #77cbd3;
-    color: #1a232e;
+    color: __ACCENT_TEXT__;
 }
 .kobra-notice-warning {
     color: #f29aa4;
@@ -389,16 +390,39 @@ GTK_CSS = """
 }
 """
 
-for _css_token in (
-    "ACCENT_HOVER_RGBA",
-    "ACCENT_FOCUS_RGBA",
-    "SURFACE_WARNING",
-    "SURFACE_ERROR",
-    "BORDER_WARNING",
-    "BORDER_ERROR",
-    "DISABLED_TEXT",
-):
-    GTK_CSS = GTK_CSS.replace(f"__{_css_token}__", getattr(OSD, _css_token))
+
+def gtk_css_for_palette(palette: ThemePalette) -> str:
+    replacements = {
+        "#111820": palette.BG,
+        "#1a232e": palette.PANEL,
+        "#242f3b": palette.CARD,
+        "#354454": palette.TRACK,
+        "#445467": palette.BORDER,
+        "#f3f5f7": palette.TEXT,
+        "#bdc7d3": palette.MUTED,
+        "#77cbd3": palette.ACCENT,
+        "#92d8a9": palette.GREEN,
+        "#f2c578": palette.AMBER,
+        "#f29aa4": palette.RED,
+        "#251c20": palette.SURFACE_ERROR,
+        "#121921": palette.CARD,
+        "#F4F6F8": palette.TEXT,
+        "__ACCENT_TEXT__": palette.ACCENT_TEXT,
+        "__ACCENT_HOVER_RGBA__": palette.ACCENT_HOVER_RGBA,
+        "__ACCENT_FOCUS_RGBA__": palette.ACCENT_FOCUS_RGBA,
+        "__SURFACE_WARNING__": palette.SURFACE_WARNING,
+        "__SURFACE_ERROR__": palette.SURFACE_ERROR,
+        "__BORDER_WARNING__": palette.BORDER_WARNING,
+        "__BORDER_ERROR__": palette.BORDER_ERROR,
+        "__DISABLED_TEXT__": palette.DISABLED_TEXT,
+    }
+    pattern = "|".join(re.escape(token) for token in replacements)
+    return re.sub(pattern, lambda match: replacements[match.group(0)], _GTK_CSS_TEMPLATE)
+
+
+# Keep the legacy module-level CSS export resolved to the built-in palette.
+# Runtime installations use gtk_css_for_palette() for the detected scheme.
+GTK_CSS = gtk_css_for_palette(ThemePalette.builtin())
 
 
 def load_gtk_modules() -> tuple[Any, Any, Any, Any, Any, Any]:
@@ -2221,6 +2245,10 @@ class GtkOSD:
         self.args = args
         self.language = args.language
         self.labels = UI_TEXT[self.language]
+        self.palette = ThemePalette.builtin()
+        self._apply_theme_palette(self.palette)
+        self._desktop_theme = DesktopTheme(self.Gtk, self.GLib, self._apply_theme_palette)
+        self._apply_theme_palette(self._desktop_theme.palette)
         self._install_css()
         display = self.Gdk.Display.get_default()
         self._wayland_session = is_wayland_session(display)
@@ -2345,12 +2373,52 @@ class GtkOSD:
 
     def _install_css(self) -> None:
         provider = self.Gtk.CssProvider()
-        provider.load_from_data(GTK_CSS.encode("utf-8"))
+        provider.load_from_data(gtk_css_for_palette(self.palette).encode("utf-8"))
+        self._css_provider = provider
         screen = self.Gdk.Screen.get_default()
         if screen is not None:
             self.Gtk.StyleContext.add_provider_for_screen(
                 screen, provider, self.Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
             )
+
+    def _apply_theme_palette(self, palette: ThemePalette) -> None:
+        self.palette = palette
+        OSD.apply_palette(palette)
+        for name in (
+            "BG",
+            "PANEL",
+            "CARD",
+            "TRACK",
+            "PROGRESS_FILL",
+            "BORDER",
+            "TEXT",
+            "MUTED",
+            "ACCENT",
+            "GREEN",
+            "AMBER",
+            "RED",
+            "PANEL_RADIUS",
+            "CARD_RADIUS",
+            "PILL_RADIUS",
+        ):
+            setattr(self, name, getattr(palette, name, getattr(OSD, name)))
+        self.PROGRESS_TEXT = palette.PROGRESS_TEXT
+        provider = getattr(self, "_css_provider", None)
+        if provider is not None:
+            provider.load_from_data(gtk_css_for_palette(palette).encode("utf-8"))
+        gtk = getattr(self, "Gtk", None)
+        if gtk is not None and hasattr(gtk.Window, "list_toplevels"):
+            for window in gtk.Window.list_toplevels():
+                try:
+                    window.queue_draw()
+                except (AttributeError, RuntimeError):
+                    continue
+        LOGGER.debug(
+            "Applied desktop color scheme (%s, theme=%s, dark=%s)",
+            palette.source,
+            palette.theme_name or "unspecified",
+            palette.dark,
+        )
 
     def _install_timers(self) -> None:
         # Refresh the bounded camera queue often enough for the 30 FPS profile.
@@ -3691,7 +3759,7 @@ class GtkOSD:
             progress_text,
             *self.G.PROGRESS_LABEL_CENTER,
             22 if has_progress else 18,
-            self.TEXT if has_progress else self.MUTED,
+            self.PROGRESS_TEXT if has_progress else self.MUTED,
             bold=bool(has_progress),
             anchor="center",
         )
@@ -4018,7 +4086,7 @@ class GtkOSD:
                         warning_y,
                         warning_width,
                         warning_height,
-                        "#251c20",
+                        self.palette.SURFACE_ERROR,
                         self.RED,
                         5,
                     )
@@ -4041,8 +4109,8 @@ class GtkOSD:
                     badge_height = 23
                     badge_x = camera.right - badge_width - 8
                     badge_y = camera.y + 8
-                    self._rounded_box(cr, badge_x, badge_y, badge_width, badge_height, "#121921", radius=5)
-                    self._text(cr, badge, badge_x + 7, badge_y + 5, 9, "#F4F6F8", bold=True)
+                    self._rounded_box(cr, badge_x, badge_y, badge_width, badge_height, self.CARD, radius=5)
+                    self._text(cr, badge, badge_x + 7, badge_y + 5, 9, self.TEXT, bold=True)
                 self._rounded_path(cr, camera.x, camera.y, camera.width, camera.height, self.CARD_RADIUS)
                 self._set_source(cr, self.BORDER)
                 cr.set_line_width(1)
@@ -4473,6 +4541,7 @@ class GtkOSD:
             self.spools_window.destroy()
             self.spools_window = None
         self._stop_workers()
+        self._desktop_theme.close()
         self.window.destroy()
         type(self)._instances = max(0, type(self)._instances - 1)
         main_level = getattr(self.Gtk, "main_level", lambda: 0)

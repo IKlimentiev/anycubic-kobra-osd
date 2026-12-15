@@ -10,6 +10,10 @@
   `Gtk.init_check()` не смог открыть настроенный display.
 - [x] `./.venv/bin/ruff format --check .`, `./.venv/bin/ruff check .` и
   `git diff --check`.
+- [ ] Проверить авто-палитру реальными GTK-снимками в Cinnamon, GNOME и KDE:
+  светлая/тёмная схемы, изменение темы во время работы, portal backend включён
+  и недоступен. GTK3 `init_check()` ранее не открыл текущий display; до этой
+  матрицы цветовая приёмка остаётся неподтверждённой.
 - [x] Проверка скопированного в `.service` unit с подставленным абсолютным
   путём checkout через `systemd-analyze verify` и `bash -n
   scripts/install-user-service.sh`.

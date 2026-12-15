@@ -59,6 +59,10 @@ ACE и последние protocol events. Матрица покрытия ис�
 [PRINTER_COMPATIBILITY.md](PRINTER_COMPATIBILITY.md).
 
 Визуальные токены и правила компоновки описаны в [VISUAL_STYLE.md](VISUAL_STYLE.md).
+Цвета автоматически адаптируются к схеме XDG Desktop Portal и активной GTK3-теме;
+для Cinnamon, GNOME и KDE/Qt схема рабочего стола доступна через установленный
+portal-backend, если он предоставляет соответствующие настройки. Без портала
+используются цвета GTK, затем встроенная палитра.
 Границы runtime и lifecycle описаны в [ARCHITECTURE.md](ARCHITECTURE.md).
 Правила разработки и отправки изменений находятся в [CONTRIBUTING.md](CONTRIBUTING.md).
 Статус технического аудита — в [TECHNICAL_BACKLOG.md](TECHNICAL_BACKLOG.md),
@@ -1210,6 +1214,11 @@ If the spool is assigned to a LAN printer, pass the same printer IP with
 
 Cloud tokens are kept in Secret Service when available, otherwise in the
 protected settings file. Camera streaming is local to the printer LAN.
+The UI follows XDG Desktop Portal appearance settings and active GTK3 theme
+colors. When available, Cinnamon, GNOME, and KDE portal backends expose the
+desktop color scheme, accent, and contrast preference. Qt palettes are not
+available as a cross-process API, so the app uses the shared portal and GTK
+settings without adding a Qt dependency.
 
 ## Project notes
 
