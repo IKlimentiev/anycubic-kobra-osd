@@ -632,18 +632,27 @@ RU/EN-снимки компактного OSD 520×470 px; нижний прос
 #### Sprint 11 — расход по заданиям и складские операции (P1)
 
 - [x] Проверить детализацию расхода у установленных источников: `Job` в
-  `anycubic-lan 0.1.3` содержит только один скаляр `supplies_usage`, а в
-  `anycubic-cloud-api 0.4.38` per-material/per-slot usage field не найден.
-  История сохраняет все наблюдавшиеся feed locations и не выдаёт общий расход
-  за детализацию по слотам.
+  `anycubic-lan 0.1.3` содержит только один скаляр `supplies_usage`; в
+  `anycubic-cloud-api 0.4.38` фактическое поле задания также суммарное.
+  Cloud-модель содержит per-material `filament_used_g/mm/cm3` в G-code/slice
+  metadata — это расчёт слайсера, а не измеренный расход задания. Поэтому
+  история сохраняет все наблюдавшиеся feed locations и не выдаёт общий расход
+  или slicer estimates за фактическую разбивку по материалам/слотам.
+  Повторная проверка 2026-12-15: установлены те же версии; upstream-протокол
+  LAN описывает `supplies_usage` как один показатель в миллиметрах. Источники:
+  [LAN protocol](https://github.com/Nino6689/anycubic-lan/blob/main/docs/PROTOCOL.md),
+  [anycubic-lan 0.1.3](https://pypi.org/project/anycubic-lan/0.1.3/),
+  [anycubic-cloud-api 0.4.38](https://pypi.org/project/anycubic-cloud-api/0.4.38/),
+  [Cloud G-code metadata model](https://github.com/Nino6689/anycubic-cloud-api/blob/main/src/anycubic_cloud_api/data_models/gcode_file.py).
 - [x] Сохранять все наблюдавшиеся места подачи в истории. Для задания с
   несколькими слотами не приписывать суммарный расход последнему слоту;
   показывать использование как неизвестное по каждой затронутой катушке.
 - [ ] Получать per-material usage из источника с достоверной разбивкой, когда
   он станет доступен; подтвердить значения на данных источника.
   Текущие зависимости `anycubic-lan 0.1.3` и `anycubic-cloud-api 0.4.38`
-  предоставляют только суммарный `supplies_usage`; разбивки по материалам
-  в доступных моделях нет.
+  передают суммарный фактический `supplies_usage`; per-material значения в
+  Cloud доступны только из slicer metadata и не подтверждают фактический
+  расход. Достоверного источника разбивки пока нет.
 - [x] Добавить отдельный безопасный импорт пользовательских измерений и
   per-material usage из CSV: обязательные дата, задание, материал, величина,
   единица, тип источника и описание; не принимать planned slicer estimates.
@@ -769,7 +778,7 @@ RU/EN-снимки компактного OSD 520×470 px; нижний прос
   `DISPLAY=:0` и X11-сокет видны, но `Gtk.Window` завершается с
   `Gtk couldn't be initialized`; Xauthority текущему sandbox-сеансу недоступен.
   Поэтому этот запуск не подтверждает отображение или компоновку GUI.
-- [ ] Собрать прототип Flatpak/runtime и проверить совместимость Python 3.13,
+- [ ] Собрать прототип Flatpak/runtime и проверить совместимость Python 3.13+,
   GTK3, PyGObject, Secret Service и optional `ffmpeg` camera support. В текущем
   окружении есть Flatpak 1.18.4 и remote Flathub, но нет `flatpak-builder` и
   установленных runtimes; manifest без сборки не считать проверенным.
@@ -986,7 +995,7 @@ Cloud-зависимость присутствует в metadata только �
 
 Проект нацелен на Linux desktop с GTK3. Wayland-композитор может ограничивать
 позицию и stacking; это зависит от среды. Windows/macOS пока не являются
-поддерживаемыми целями. Python 3.13 требуется upstream-пакетом
+поддерживаемыми целями. Python 3.13 или новее требуется upstream-пакетом
 `anycubic-lan`; у части дистрибутивов GTK/PyGObject поставляется только под
 другую системную версию Python. Следующим шагом упаковки нужно проверить
 Flatpak или другой комплект runtime, включающий согласованные Python, GTK3 и
