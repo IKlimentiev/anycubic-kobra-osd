@@ -3637,7 +3637,7 @@ class GtkOSD:
         self._text(cr, freshness, *self.G.FRESHNESS, 9, freshness_color, anchor="ne")
 
         progress_bar = self.G.PROGRESS_BAR
-        progress_radius = progress_bar.height / 2
+        progress_radius = self.CARD_RADIUS
         self._rounded_box(
             cr,
             progress_bar.x,
