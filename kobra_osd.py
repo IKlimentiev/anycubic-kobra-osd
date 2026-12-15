@@ -1191,6 +1191,7 @@ class GtkPrintHistory:
         chart_content.pack_start(self.chart_text_summary, False, False, 0)
         self.chart_expander.add(chart_content)
         summary.pack_start(self.chart_expander, False, False, 0)
+        self._layout_has_records: bool | None = None
         root.pack_start(summary, False, False, 0)
 
         self.listbox = self.Gtk.ListBox()
@@ -1356,6 +1357,14 @@ class GtkPrintHistory:
             )
         return "\n".join(lines)
 
+    def _sync_window_height(self, has_records: bool) -> None:
+        if self._layout_has_records == has_records:
+            return
+        self._layout_has_records = has_records
+        history_height = 560 if has_records else 340
+        self.window.set_default_size(700, history_height)
+        self.window.resize(700, history_height)
+
     def refresh(self) -> bool:
         if self.owner._closing or self.owner.history_window is not self:
             return False
@@ -1370,9 +1379,7 @@ class GtkPrintHistory:
             except ValueError:
                 continue
             dated_records += 1
-        history_height = 720 if records else 340
-        self.window.set_default_size(700, history_height)
-        self.window.resize(700, history_height)
+        self._sync_window_height(bool(records))
         self.chart.set_size_request(-1, 232 if dated_records else 72)
         chart_summary = self._format_chart_accessible_summary(records)
         self.chart_text_summary.set_text(chart_summary)

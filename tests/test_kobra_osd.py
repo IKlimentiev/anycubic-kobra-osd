@@ -103,6 +103,29 @@ class FormattingTests(unittest.TestCase):
         self.assertIn("average duration 10.0 min (1/2 known)", summary)
         self.assertIn("usage 12.0 g (1/2 known), — (0/2 known)", summary)
 
+    def test_history_poll_preserves_user_window_size_until_data_state_changes(self):
+        class FakeWindow:
+            def __init__(self):
+                self.default_sizes = []
+                self.resized = []
+
+            def set_default_size(self, width, height):
+                self.default_sizes.append((width, height))
+
+            def resize(self, width, height):
+                self.resized.append((width, height))
+
+        history = object.__new__(GtkPrintHistory)
+        history.window = FakeWindow()
+        history._layout_has_records = None
+
+        history._sync_window_height(True)
+        history._sync_window_height(True)
+        history._sync_window_height(False)
+
+        self.assertEqual(history.window.default_sizes, [(700, 560), (700, 340)])
+        self.assertEqual(history.window.resized, [(700, 560), (700, 340)])
+
     def test_live_thermal_chart_maps_heater_color_and_dashes_to_series(self):
         self.assertEqual(
             GtkOSD.LIVE_THERMAL_TRACKS,
