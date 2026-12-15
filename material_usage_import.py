@@ -151,8 +151,13 @@ def _write_records(path: Path, records: list[dict[str, Any]]) -> None:
     temporary: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", newline="", dir=path.parent,
-            prefix=f".{path.name}.", suffix=".tmp", delete=False,
+            mode="w",
+            encoding="utf-8",
+            newline="",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
         ) as stream:
             temporary = Path(stream.name)
             try:
@@ -175,8 +180,13 @@ def _write_records(path: Path, records: list[dict[str, Any]]) -> None:
 
 
 def filter_usage_imports(
-    records: tuple[dict[str, Any], ...], *, since: datetime | None = None,
-    until: datetime | None = None, material: str = "", printer: str = "", job: str = "",
+    records: tuple[dict[str, Any], ...],
+    *,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    material: str = "",
+    printer: str = "",
+    job: str = "",
 ) -> tuple[dict[str, Any], ...]:
     selected: list[dict[str, Any]] = []
     for record in records:
@@ -260,9 +270,12 @@ def summarize_imported_usage(records: tuple[dict[str, Any], ...]) -> dict[str, A
             else:
                 values["usage_mm"] = round(values["usage_mm"], 3)
         item["sources"] = [
-            item["sources"][key]
-            for key in sorted(item["sources"], key=lambda value: (value[0], value[1].casefold()))
+            item["sources"][key] for key in sorted(item["sources"], key=lambda value: (value[0], value[1].casefold()))
         ]
-    return {"record_count": len(records), "materials": materials,
-            "source_types": {kind: sum(record["source_type"] == kind for record in records)
-                             for kind in ("measured", "reported")}}
+    return {
+        "record_count": len(records),
+        "materials": materials,
+        "source_types": {
+            kind: sum(record["source_type"] == kind for record in records) for kind in ("measured", "reported")
+        },
+    }

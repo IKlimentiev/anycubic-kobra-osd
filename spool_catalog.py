@@ -227,8 +227,12 @@ def list_spools(
             and item["location"].get("printer_scope") == _scope(printer_key)
         ):
             estimate = next(
-                (summary for summary in summaries if summary["ace_unit"] == item["location"].get("unit")
-                    and summary["slot"] == item["location"].get("slot")),
+                (
+                    summary
+                    for summary in summaries
+                    if summary["ace_unit"] == item["location"].get("unit")
+                    and summary["slot"] == item["location"].get("slot")
+                ),
                 None,
             )
             if estimate and estimate.get("spool_id") in {None, item["id"]}:
@@ -254,8 +258,11 @@ def list_spools(
                 full_mass = Decimal(str(full_weight))
                 amount = Decimal(str(price))
                 remaining_mass = Decimal(str(item.get("remaining_grams", 0)))
-                if full_mass > 0 and amount.is_finite() and remaining_mass.is_finite() and re.fullmatch(
-                    r"[A-Z]{3}", str(currency), flags=re.ASCII
+                if (
+                    full_mass > 0
+                    and amount.is_finite()
+                    and remaining_mass.is_finite()
+                    and re.fullmatch(r"[A-Z]{3}", str(currency), flags=re.ASCII)
                 ):
                     value = amount * remaining_mass / full_mass
                     item["estimated_remaining_value"] = format(
@@ -276,9 +283,7 @@ def list_spools(
     return tuple(result)
 
 
-def _spool_consumption(
-    records: tuple[PrintRecord, ...], spools: dict[str, Any]
-) -> dict[str, dict[str, Any]]:
+def _spool_consumption(records: tuple[PrintRecord, ...], spools: dict[str, Any]) -> dict[str, dict[str, Any]]:
     usage: dict[str, dict[str, Any]] = {}
     for record in records:
         assignments = dict(record.feed_spool_ids)
@@ -482,7 +487,9 @@ def assign_spool(
     old = payload["assignments"].get(key)
     if isinstance(old, dict):
         old_id = old.get("spool_id")
-        current = next((item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == old_id), None)
+        current = next(
+            (item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == old_id), None
+        )
         if current and old_id in payload["spools"]:
             payload["spools"][old_id]["remaining_grams"] = current["estimated_remaining_grams"]
         remove_spool_baseline(unit, slot, printer_key=printer_key)
@@ -504,7 +511,11 @@ def assign_spool(
         if location.get("feeder") != "external":
             prior_unit, prior_slot = int(location["unit"]), int(location["slot"])
             current = next(
-                (item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == target_spool_id),
+                (
+                    item
+                    for item in spool_summary(records, printer_key=printer_key)
+                    if item["spool_id"] == target_spool_id
+                ),
                 None,
             )
             if current:
@@ -579,21 +590,36 @@ def assign_external_spool(
     if isinstance(old, dict):
         old_id = old.get("spool_id")
         if old.get("feeder") != "external":
-            current = next((item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == old_id), None)
+            current = next(
+                (item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == old_id), None
+            )
             if current and old_id in payload["spools"]:
                 payload["spools"][old_id]["remaining_grams"] = current["estimated_remaining_grams"]
             remove_spool_baseline(int(old["unit"]), int(old["slot"]), printer_key=printer_key)
         payload["assignments"].pop(key, None)
         if old_id != target_spool_id:
             payload["events"].append(
-                {"at": _timestamp(), "spool_id": old_id, "action": "unassigned", "printer_scope": scope, "feeder": "external"}
+                {
+                    "at": _timestamp(),
+                    "spool_id": old_id,
+                    "action": "unassigned",
+                    "printer_scope": scope,
+                    "feeder": "external",
+                }
             )
     for assigned_key, location in list(payload["assignments"].items()):
         if location.get("spool_id") != target_spool_id:
             continue
         if location.get("feeder") != "external":
             prior_unit, prior_slot = int(location["unit"]), int(location["slot"])
-            current = next((item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == target_spool_id), None)
+            current = next(
+                (
+                    item
+                    for item in spool_summary(records, printer_key=printer_key)
+                    if item["spool_id"] == target_spool_id
+                ),
+                None,
+            )
             if current:
                 payload["spools"][target_spool_id]["remaining_grams"] = current["estimated_remaining_grams"]
             remove_spool_baseline(prior_unit, prior_slot, printer_key=printer_key)
@@ -616,16 +642,20 @@ def assign_external_spool(
     }
     payload["assignments"][key] = assignment
     payload["events"].append(
-        {"at": _timestamp(), "spool_id": target_spool_id, "action": "assigned", "printer_scope": scope, "feeder": "external"}
+        {
+            "at": _timestamp(),
+            "spool_id": target_spool_id,
+            "action": "assigned",
+            "printer_scope": scope,
+            "feeder": "external",
+        }
     )
     payload["events"] = payload["events"][-1000:]
     _write_payload(payload, path)
     return {**payload["spools"][target_spool_id], "location": assignment}
 
 
-def unassign_external_spool(
-    *, printer_key: str = "", path: Path | None = None
-) -> dict[str, Any] | None:
+def unassign_external_spool(*, printer_key: str = "", path: Path | None = None) -> dict[str, Any] | None:
     """Remove the external-holder assignment without claiming an automatic usage estimate."""
     payload = _read_payload(path)
     key = _external_key(printer_key)
@@ -785,7 +815,9 @@ def unassign_spool(
     if not isinstance(assignment, dict):
         return None
     spool_id = assignment.get("spool_id")
-    current = next((item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == spool_id), None)
+    current = next(
+        (item for item in spool_summary(records, printer_key=printer_key) if item["spool_id"] == spool_id), None
+    )
     if current and spool_id in payload["spools"]:
         payload["spools"][spool_id]["remaining_grams"] = current["estimated_remaining_grams"]
     remove_spool_baseline(unit, slot, printer_key=printer_key)
@@ -835,14 +867,14 @@ def _label_svg(spool: dict[str, Any]) -> str:
         stream = StringIO()
         qr.save(stream, kind="svg", scale=3, border=2, xmldecl=False, nl=False)
         qr_svg = stream.getvalue()
-    qr_svg = qr_svg.replace("width=\"", "width=\"20mm\" data-qr-width=\"", 1)
-    qr_svg = qr_svg.replace("height=\"", "height=\"20mm\" data-qr-height=\"", 1)
+    qr_svg = qr_svg.replace('width="', 'width="20mm" data-qr-width="', 1)
+    qr_svg = qr_svg.replace('height="', 'height="20mm" data-qr-height="', 1)
     code = html.escape(str(spool.get("label_code", _label_code(str(spool["id"])))), quote=True)
     material = html.escape(str(spool.get("material") or "Unknown material"), quote=True)
     color = html.escape(str(spool.get("color") or "Unknown color"), quote=True)
     return (
         '<article class="label"><div class="qr">' + qr_svg + '</div><div class="text">'
-        f'<strong>{code}</strong><span>{material}</span><span>{color}</span></div></article>'
+        f"<strong>{code}</strong><span>{material}</span><span>{color}</span></div></article>"
     )
 
 
@@ -870,7 +902,12 @@ body {{ margin: 0; font: 9pt sans-serif; color: #111; }}
     temp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=destination.parent, prefix=f".{destination.name}.", suffix=".tmp", delete=False
+            mode="w",
+            encoding="utf-8",
+            dir=destination.parent,
+            prefix=f".{destination.name}.",
+            suffix=".tmp",
+            delete=False,
         ) as stream:
             temp_path = Path(stream.name)
             try:

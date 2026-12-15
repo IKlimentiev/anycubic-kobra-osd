@@ -107,9 +107,7 @@ def set_spool_baseline(
     _write_inventory(destination, entries)
 
 
-def remove_spool_baseline(
-    unit: int, slot: int, *, printer_key: str = "", path: Path | None = None
-) -> None:
+def remove_spool_baseline(unit: int, slot: int, *, printer_key: str = "", path: Path | None = None) -> None:
     """Remove a slot baseline when its physical spool is no longer assigned."""
     if not 1 <= unit <= 8 or not 1 <= slot <= 4:
         raise ValueError("ACE unit must be 1..8 and slot must be 1..4")
