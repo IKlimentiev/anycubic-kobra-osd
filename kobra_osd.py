@@ -211,10 +211,10 @@ GTK_CSS = """
     padding: 0;
 }
 .kobra-accessible-hit:hover {
-    background-color: rgba(119, 203, 211, 0.12);
+    background-color: __ACCENT_HOVER_RGBA__;
 }
 .kobra-accessible-hit:focus {
-    background-color: rgba(119, 203, 211, 0.14);
+    background-color: __ACCENT_FOCUS_RGBA__;
     border: 2px solid #77cbd3;
     box-shadow: 0 0 0 2px #1a232e;
 }
@@ -339,9 +339,9 @@ GTK_CSS = """
     font-size: 11pt;
 }
 .kobra-danger {
-    background-color: #40262d;
+    background-color: __SURFACE_ERROR__;
     color: #f29aa4;
-    border: 1px solid #80545d;
+    border: 1px solid __BORDER_ERROR__;
     background-image: none;
     box-shadow: none;
     border-radius: 12px;
@@ -350,9 +350,9 @@ GTK_CSS = """
     font-size: 11pt;
 }
 .kobra-warning {
-    background-color: #3e321f;
+    background-color: __SURFACE_WARNING__;
     color: #f2c578;
-    border: 1px solid #766343;
+    border: 1px solid __BORDER_WARNING__;
     background-image: none;
     box-shadow: none;
     border-radius: 12px;
@@ -365,7 +365,7 @@ GTK_CSS = """
 .kobra-warning:disabled,
 .kobra-danger:disabled {
     background-color: #1a232e;
-    color: #9ba8b5;
+    color: __DISABLED_TEXT__;
     border: 1px solid #354454;
     background-image: none;
     box-shadow: none;
@@ -384,6 +384,17 @@ GTK_CSS = """
     color: #f3f5f7;
 }
 """
+
+for _css_token in (
+    "ACCENT_HOVER_RGBA",
+    "ACCENT_FOCUS_RGBA",
+    "SURFACE_WARNING",
+    "SURFACE_ERROR",
+    "BORDER_WARNING",
+    "BORDER_ERROR",
+    "DISABLED_TEXT",
+):
+    GTK_CSS = GTK_CSS.replace(f"__{_css_token}__", getattr(OSD, _css_token))
 
 
 def load_gtk_modules() -> tuple[Any, Any, Any, Any, Any, Any]:
@@ -1458,11 +1469,11 @@ class GtkPrintHistory:
                 if full is not None
                 else f"{remaining:.0f} g · {self.owner.labels['history_spool_capacity_unknown']}"
             )
-            self._history_chart_text(area, cr, f"{name} · {suffix}", 4, y, size=7)
+            self._history_chart_text(area, cr, f"{name} · {suffix}", 4, y, size=8)
             if full is None:
                 continue
             fraction = min(1.0, max(0.0, remaining / full))
-            bar_x, bar_y, bar_width, bar_height = 230, y + 1, max(4, width - 246), 7
+            bar_x, bar_y, bar_width, bar_height = 260, y + 1, max(4, width - 276), 7
             self.owner._set_source(cr, self.owner.TRACK)
             cr.rectangle(bar_x, bar_y, bar_width, bar_height)
             cr.fill()
@@ -1540,8 +1551,8 @@ class GtkPrintHistory:
                 cr.line_to(plot_right, grid_y)
             cr.stroke()
             max_label = f"{maxima:g}"
-            self._history_chart_text(area, cr, max_label, 82, chart_top, size=7)
-            self._history_chart_text(area, cr, "0", 98, chart_bottom - 8, size=7)
+            self._history_chart_text(area, cr, max_label, 82, chart_top, size=8)
+            self._history_chart_text(area, cr, "0", 98, chart_bottom - 8, size=8)
             step = (plot_right - plot_left) / len(days)
             bar_width = max(2, step * 0.62)
             for index, day in enumerate(days):
@@ -1572,7 +1583,7 @@ class GtkPrintHistory:
                         cr.rectangle(x - bar_width / 2, chart_bottom - bar_height, bar_width, bar_height)
                         cr.fill()
                 if index % 2 == 0:
-                    self._history_chart_text(area, cr, day.strftime("%m-%d"), x, chart_bottom + 1, size=7, centered=True)
+                    self._history_chart_text(area, cr, day.strftime("%m-%d"), x, chart_bottom + 1, size=8, centered=True)
         return False
 
     @classmethod
@@ -3050,9 +3061,9 @@ class GtkOSD:
             self.PangoCairo.show_layout(cr, layout)
 
         def draw_time_labels(left: float, right: float, y: float) -> None:
-            draw_label(self.labels["live_chart_start"], left, y, size=7, color=self.MUTED)
+            draw_label(self.labels["live_chart_start"], left, y, size=8, color=self.MUTED)
             now_layout = area.create_pango_layout(self.labels["live_chart_now"])
-            now_layout.set_font_description(self.Pango.FontDescription("Sans 7"))
+            now_layout.set_font_description(self.Pango.FontDescription("Sans 8"))
             text_width, _ = now_layout.get_pixel_size()
             self._set_source(cr, self.MUTED)
             cr.move_to(right - text_width, y)
@@ -3089,9 +3100,9 @@ class GtkOSD:
             for index, (label_key, maximum, lines) in enumerate(self.LIVE_THERMAL_TRACKS):
                 row_top = track_top + index * (track_height + track_gap)
                 plot_top, plot_bottom = row_top + 12, row_top + track_height - 3
-                draw_label(self.labels[label_key], 5, row_top, size=7)
-                draw_label(f"{maximum:g}", 5, row_top + 12, size=7, color=self.MUTED)
-                draw_label("0", 29, plot_bottom - 8, size=7, color=self.MUTED)
+                draw_label(self.labels[label_key], 5, row_top, size=8)
+                draw_label(f"{maximum:g}", 5, row_top + 12, size=8, color=self.MUTED)
+                draw_label("0", 29, plot_bottom - 8, size=8, color=self.MUTED)
                 self._set_source(cr, self.BORDER)
                 cr.set_line_width(0.7)
                 for grid_y in (plot_top, (plot_top + plot_bottom) / 2, plot_bottom):
@@ -3118,8 +3129,8 @@ class GtkOSD:
                 cr.move_to(left, grid_y)
                 cr.line_to(right, grid_y)
             cr.stroke()
-            draw_label("100", 4, top, size=7, color=self.MUTED)
-            draw_label("0", 23, bottom - 8, size=7, color=self.MUTED)
+            draw_label("100", 4, top, size=8, color=self.MUTED)
+            draw_label("0", 23, bottom - 8, size=8, color=self.MUTED)
             observed = sum(sample[5] is not None for sample in samples)
             draw_series(5, self.GREEN, False, top, bottom, 100.0)
             draw_time_labels(left, right, height - 12)

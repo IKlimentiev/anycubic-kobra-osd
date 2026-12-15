@@ -703,6 +703,19 @@ class FormattingTests(unittest.TestCase):
         self.assertIn("font-size: 10pt", GTK_CSS)
         self.assertIn(".kobra-combo button", GTK_CSS)
 
+    def test_documented_status_colors_are_used_as_css_tokens(self):
+        for token in (
+            "SURFACE_WARNING",
+            "SURFACE_ERROR",
+            "BORDER_WARNING",
+            "BORDER_ERROR",
+            "DISABLED_TEXT",
+            "ACCENT_HOVER_RGBA",
+            "ACCENT_FOCUS_RGBA",
+        ):
+            self.assertIn(getattr(OSD, token), GTK_CSS)
+        self.assertNotIn("__", GTK_CSS)
+
     def test_slicer_token_can_be_found_in_local_logs(self):
         token = "eyJhbGciOiJSUzI1NiJ9abcdefgh." + ("a" * 30) + "." + ("b" * 30)
         with TemporaryDirectory() as directory:

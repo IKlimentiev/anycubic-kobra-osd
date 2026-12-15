@@ -331,6 +331,15 @@ class OSD:
     GREEN = "#92d8a9"
     AMBER = "#f2c578"
     RED = "#f29aa4"
+    SURFACE_SUCCESS = "#20382c"
+    SURFACE_WARNING = "#3e321f"
+    SURFACE_ERROR = "#40262d"
+    SURFACE_ACCENT = "#1f3940"
+    BORDER_WARNING = "#766343"
+    BORDER_ERROR = "#80545d"
+    DISABLED_TEXT = "#9ba8b5"
+    ACCENT_HOVER_RGBA = "rgba(119, 203, 211, 0.12)"
+    ACCENT_FOCUS_RGBA = "rgba(119, 203, 211, 0.14)"
     PANEL_RADIUS = 18
     CARD_RADIUS = 12
     PILL_RADIUS = 12
@@ -363,12 +372,12 @@ class OSD:
     @staticmethod
     def _status_surface(color: str) -> str:
         surfaces = {
-            OSD.GREEN: "#20382c",
-            OSD.AMBER: "#3e321f",
-            OSD.RED: "#40262d",
-            OSD.ACCENT: "#1f3940",
+            OSD.GREEN: OSD.SURFACE_SUCCESS,
+            OSD.AMBER: OSD.SURFACE_WARNING,
+            OSD.RED: OSD.SURFACE_ERROR,
+            OSD.ACCENT: OSD.SURFACE_ACCENT,
         }
-        return surfaces.get(color, "#1f3940")
+        return surfaces.get(color, OSD.SURFACE_ACCENT)
 
     @staticmethod
     def _fit_job(job: str) -> str:
