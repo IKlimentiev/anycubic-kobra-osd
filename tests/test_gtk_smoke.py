@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import os
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -37,7 +39,7 @@ class GtkSmokeTests(unittest.TestCase):
         if not os.environ.get("DISPLAY"):
             self.skipTest("GTK smoke requires a display or Xvfb")
         try:
-            from kobra_osd import GtkOSD, GtkSettingsDialog, load_gtk_modules
+            from kobra_osd import GtkOSD, GtkPrintHistory, GtkSettingsDialog, load_gtk_modules
 
             Gtk, *_ = load_gtk_modules()
             initialized, _argv = Gtk.init_check()
@@ -47,8 +49,8 @@ class GtkSmokeTests(unittest.TestCase):
             self.skipTest(f"GTK runtime is unavailable: {exc}")
 
         for language, expected in (("ru", "Сохранить и подключить"), ("en", "Save and connect")):
-            with patch.object(GtkOSD, "_start_workers", lambda _self: None):
-                app = GtkOSD(self._args(language))
+            with TemporaryDirectory() as directory, patch.object(GtkOSD, "_start_workers", lambda _self: None):
+                app = GtkOSD(self._args(language), history_path=Path(directory) / "history.json")
                 self.assertEqual(app.area.get_accessible().get_name(), UI_TEXT[language]["dashboard_accessible"])
                 self.assertTrue(app._accessible_controls["settings"].get_can_focus())
                 self.assertEqual(
@@ -64,6 +66,11 @@ class GtkSmokeTests(unittest.TestCase):
                 settings._mode_buttons["lan"].clicked()
                 self.assertEqual(settings._vars["mode"], "lan")
                 settings.close()
+                history = GtkPrintHistory(app)
+                self.assertFalse(history.chart_expander.get_expanded())
+                history.chart_expander.set_expanded(True)
+                self.assertTrue(history.chart_expander.get_expanded())
+                history.window.destroy()
                 app.close()
 
     def test_four_ace_dashboard_fits_workarea_and_has_accessible_actions(self):

@@ -1048,7 +1048,7 @@ class GtkTelemetryDetails:
         self.text.get_style_context().add_class("kobra-detail-text")
         charts = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
         self.thermal_chart = self.Gtk.DrawingArea()
-        self.thermal_chart.set_size_request(-1, 112)
+        self.thermal_chart.set_size_request(-1, 152)
         self.thermal_chart.connect("draw", lambda area, cr: owner._draw_live_chart(area, cr, "thermal"))
         self.progress_chart = self.Gtk.DrawingArea()
         self.progress_chart.set_size_request(-1, 86)
@@ -1152,10 +1152,13 @@ class GtkPrintHistory:
         self.history_spool_area.set_size_request(-1, 24)
         self.history_spool_area.connect("draw", self._draw_history_spools)
         summary.pack_start(self.history_spool_area, False, False, 0)
+        self.chart_expander = self.Gtk.Expander(label=owner.labels["history_analytics"])
+        self.chart_expander.set_expanded(False)
         self.chart = self.Gtk.DrawingArea()
-        self.chart.set_size_request(-1, 216)
+        self.chart.set_size_request(-1, 232)
         self.chart.connect("draw", self._draw_history)
-        summary.pack_start(self.chart, False, False, 0)
+        self.chart_expander.add(self.chart)
+        summary.pack_start(self.chart_expander, False, False, 0)
         root.pack_start(summary, False, False, 0)
 
         self.listbox = self.Gtk.ListBox()
@@ -1268,7 +1271,7 @@ class GtkPrintHistory:
         history_height = 720 if records else 340
         self.window.set_default_size(700, history_height)
         self.window.resize(700, history_height)
-        self.chart.set_size_request(-1, 216 if dated_records else 72)
+        self.chart.set_size_request(-1, 232 if dated_records else 72)
         self.summary_text.set_text(self._format_summary(records[0]) if records else self.owner.labels["history_empty"])
         statistics = summarize_history(records)
         top_materials = sorted(
@@ -1406,8 +1409,8 @@ class GtkPrintHistory:
         last_day = max(dated)
         days = self._chart_days(last_day)
         chart_period = {"start": days[0].isoformat(), "end": days[-1].isoformat()}
-        plot_left, plot_right = 112, width - 18
-        row_height = 49
+        plot_left, plot_right = 122, width - 18
+        row_height = 56
         sections = (
             ("history_chart_jobs", 0),
             ("history_chart_duration", 1),
@@ -1429,7 +1432,8 @@ class GtkPrintHistory:
                 unknown = len(subset) - len(valid)
                 missing = f"{unknown} ({unknown * 100 / max(1, len(subset)):.0f}%)"
                 title = self.owner.labels[title_key].format(known=len(valid), unknown=missing, **chart_period)
-                maxima = max(1, max((item[2] or 0 for item in valid), default=0))
+                max_seconds = max((item[2] or 0 for item in valid), default=0)
+                maxima = max(1, math.ceil(max_seconds / 60))
             else:
                 target_unit = "g" if section == 2 else "mm"
                 valid = [item for item in subset if item[3] is not None and item[4] == target_unit]
@@ -1438,12 +1442,16 @@ class GtkPrintHistory:
                 title = self.owner.labels[title_key].format(known=len(valid), unknown=missing, **chart_period)
                 maxima = max(1, max((sum(item[3] or 0 for item in valid if item[1] == day) for day in days), default=0))
             self._history_chart_text(area, cr, title, 4, y0 + 5, size=8)
-            chart_top, chart_bottom = y0 + 19, y0 + row_height - 11
+            chart_top, chart_bottom = y0 + 22, y0 + row_height - 12
             self.owner._set_source(cr, self.owner.BORDER)
-            cr.set_line_width(1)
-            cr.move_to(plot_left, chart_bottom)
-            cr.line_to(plot_right, chart_bottom)
+            cr.set_line_width(0.7)
+            for grid_y in (chart_top, (chart_top + chart_bottom) / 2, chart_bottom):
+                cr.move_to(plot_left, grid_y)
+                cr.line_to(plot_right, grid_y)
             cr.stroke()
+            max_label = f"{maxima:g}"
+            self._history_chart_text(area, cr, max_label, 82, chart_top, size=7)
+            self._history_chart_text(area, cr, "0", 98, chart_bottom - 8, size=7)
             step = (plot_right - plot_left) / len(days)
             bar_width = max(2, step * 0.62)
             for index, day in enumerate(days):
@@ -1461,7 +1469,7 @@ class GtkPrintHistory:
                     values = [item[2] for item in subset if item[1] == day and item[2] is not None]
                     if values:
                         value = sum(values) / len(values)
-                        bar_height = (chart_bottom - chart_top) * value / maxima
+                        bar_height = (chart_bottom - chart_top) * (value / 60) / maxima
                         self.owner._set_source(cr, self.owner.ACCENT)
                         cr.rectangle(x - bar_width / 2, chart_bottom - bar_height, bar_width, bar_height)
                         cr.fill()
@@ -1474,7 +1482,7 @@ class GtkPrintHistory:
                         cr.rectangle(x - bar_width / 2, chart_bottom - bar_height, bar_width, bar_height)
                         cr.fill()
                 if index % 2 == 0:
-                    self._history_chart_text(area, cr, day.strftime("%m-%d"), x, chart_bottom + 1, size=6, centered=True)
+                    self._history_chart_text(area, cr, day.strftime("%m-%d"), x, chart_bottom + 1, size=7, centered=True)
         return False
 
     @classmethod
@@ -2034,11 +2042,9 @@ class GtkOSD:
     CAMERA_HEIGHT = 780
     CAMERA_STALL_SECONDS = 3.0
     FEED_ACTIVITY_SECONDS = 10.0
-    LIVE_THERMAL_SERIES = (
-        ("nozzle", 1, False),
-        ("bed", 3, False),
-        ("nozzle_target", 2, True),
-        ("bed_target", 4, True),
+    LIVE_THERMAL_TRACKS = (
+        ("live_nozzle", 300.0, ((1, "ACCENT", False), (2, "ACCENT", True))),
+        ("live_bed", 120.0, ((3, "AMBER", False), (4, "AMBER", True))),
     )
     _instances = 0
     BG = OSD.BG
@@ -2913,50 +2919,40 @@ class GtkOSD:
         cr.set_source_rgba(*self._hex_rgba(self.PANEL))
         cr.rectangle(0, 0, width, height)
         cr.fill()
-        title_key = "live_thermal" if kind == "thermal" else "live_progress"
-        layout = area.create_pango_layout(self.labels[title_key])
-        desc = self.Pango.FontDescription("Sans 9")
-        layout.set_font_description(desc)
-        self._set_source(cr, self.TEXT)
-        cr.move_to(8, 4)
-        self.PangoCairo.show_layout(cr, layout)
-        left, right, top, bottom = 38, max(40, width - 10), 25, height - 20
-        self._set_source(cr, self.BORDER)
-        cr.set_line_width(1)
-        cr.move_to(left, top)
-        cr.line_to(left, bottom)
-        cr.line_to(right, bottom)
-        cr.stroke()
         samples = tuple(self._live_samples)
-        series = (
-            tuple(
-                (column, self.ACCENT if field.startswith("nozzle") else self.AMBER, dashed)
-                for field, column, dashed in self.LIVE_THERMAL_SERIES
-            )
-            if kind == "thermal"
-            else ((5, self.GREEN, False),)
-        )
-        maximum = 300.0 if kind == "thermal" else 100.0
-        value_columns = tuple(item[0] for item in series if not item[2])
-        observed = sum(any(sample[column] is not None for column in value_columns) for sample in samples)
-        if observed < 2:
-            layout = area.create_pango_layout(self.labels["live_chart_insufficient"])
-            layout.set_font_description(self.Pango.FontDescription("Sans 8"))
-            self._set_source(cr, self.MUTED)
-            cr.move_to(left + 8, (top + bottom) / 2)
+        window_seconds = 40 * 60
+        now = time.monotonic()
+        window_start = now - window_seconds
+
+        def draw_label(text: str, x: float, y: float, *, size: int = 8, color: str | None = None) -> None:
+            layout = area.create_pango_layout(text)
+            layout.set_font_description(self.Pango.FontDescription(f"Sans {size}"))
+            self._set_source(cr, color or self.TEXT)
+            cr.move_to(x, y)
             self.PangoCairo.show_layout(cr, layout)
-        for column, color, dashed in series:
+
+        def draw_time_labels(left: float, right: float, y: float) -> None:
+            draw_label(self.labels["live_chart_start"], left, y, size=7, color=self.MUTED)
+            now_layout = area.create_pango_layout(self.labels["live_chart_now"])
+            now_layout.set_font_description(self.Pango.FontDescription("Sans 7"))
+            text_width, _ = now_layout.get_pixel_size()
+            self._set_source(cr, self.MUTED)
+            cr.move_to(right - text_width, y)
+            self.PangoCairo.show_layout(cr, now_layout)
+
+        def draw_series(column: int, color: str, dashed: bool, top: float, bottom: float, maximum: float) -> None:
             cr.new_path()
             cr.set_dash((3, 3) if dashed else ())
             self._set_source(cr, color)
             cr.set_line_width(1.5 if not dashed else 1)
             started = False
-            for index, sample in enumerate(samples):
+            for sample in samples:
                 value = sample[column]
                 if value is None:
                     started = False
                     continue
-                x = left + (right - left) * index / max(1, len(samples) - 1)
+                x_fraction = min(1.0, max(0.0, (sample[0] - window_start) / window_seconds))
+                x = left + (right - left) * x_fraction
                 y = bottom - (bottom - top) * min(maximum, max(0.0, value)) / maximum
                 if started:
                     cr.line_to(x, y)
@@ -2964,13 +2960,60 @@ class GtkOSD:
                     cr.move_to(x, y)
                     started = True
             cr.stroke()
+
+        if kind == "thermal":
+            draw_label(self.labels["live_thermal"], 8, 4, size=8)
+            left, right = 54, max(60, width - 10)
+            track_top, track_bottom, track_gap = 22, height - 21, 6
+            track_height = (track_bottom - track_top - track_gap) / len(self.LIVE_THERMAL_TRACKS)
+            value_columns = tuple(lines[0][0] for _label, _maximum, lines in self.LIVE_THERMAL_TRACKS)
+            observed = sum(any(sample[column] is not None for column in value_columns) for sample in samples)
+            for index, (label_key, maximum, lines) in enumerate(self.LIVE_THERMAL_TRACKS):
+                row_top = track_top + index * (track_height + track_gap)
+                plot_top, plot_bottom = row_top + 12, row_top + track_height - 3
+                draw_label(self.labels[label_key], 5, row_top, size=7)
+                draw_label(f"{maximum:g}", 5, row_top + 12, size=7, color=self.MUTED)
+                draw_label("0", 29, plot_bottom - 8, size=7, color=self.MUTED)
+                self._set_source(cr, self.BORDER)
+                cr.set_line_width(0.7)
+                for grid_y in (plot_top, (plot_top + plot_bottom) / 2, plot_bottom):
+                    cr.move_to(left, grid_y)
+                    cr.line_to(right, grid_y)
+                cr.stroke()
+                for column, color_key, dashed in lines:
+                    draw_series(column, getattr(self, color_key), dashed, plot_top, plot_bottom, maximum)
+            draw_time_labels(left, right, height - 12)
+            if observed < 2:
+                draw_label(
+                    self.labels["live_chart_insufficient"],
+                    left + 8,
+                    (track_top + track_bottom) / 2,
+                    size=8,
+                    color=self.MUTED,
+                )
+        else:
+            draw_label(self.labels["live_progress"], 8, 4, size=9)
+            left, right, top, bottom = 40, max(45, width - 10), 25, height - 20
+            self._set_source(cr, self.BORDER)
+            cr.set_line_width(0.7)
+            for grid_y in (top, (top + bottom) / 2, bottom):
+                cr.move_to(left, grid_y)
+                cr.line_to(right, grid_y)
+            cr.stroke()
+            draw_label("100", 4, top, size=7, color=self.MUTED)
+            draw_label("0", 23, bottom - 8, size=7, color=self.MUTED)
+            observed = sum(sample[5] is not None for sample in samples)
+            draw_series(5, self.GREEN, False, top, bottom, 100.0)
+            draw_time_labels(left, right, height - 12)
+            if observed < 2:
+                draw_label(
+                    self.labels["live_chart_insufficient"],
+                    left + 8,
+                    (top + bottom) / 2,
+                    size=8,
+                    color=self.MUTED,
+                )
         cr.set_dash(())
-        footer = self.labels["live_chart_session"]
-        layout = area.create_pango_layout(footer)
-        layout.set_font_description(self.Pango.FontDescription("Sans 8"))
-        self._set_source(cr, self.MUTED)
-        cr.move_to(left, height - 13)
-        self.PangoCairo.show_layout(cr, layout)
         return False
 
     @classmethod

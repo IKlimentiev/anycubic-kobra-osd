@@ -55,12 +55,10 @@ from observability import RuntimeMetrics
 class FormattingTests(unittest.TestCase):
     def test_live_thermal_chart_maps_heater_color_and_dashes_to_series(self):
         self.assertEqual(
-            GtkOSD.LIVE_THERMAL_SERIES,
+            GtkOSD.LIVE_THERMAL_TRACKS,
             (
-                ("nozzle", 1, False),
-                ("bed", 3, False),
-                ("nozzle_target", 2, True),
-                ("bed_target", 4, True),
+                ("live_nozzle", 300.0, ((1, "ACCENT", False), (2, "ACCENT", True))),
+                ("live_bed", 120.0, ((3, "AMBER", False), (4, "AMBER", True))),
             ),
         )
 
