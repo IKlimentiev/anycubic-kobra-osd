@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Anycubic FDM OSD
+GenericName=3D printer monitor
+Comment=Monitor a compatible Anycubic FDM printer
+Exec=kobra-osd --icon-model=anycubic
+Icon=io.github.kobra_s1_osd-anycubic
+Terminal=false
+Categories=System;Monitor;
+StartupNotify=true
+StartupWMClass=AnycubicOSD

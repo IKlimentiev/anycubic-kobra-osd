@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Kobra X OSD
+GenericName=3D printer monitor
+Comment=Monitor Anycubic Kobra X print status
+Exec=kobra-osd --icon-model=kobra-x
+Icon=io.github.kobra_s1_osd-kobra-x
+Terminal=false
+Categories=System;Monitor;
+StartupNotify=true
+StartupWMClass=KobraXOSD

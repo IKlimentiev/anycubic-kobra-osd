@@ -35,7 +35,11 @@ from config import (
     setting_default,
 )
 from desktop_notifications import DesktopNotifier
-from desktop_integration import APPLICATION_ID, UnityLauncherProgress
+from desktop_integration import (
+    UnityLauncherProgress,
+    desktop_icon_profile,
+    printer_icon_name,
+)
 from desktop_theme import DesktopTheme
 from domain import (
     Snapshot,
@@ -126,13 +130,14 @@ _DESKTOP_IDENTITY_CONFIGURED = False
 _AUTO_LAUNCHER_PROGRESS = object()
 
 
-def configure_desktop_identity(glib: Any) -> None:
+def configure_desktop_identity(glib: Any, icon_model: str = "kobra-s1") -> None:
     """Set the freedesktop application ID before GTK creates its first window."""
     global _DESKTOP_IDENTITY_CONFIGURED
     if _DESKTOP_IDENTITY_CONFIGURED:
         return
-    glib.set_prgname(APPLICATION_ID)
-    glib.set_application_name("Kobra S1 OSD")
+    profile = desktop_icon_profile(icon_model)
+    glib.set_prgname(profile.application_id)
+    glib.set_application_name(profile.application_name)
     _DESKTOP_IDENTITY_CONFIGURED = True
 
 
@@ -2236,10 +2241,11 @@ class GtkOSD:
         launcher_progress: Any = _AUTO_LAUNCHER_PROGRESS,
     ):
         self.Gtk, self.Gdk, self.GdkPixbuf, self.GLib, self.Pango, self.PangoCairo = load_gtk_modules()
-        configure_desktop_identity(self.GLib)
+        self._icon_profile = desktop_icon_profile(getattr(args, "icon_model", "kobra-s1"))
+        configure_desktop_identity(self.GLib, getattr(args, "icon_model", "kobra-s1"))
         self._xapp = load_xapp_module()
         self._unity_launcher = (
-            UnityLauncherProgress.connect(self.GLib, APPLICATION_ID)
+            UnityLauncherProgress.connect(self.GLib, self._icon_profile.application_id)
             if launcher_progress is _AUTO_LAUNCHER_PROGRESS
             else launcher_progress
         )
@@ -2256,9 +2262,10 @@ class GtkOSD:
         self._wayland_session = is_wayland_session(display)
         self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
         self.window.set_name("kobra-osd")
+        self._window_icon_name = ""
         self.window.get_style_context().add_class("kobra-window")
         if not self._wayland_session and hasattr(self.window, "set_wmclass"):
-            self.window.set_wmclass("kobra-s1-osd", "KobraS1OSD")
+            self.window.set_wmclass(self._icon_profile.wmclass_name, self._icon_profile.wmclass_class)
         self.window.set_title(f"Anycubic OSD · {args.ip}" if getattr(args, "multi_printer", False) else "Anycubic OSD")
         self.window.set_decorated(False)
         self.window.set_resizable(False)
@@ -2315,6 +2322,7 @@ class GtkOSD:
         ] = deque(maxlen=240)
         self._last_live_sample_at: float | None = None
         self.snapshot = Snapshot()
+        self._set_printer_icon(self.snapshot)
         self._window_requested_height = self.CAMERA_HEIGHT if args.camera else self.COMPACT_HEIGHT
         self._area_height = self._display_layout()[-1]
         self._viewport_height = 0
@@ -2382,6 +2390,31 @@ class GtkOSD:
             self.Gtk.StyleContext.add_provider_for_screen(
                 screen, provider, self.Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
             )
+
+    def _set_printer_icon(self, snapshot: Snapshot) -> None:
+        icon_name = printer_icon_name(snapshot, fallback=self._icon_profile.icon_name)
+        if icon_name == self._window_icon_name:
+            return
+        icon_file = f"{icon_name}.svg"
+        icon_paths = (
+            Path(__file__).resolve().parent / "icons" / icon_file,
+            Path(sys.prefix) / "share" / "icons" / "hicolor" / "scalable" / "apps" / icon_file,
+        )
+        pixbuf = None
+        for path in icon_paths:
+            if not path.is_file():
+                continue
+            try:
+                pixbuf = self.GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 128, 128, True)
+            except Exception as exc:  # noqa: BLE001 - custom icons must not prevent startup
+                LOGGER.debug("Cannot load printer icon %s: %s", icon_name, type(exc).__name__)
+            if pixbuf is not None:
+                break
+        if pixbuf is not None:
+            self.window.set_icon(pixbuf)
+        else:
+            self.window.set_icon_name(icon_name)
+        self._window_icon_name = icon_name
 
     def _apply_theme_palette(self, palette: ThemePalette) -> None:
         self.palette = palette
@@ -2887,6 +2920,7 @@ class GtkOSD:
         if latest is not None:
             changed = True
             self.snapshot = latest
+            self._set_printer_icon(latest)
             self._sync_display_size()
             self._update_accessible_summary()
             sample_time = time.monotonic()
@@ -4775,6 +4809,12 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     )
     parser.add_argument("--preview-output", metavar="PNG", help="путь для --extract-preview (по умолчанию рядом с 3MF)")
     parser.add_argument("--mode", choices=("lan", "cloud"), default=default("mode", "lan"), help="источник данных")
+    parser.add_argument(
+        "--icon-model",
+        choices=("kobra-s1", "kobra-x", "anycubic"),
+        default="kobra-s1",
+        help="значок и группа панели для выбранной модели принтера",
+    )
     parser.add_argument("--ip", default=default("ip", ""), help="IP принтера для LAN-режима")
     parser.add_argument(
         "--additional-ip",
@@ -5471,8 +5511,9 @@ def main() -> None:
         parser.error("--ip и --additional-ip должны указывать разные принтеры")
     args.multi_printer = bool(additional_ips)
     _, _, _, glib, _, _ = load_gtk_modules()
-    configure_desktop_identity(glib)
-    launcher_progress = UnityLauncherProgress.connect(glib, APPLICATION_ID)
+    profile = desktop_icon_profile(args.icon_model)
+    configure_desktop_identity(glib, args.icon_model)
+    launcher_progress = UnityLauncherProgress.connect(glib, profile.application_id)
     apps = [GtkOSD(args, launcher_progress=launcher_progress)]
     geometry_match = re.fullmatch(r"(\d+x\d+)([+-]\d+)?([+-]\d+)?", args.geometry)
     dimensions = geometry_match.group(1) if geometry_match else "520x470"

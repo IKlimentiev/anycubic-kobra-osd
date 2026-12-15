@@ -82,3 +82,10 @@ py-modules = [
     "worker_runtime",
     "kobra_osd",
 ]
+
+[tool.setuptools.data-files]
+"share/icons/hicolor/scalable/apps" = [
+    "icons/io.github.kobra_s1_osd.svg",
+    "icons/io.github.kobra_s1_osd-kobra-x.svg",
+    "icons/io.github.kobra_s1_osd-anycubic.svg",
+]

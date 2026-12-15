@@ -3,14 +3,51 @@
 from __future__ import annotations
 
 import logging
+import re
+from dataclasses import dataclass
 from typing import Any
 
 APPLICATION_ID = "io.github.kobra_s1_osd"
+ICON_KOBRA_S1 = APPLICATION_ID
+ICON_KOBRA_X = f"{APPLICATION_ID}-kobra-x"
+ICON_ANYCUBIC = f"{APPLICATION_ID}-anycubic"
 UNITY_LAUNCHER_ENTRY_PATH = "/com/canonical/unity/launcherentry"
 UNITY_LAUNCHER_ENTRY_INTERFACE = "com.canonical.Unity.LauncherEntry"
 
 LOGGER = logging.getLogger(__name__)
 _UNSET = object()
+
+
+@dataclass(frozen=True)
+class DesktopIconProfile:
+    application_id: str
+    application_name: str
+    wmclass_name: str
+    wmclass_class: str
+    icon_name: str
+
+
+DESKTOP_ICON_PROFILES = {
+    "kobra-s1": DesktopIconProfile(APPLICATION_ID, "Kobra S1 OSD", "kobra-s1-osd", "KobraS1OSD", ICON_KOBRA_S1),
+    "kobra-x": DesktopIconProfile(ICON_KOBRA_X, "Kobra X OSD", "kobra-x-osd", "KobraXOSD", ICON_KOBRA_X),
+    "anycubic": DesktopIconProfile(ICON_ANYCUBIC, "Anycubic FDM OSD", "anycubic-osd", "AnycubicOSD", ICON_ANYCUBIC),
+}
+
+
+def desktop_icon_profile(name: str) -> DesktopIconProfile:
+    """Return the desktop identity selected by a model-specific launcher."""
+    return DESKTOP_ICON_PROFILES.get(name, DESKTOP_ICON_PROFILES["kobra-s1"])
+
+
+def printer_icon_name(snapshot: Any, *, fallback: str = ICON_ANYCUBIC) -> str:
+    """Choose a model icon from reported model/name fields, with a generic fallback."""
+    details = " ".join(str(getattr(snapshot, name, "") or "") for name in ("model", "printer_name"))
+    normalized = details.casefold().replace("_", " ").replace("-", " ")
+    if re.search(r"\bkobra\s*x\b", normalized):
+        return ICON_KOBRA_X
+    if re.search(r"\bkobra\s*s1\b", normalized):
+        return ICON_KOBRA_S1
+    return fallback
 
 
 class UnityLauncherProgress:

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#263443"/>
+      <stop offset="1" stop-color="#111820"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#203544"/>
+      <stop offset="1" stop-color="#17232d"/>
+    </linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#tile)" stroke="#445467" stroke-width="4"/>
+  <path d="M91 43v-9h74v9" fill="none" stroke="#aebdcb" stroke-width="7" stroke-linecap="round"/>
+  <rect x="49" y="43" width="158" height="174" rx="15" fill="#263442" stroke="#d5dce4" stroke-width="7"/>
+  <rect x="65" y="62" width="126" height="119" rx="8" fill="url(#glass)" stroke="#77cbd3" stroke-width="5"/>
+  <path d="M80 89h96" stroke="#b9c7d3" stroke-width="5" stroke-linecap="round"/>
+  <path d="M116 88v17" stroke="#77cbd3" stroke-width="6" stroke-linecap="round"/>
+  <path d="M108 107h16l-3 15h-10z" fill="#77cbd3"/>
+  <path d="M107 122l9 15 9-15" fill="none" stroke="#77cbd3" stroke-width="4" stroke-linejoin="round"/>
+  <path d="M87 153h82" stroke="#aebdcb" stroke-width="5" stroke-linecap="round"/>
+  <path d="M76 193h103" stroke="#d5dce4" stroke-width="7" stroke-linecap="round"/>
+  <rect x="187" y="107" width="7" height="29" rx="3.5" fill="#77cbd3"/>
+  <circle cx="198" cy="195" r="3" fill="#92d8a9"/>
+</svg>

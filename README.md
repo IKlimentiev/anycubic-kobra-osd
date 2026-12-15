@@ -144,10 +144,15 @@ OSD не вызывает ACEPRO-команды и не меняет состо�
 командой.
 
 Для запуска из меню приложений после установки выполните
-`bash scripts/install-desktop-entry.sh`. Удалите ярлык файлом
-`$XDG_DATA_HOME/applications/io.github.kobra_s1_osd.desktop` (обычно
-`~/.local/share/applications/io.github.kobra_s1_osd.desktop`). Этот ID также
-помогает GNOME и Plasma сопоставлять окно с ярлыком в Wayland.
+`bash scripts/install-desktop-entry.sh`. Установщик добавляет отдельные ярлыки
+Kobra S1 OSD, Kobra X OSD и Anycubic FDM OSD, чтобы панель могла показывать
+значок выбранной модели. Выбирайте ярлык, соответствующий принтеру; при запуске
+из командной строки тот же профиль задаётся через `--icon-model=kobra-s1`,
+`--icon-model=kobra-x` или `--icon-model=anycubic`. Окна `--additional-ip`
+остаются в группе выбранного профиля. Удалите три `.desktop` файла с ID
+`io.github.kobra_s1_osd`, `io.github.kobra_s1_osd-kobra-x` и
+`io.github.kobra_s1_osd-anycubic`, чтобы убрать ярлыки. Их ID помогают GNOME и
+Plasma сопоставлять окна с ярлыками в Wayland.
 Для автозапуска при входе в сессию используйте
 `bash scripts/install-desktop-entry.sh --autostart`; ярлык будет записан в
 `$XDG_CONFIG_HOME/autostart/io.github.kobra_s1_osd.desktop` (обычно
@@ -842,11 +847,15 @@ python3 -m venv .venv
 ```
 
 To add the launcher to the desktop applications menu, run
-`bash scripts/install-desktop-entry.sh`. Remove
-`$XDG_DATA_HOME/applications/io.github.kobra_s1_osd.desktop` (usually
-`~/.local/share/applications/io.github.kobra_s1_osd.desktop`) to uninstall the launcher.
-The matching application ID lets GNOME and Plasma associate the window with
-this launcher on Wayland.
+`bash scripts/install-desktop-entry.sh`. The installer adds separate Kobra S1,
+Kobra X, and Anycubic FDM launchers so the taskbar can show the chosen model's
+icon. Choose the launcher matching the printer; from the command line, use
+`--icon-model=kobra-s1`, `--icon-model=kobra-x`, or `--icon-model=anycubic`.
+Windows opened through `--additional-ip` stay in the selected profile group.
+Remove the three `.desktop` files named
+`io.github.kobra_s1_osd`, `io.github.kobra_s1_osd-kobra-x`, and
+`io.github.kobra_s1_osd-anycubic` to remove the launchers. Their separate IDs
+let GNOME and Plasma associate windows with the matching launcher on Wayland.
 To start the app automatically when logging in, run
 `bash scripts/install-desktop-entry.sh --autostart`; it writes to
 `$XDG_CONFIG_HOME/autostart/io.github.kobra_s1_osd.desktop` (usually
