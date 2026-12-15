@@ -36,6 +36,7 @@ from kobra_osd import (
     filament_color,
     filament_material,
     format_telemetry_details,
+    gtk_css_for_palette,
     _gradient_color_samples,
     lan_status,
     lan_snapshot,
@@ -51,6 +52,7 @@ from kobra_osd import (
 from domain import DeviceError, TelemetryEvent, report_event
 from worker_runtime import WorkerController, WorkerState
 from observability import RuntimeMetrics
+from ui_tokens import ThemePalette
 
 
 class FormattingTests(unittest.TestCase):
@@ -727,6 +729,8 @@ class FormattingTests(unittest.TestCase):
         self.assertIn(".kobra-combo button", GTK_CSS)
 
     def test_documented_status_colors_are_used_as_css_tokens(self):
+        palette = ThemePalette.builtin()
+        css = gtk_css_for_palette(palette)
         for token in (
             "SURFACE_WARNING",
             "SURFACE_ERROR",
@@ -736,8 +740,8 @@ class FormattingTests(unittest.TestCase):
             "ACCENT_HOVER_RGBA",
             "ACCENT_FOCUS_RGBA",
         ):
-            self.assertIn(getattr(OSD, token), GTK_CSS)
-        self.assertNotIn("__", GTK_CSS)
+            self.assertIn(getattr(palette, token), css)
+        self.assertNotIn("__", css)
 
     def test_slicer_token_can_be_found_in_local_logs(self):
         token = "eyJhbGciOiJSUzI1NiJ9abcdefgh." + ("a" * 30) + "." + ("b" * 30)

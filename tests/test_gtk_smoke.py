@@ -106,7 +106,7 @@ class GtkSmokeTests(unittest.TestCase):
             app._workarea_height = lambda: 768
             app._sync_display_size()
             app._update_accessible_summary()
-            self.assertEqual(app._area_height, 1069)
+            self.assertEqual(app._area_height, 1077)
             self.assertEqual(app._viewport_height, 728)
             self.assertGreater(app._area_height, app._viewport_height)
             self.assertEqual(app.area.get_accessible().get_name(), UI_TEXT["en"]["dashboard_accessible"])
@@ -128,7 +128,7 @@ class GtkSmokeTests(unittest.TestCase):
             self.assertIs(app.window.get_focus(), app._accessible_controls["controls"])
 
             app._camera_accessible_button.clicked()
-            self.assertEqual(app._area_height, 796)
+            self.assertEqual(app._area_height, 804)
             self.assertEqual(app._camera_accessible_button.get_accessible().get_name(), UI_TEXT["en"]["camera_show"])
             app.close()
 

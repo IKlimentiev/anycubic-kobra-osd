@@ -220,7 +220,7 @@ _GTK_CSS_TEMPLATE = """
 }
 .kobra-accessible-hit:focus {
     background-color: __ACCENT_FOCUS_RGBA__;
-    border: 2px solid #77cbd3;
+    border: 2px solid __ACCENT_LABEL__;
     box-shadow: 0 0 0 2px #1a232e;
 }
 #kobra-history-list, #kobra-history-list row, #kobra-history-scrolled {
@@ -271,7 +271,7 @@ _GTK_CSS_TEMPLATE = """
     font-size: 16pt;
 }
 .kobra-header-label, .kobra-section {
-    color: #77cbd3;
+    color: __ACCENT_LABEL__;
     font-weight: bold;
 }
 .kobra-header-label {
@@ -316,10 +316,10 @@ _GTK_CSS_TEMPLATE = """
     border-radius: 12px;
 }
 .kobra-combo arrow {
-    color: #77cbd3;
+    color: __ACCENT_LABEL__;
 }
 .kobra-entry:focus, .kobra-combo:focus {
-    border-color: #77cbd3;
+    border-color: __ACCENT_LABEL__;
 }
 .kobra-primary {
     background-color: #77cbd3;
@@ -408,6 +408,7 @@ def gtk_css_for_palette(palette: ThemePalette) -> str:
         "#121921": palette.CARD,
         "#F4F6F8": palette.TEXT,
         "__ACCENT_TEXT__": palette.ACCENT_TEXT,
+        "__ACCENT_LABEL__": palette.ACCENT_LABEL,
         "__ACCENT_HOVER_RGBA__": palette.ACCENT_HOVER_RGBA,
         "__ACCENT_FOCUS_RGBA__": palette.ACCENT_FOCUS_RGBA,
         "__SURFACE_WARNING__": palette.SURFACE_WARNING,
@@ -2218,6 +2219,7 @@ class GtkOSD:
     TEXT = OSD.TEXT
     MUTED = OSD.MUTED
     ACCENT = OSD.ACCENT
+    ACCENT_LABEL = OSD.ACCENT_LABEL
     GREEN = OSD.GREEN
     AMBER = OSD.AMBER
     RED = OSD.RED
@@ -2394,6 +2396,7 @@ class GtkOSD:
             "TEXT",
             "MUTED",
             "ACCENT",
+            "ACCENT_LABEL",
             "GREEN",
             "AMBER",
             "RED",
@@ -3457,7 +3460,7 @@ class GtkOSD:
             return self.AMBER
         if "связ" in lowered or "нет" in lowered or "офлайн" in lowered or "ошиб" in lowered or "отмен" in lowered:
             return self.RED
-        return self.ACCENT
+        return self.ACCENT_LABEL
 
     def _display_status(self, status: str) -> str:
         labels = {
@@ -4041,7 +4044,7 @@ class GtkOSD:
                 ace.x + self.G.CARD_TEXT_INSET_X,
                 ace.bottom - 17,
                 8,
-                self.ACCENT,
+                self.ACCENT_LABEL,
                 bold=True,
                 width=ace.width - self.G.CARD_TEXT_INSET_X * 2,
             )

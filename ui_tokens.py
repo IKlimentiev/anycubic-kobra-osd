@@ -328,6 +328,7 @@ class OSD:
     TEXT = "#f3f5f7"
     MUTED = "#bdc7d3"
     ACCENT = "#77cbd3"
+    ACCENT_LABEL = "#77cbd3"
     GREEN = "#92d8a9"
     AMBER = "#f2c578"
     RED = "#f29aa4"
@@ -379,6 +380,7 @@ class OSD:
             OSD.AMBER: OSD.SURFACE_WARNING,
             OSD.RED: OSD.SURFACE_ERROR,
             OSD.ACCENT: OSD.SURFACE_ACCENT,
+            OSD.ACCENT_LABEL: OSD.SURFACE_ACCENT,
         }
         return surfaces.get(color, OSD.SURFACE_ACCENT)
 
@@ -394,6 +396,7 @@ class OSD:
             "TEXT",
             "MUTED",
             "ACCENT",
+            "ACCENT_LABEL",
             "GREEN",
             "AMBER",
             "RED",
@@ -430,6 +433,7 @@ class ThemePalette:
     TEXT: str
     MUTED: str
     ACCENT: str
+    ACCENT_LABEL: str
     ACCENT_TEXT: str
     GREEN: str
     AMBER: str
@@ -461,6 +465,7 @@ class ThemePalette:
             TEXT="#f3f5f7",
             MUTED="#bdc7d3",
             ACCENT="#77cbd3",
+            ACCENT_LABEL="#77cbd3",
             ACCENT_TEXT="#1a232e",
             GREEN="#92d8a9",
             AMBER="#f2c578",
@@ -595,10 +600,31 @@ def build_theme_palette(
     muted = _mix_color(foreground_rgb, bg, 0.25 if high_contrast else 0.39)
 
     accent_rgb = sampled_accent or _parse_hex_color(fallback.ACCENT) or (119, 203, 211)
-    accent_minimum = 4.5
-    accent_rgb = _ensure_contrast(accent_rgb, card, accent_minimum)
-    accent_text = max(((0, 0, 0), (255, 255, 255)), key=lambda candidate: _contrast(candidate, accent_rgb))
-    progress = _ensure_contrast(accent_rgb, foreground_rgb, 4.5, toward=(0, 0, 0) if dark else (255, 255, 255))
+    accent_label_rgb = _ensure_contrast(accent_rgb, card, 4.5)
+    accent_text_candidates = ((0, 0, 0), (255, 255, 255))
+    fallback_accent_text = _parse_hex_color(fallback.ACCENT_TEXT)
+    if sampled_accent is None and fallback_accent_text and _contrast(fallback_accent_text, accent_rgb) >= 4.5:
+        accent_text_rgb = fallback_accent_text
+    else:
+        accent_text_rgb = max(accent_text_candidates, key=lambda candidate: _contrast(candidate, accent_rgb))
+
+    if sampled_accent is None:
+        # Keep the built-in teal progress treatment, designed for white text.
+        progress_text_rgb = foreground_rgb
+        progress_rgb = _ensure_contrast(
+            accent_rgb,
+            progress_text_rgb,
+            4.5,
+            toward=(0, 0, 0) if dark else (255, 255, 255),
+        )
+    else:
+        # Use the desktop accent as-is when black or white text remains legible.
+        progress_text_rgb = accent_text_rgb
+        progress_rgb = accent_rgb
+        if _contrast(progress_text_rgb, progress_rgb) < 4.5:
+            target = (255, 255, 255) if progress_text_rgb == (0, 0, 0) else (0, 0, 0)
+            progress_rgb = _ensure_contrast(progress_rgb, progress_text_rgb, 4.5, toward=target)
+            progress_text_rgb = max(accent_text_candidates, key=lambda candidate: _contrast(candidate, progress_rgb))
 
     if dark:
         success = (126, 213, 155)
@@ -626,13 +652,14 @@ def build_theme_palette(
         PANEL=_hex_color(panel),
         CARD=_hex_color(card),
         TRACK=_hex_color(track),
-        PROGRESS_FILL=_hex_color(progress),
-        PROGRESS_TEXT=_hex_color(foreground_rgb),
+        PROGRESS_FILL=_hex_color(progress_rgb),
+        PROGRESS_TEXT=_hex_color(progress_text_rgb),
         BORDER=_hex_color(border),
         TEXT=_hex_color(foreground_rgb),
         MUTED=_hex_color(muted),
         ACCENT=_hex_color(accent_rgb),
-        ACCENT_TEXT=_hex_color(accent_text),
+        ACCENT_LABEL=_hex_color(accent_label_rgb),
+        ACCENT_TEXT=_hex_color(accent_text_rgb),
         GREEN=_hex_color(success),
         AMBER=_hex_color(warning),
         RED=_hex_color(error),
