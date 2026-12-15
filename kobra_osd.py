@@ -94,7 +94,10 @@ from printer_files import (
     format_file_catalog,
     inspect_3mf_statistics,
     list_printer_files,
+    validate_3mf_structure,
 )
+from printer_discovery import discover_printers
+from support_bundle import create_support_bundle
 from spool_catalog import (
     add_spool,
     assign_external_spool,
@@ -4483,15 +4486,33 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         "--list-files", action="store_true", help="получить read-only список файлов локального хранилища принтера"
     )
     parser.add_argument("--files-search", metavar="TEXT", help="фильтр имени для --list-files")
-    parser.add_argument(
-        "--files-sort", choices=("name", "size", "time", "plate"), help="сортировка списка файлов"
-    )
+    parser.add_argument("--files-sort", choices=("name", "size", "time", "plate"), help="сортировка списка файлов")
     parser.add_argument("--files-descending", action="store_true", help="сортировать список файлов по убыванию")
     history_actions.add_argument(
         "--extract-preview", metavar="3MF", help="извлечь PNG-превью из локального sliced .3mf файла"
     )
     history_actions.add_argument(
-        "--inspect-3mf", metavar="3MF", help="прочитать оценки времени и филамента из statistics metadata локального 3MF"
+        "--inspect-3mf",
+        metavar="3MF",
+        help="прочитать оценки времени и филамента из statistics metadata локального 3MF",
+    )
+    history_actions.add_argument(
+        "--validate-3mf", metavar="3MF", help="проверить локальную структуру 3MF через optional Lib3MF extra"
+    )
+    history_actions.add_argument(
+        "--support-bundle",
+        nargs="?",
+        const="auto",
+        metavar="ZIP",
+        help="создать sanitized архив диагностики без токенов, адресов и истории",
+    )
+    history_actions.add_argument(
+        "--discover-printers",
+        nargs="?",
+        const=5.0,
+        type=float,
+        metavar="SECONDS",
+        help="пассивно найти DNS-SD объявления Anycubic/Kobra (1..30 секунд)",
     )
     history_actions.add_argument(
         "--spool-set",
@@ -4694,6 +4715,9 @@ def main() -> None:
             "--import-material-usage",
             "--extract-preview",
             "--inspect-3mf",
+            "--validate-3mf",
+            "--support-bundle",
+            "--discover-printers",
             "--drying-profile-add",
             "--drying-profile-list",
             "--drying-profile-remove",
@@ -4711,6 +4735,9 @@ def main() -> None:
                 "--export-history=",
                 "--extract-preview=",
                 "--inspect-3mf=",
+                "--validate-3mf=",
+                "--support-bundle=",
+                "--discover-printers=",
                 "--import-material-usage=",
                 "--drying-profile-remove=",
                 "--drying-record=",
@@ -5078,6 +5105,45 @@ def main() -> None:
         return
     if args.inspect_3mf:
         print(json.dumps(inspect_3mf_statistics(Path(args.inspect_3mf).expanduser()), ensure_ascii=False, indent=2))
+        return
+    if args.validate_3mf:
+        print(json.dumps(validate_3mf_structure(Path(args.validate_3mf).expanduser()), ensure_ascii=False, indent=2))
+        return
+    if args.support_bundle is not None:
+        if args.support_bundle == "auto":
+            stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+            destination = Path.cwd() / f"kobra-support-{stamp}.zip"
+        else:
+            destination = Path(args.support_bundle)
+        try:
+            print(create_support_bundle(destination))
+        except (OSError, ValueError) as exc:
+            parser.error(f"не удалось создать архив диагностики: {exc}")
+        return
+    if args.discover_printers is not None:
+        try:
+            candidates = discover_printers(args.discover_printers)
+        except Exception as exc:
+            parser.error(f"не удалось обнаружить принтеры ({type(exc).__name__})")
+        print(
+            json.dumps(
+                {
+                    "method": "mDNS/DNS-SD only",
+                    "candidates_are_verified": False,
+                    "printers": [
+                        {
+                            "name": item.name,
+                            "service_type": item.service_type,
+                            "addresses": list(item.addresses),
+                            "port": item.port,
+                        }
+                        for item in candidates
+                    ],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
         return
     if args.spool_set:
         try:

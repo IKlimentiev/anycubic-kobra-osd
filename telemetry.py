@@ -586,28 +586,97 @@ class CloudMonitor:
             try:
                 timeout = aiohttp.ClientTimeout(total=20)
                 async with aiohttp.ClientSession(timeout=timeout) as session:
+                    loop = asyncio.get_running_loop()
+                    mqtt_updates = asyncio.Event()
+                    mqtt_subscribed = asyncio.Event()
+
+                    def signal(event: asyncio.Event) -> None:
+                        try:
+                            loop.call_soon_threadsafe(event.set)
+                        except RuntimeError:
+                            LOGGER.debug("Cloud MQTT callback arrived after monitor shutdown")
+
                     api = AnycubicMQTTAPI(
                         session=session,
                         cookie_jar=aiohttp.CookieJar(),
                         auth_token=self.token,
                         auth_mode=auth_mode,
                         region=self.region,
+                        mqtt_callback_printer_update=lambda: signal(mqtt_updates),
+                        mqtt_callback_subscribed=lambda: signal(mqtt_subscribed),
                     )
                     if not await api.check_api_tokens():
                         raise AuthenticationError("Облачный токен недействителен или истёк")
                     printer = self._select_printer(await api.list_my_printers(ignore_init_errors=True))
                     backoff.reset()
                     self.last_error = None
-                    while not self.stop_event.is_set():
-                        await printer.update_info_from_api(with_project=True)
-                        if _cloud_snapshot is None:
-                            raise RuntimeError("Cloud snapshot normalizer is not configured")
+                    if _cloud_snapshot is None:
+                        raise RuntimeError("Cloud snapshot normalizer is not configured")
+
+                    def publish_current_printer() -> None:
                         cloud_snapshot = replace(
                             _cloud_snapshot(printer),
                             report_received_at=(("cloud", time.monotonic()),),
                         )
                         self.publish(cloud_snapshot)
-                        await self._wait(self.poll)
+
+                    mqtt_supported = bool(getattr(getattr(api, "anycubic_auth", None), "supports_mqtt_login", False))
+                    mqtt_task: asyncio.Task[None] | None = None
+                    mqtt_retry_at = 0.0
+                    refresh_due = loop.time()
+                    try:
+                        await printer.update_info_from_api(with_project=True)
+                        publish_current_printer()
+                        while not self.stop_event.is_set():
+                            now = loop.time()
+                            if mqtt_supported and mqtt_task is None and now >= mqtt_retry_at:
+                                try:
+                                    api.mqtt_add_subscribed_printer(printer)
+                                    mqtt_task = asyncio.create_task(asyncio.to_thread(api.connect_mqtt))
+                                except Exception as mqtt_exc:
+                                    mqtt_error = _safe_adapter_error(mqtt_exc, self.token, cloud=True)
+                                    LOGGER.info(
+                                        "Cloud MQTT setup failed; polling fallback remains active: %s", mqtt_error
+                                    )
+                                    mqtt_retry_at = now + max(15.0, float(self.poll))
+                                    if self.metrics is not None:
+                                        self.metrics.record_error(mqtt_error)
+                            if mqtt_task is not None and mqtt_task.done():
+                                try:
+                                    mqtt_task.result()
+                                except Exception as mqtt_exc:
+                                    mqtt_error = _safe_adapter_error(mqtt_exc, self.token, cloud=True)
+                                    LOGGER.info("Cloud MQTT stopped; polling fallback remains active: %s", mqtt_error)
+                                    if self.metrics is not None:
+                                        self.metrics.record_error(mqtt_error)
+                                mqtt_task = None
+                                mqtt_subscribed.clear()
+                                mqtt_retry_at = now + max(15.0, float(self.poll))
+
+                            realtime = mqtt_task is not None and mqtt_subscribed.is_set()
+                            if not realtime or now >= refresh_due:
+                                await printer.update_info_from_api(with_project=True)
+                                publish_current_printer()
+                                refresh_due = now + max(float(self.poll), 60.0 if realtime else float(self.poll))
+
+                            wait_for = (
+                                min(float(self.poll), max(0.0, refresh_due - loop.time()))
+                                if realtime
+                                else float(self.poll)
+                            )
+                            try:
+                                await asyncio.wait_for(mqtt_updates.wait(), timeout=wait_for)
+                            except TimeoutError:
+                                continue
+                            mqtt_updates.clear()
+                            publish_current_printer()
+                    finally:
+                        if mqtt_task is not None and not mqtt_task.done():
+                            try:
+                                await asyncio.to_thread(api.disconnect_mqtt)
+                                await asyncio.wait_for(mqtt_task, timeout=3.0)
+                            except (Exception, TimeoutError):
+                                LOGGER.debug("Cloud MQTT shutdown did not finish cleanly", exc_info=True)
             except Exception as exc:  # cloud failures must not kill the OSD
                 if self.stop_event.is_set():
                     break

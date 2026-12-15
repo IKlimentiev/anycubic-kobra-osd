@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+from contextlib import closing
 import hashlib
 import io
 import json
@@ -11,12 +12,15 @@ import math
 import os
 import re
 import sys
+import sqlite3
 import tempfile
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, TextIO
+
+from local_store import connect
 
 
 LOGGER = logging.getLogger(__name__)
@@ -79,13 +83,13 @@ def history_path() -> Path:
         base = Path.home() / "Library" / "Application Support"
     else:
         base = Path(os.getenv("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
-    return base / "kobra-osd" / "print-history.json"
+    return base / "kobra-osd" / "print-history.sqlite3"
 
 
 def printer_history_path(printer_key: str) -> Path:
     """Return a stable private history file name without exposing the IP."""
     digest = hashlib.sha256(printer_key.strip().encode("utf-8")).hexdigest()[:12]
-    return history_path().with_name(f"print-history-{digest}.json")
+    return history_path().with_name(f"print-history-{digest}.sqlite3")
 
 
 def _clean(value: Any, limit: int = 240) -> str:
@@ -94,8 +98,14 @@ def _clean(value: Any, limit: int = 240) -> str:
 
 
 def read_history_records(path: Path | None = None) -> tuple["PrintRecord", ...]:
-    """Read valid records without changing the history file or its permissions."""
+    """Read private JSON/SQLite records and migrate the prior JSON store on first access."""
     source = path or history_path()
+    if source.suffix.lower() in {".sqlite3", ".db"}:
+        return _read_history_database(source)
+    return _parse_history_json(source)
+
+
+def _parse_history_json(source: Path) -> tuple["PrintRecord", ...]:
     try:
         payload = json.loads(source.read_text(encoding="utf-8"))
     except FileNotFoundError:
@@ -114,6 +124,58 @@ def read_history_records(path: Path | None = None) -> tuple["PrintRecord", ...]:
     valid = [item for item in records if item is not None]
     valid.sort(key=lambda item: item.completed_at, reverse=True)
     return tuple(valid[:MAX_RECORDS])
+
+
+def _read_history_database(source: Path) -> tuple["PrintRecord", ...]:
+    legacy = source.with_suffix(".json")
+    try:
+        with closing(connect(source)) as connection, connection:
+            connection.execute(
+                "CREATE TABLE IF NOT EXISTS print_history ("
+                "record_id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, payload TEXT NOT NULL)"
+            )
+            connection.execute("CREATE INDEX IF NOT EXISTS print_history_completed_at ON print_history(completed_at)")
+            connection.execute("CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            imported = connection.execute(
+                "SELECT value FROM store_meta WHERE key = 'legacy_history_imported'"
+            ).fetchone()
+            if imported is None and legacy.exists():
+                records = _parse_history_json(legacy)
+                connection.executemany(
+                    "INSERT OR IGNORE INTO print_history(record_id, completed_at, payload) VALUES(?, ?, ?)",
+                    (
+                        (item.record_id, item.completed_at, json.dumps(asdict(item), ensure_ascii=False))
+                        for item in records
+                    ),
+                )
+                connection.execute("INSERT INTO store_meta(key, value) VALUES('legacy_history_imported', '1')")
+            rows = connection.execute("SELECT payload FROM print_history LIMIT 2000").fetchall()
+    except (OSError, sqlite3.DatabaseError) as exc:
+        LOGGER.warning("Cannot read print history database: %s", exc)
+        return ()
+    records: list[PrintRecord | None] = []
+    for row in rows:
+        try:
+            records.append(PrintRecord.from_mapping(json.loads(row[0])))
+        except (TypeError, json.JSONDecodeError):
+            continue
+    valid = [item for item in records if item is not None]
+    valid.sort(key=lambda item: item.completed_at, reverse=True)
+    return tuple(valid[:MAX_RECORDS])
+
+
+def _write_history_database(path: Path, records: list["PrintRecord"]) -> None:
+    with closing(connect(path)) as connection, connection:
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS print_history ("
+            "record_id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, payload TEXT NOT NULL)"
+        )
+        connection.execute("CREATE INDEX IF NOT EXISTS print_history_completed_at ON print_history(completed_at)")
+        connection.execute("DELETE FROM print_history")
+        connection.executemany(
+            "INSERT INTO print_history(record_id, completed_at, payload) VALUES(?, ?, ?)",
+            ((item.record_id, item.completed_at, json.dumps(asdict(item), ensure_ascii=False)) for item in records),
+        )
 
 
 def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> None:
@@ -461,7 +523,8 @@ def export_history_csv(destination: Path, records: tuple["PrintRecord", ...]) ->
     content = io.StringIO(newline="")
     write_history_csv(records, content)
     destination = destination.expanduser()
-    if destination.resolve() == history_path().resolve():
+    protected_paths = {history_path().resolve(), history_path().with_suffix(".json").resolve()}
+    if destination.resolve() in protected_paths:
         raise ValueError("CSV destination cannot replace the print history file")
     temporary_path: Path | None = None
     try:
@@ -568,7 +631,7 @@ class PrintRecord:
 
 
 class PrintHistoryStore:
-    """Read and atomically update a bounded, owner-only JSON history file."""
+    """Read and atomically update bounded owner-only SQLite or explicit JSON history."""
 
     def __init__(self, path: Path | None = None, retention_days: int = 180):
         self.path = path or history_path()
@@ -624,6 +687,9 @@ class PrintHistoryStore:
         return before != len(self._records)
 
     def _write(self) -> None:
+        if self.path.suffix.lower() in {".sqlite3", ".db"}:
+            _write_history_database(self.path, self._records)
+            return
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         try:
             self.path.parent.chmod(0o700)

@@ -33,6 +33,12 @@ gui = [
 cloud = [
     "anycubic-cloud-api>=0.4.38,<0.5",
 ]
+discovery = [
+    "zeroconf>=0.39,<1",
+]
+3mf = [
+    "lib3mf>=2.5,<3",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -57,14 +63,17 @@ py-modules = [
     "domain",
     "errors",
     "localization",
+    "local_store",
     "maintenance",
     "material_usage_import",
     "material_drying",
     "observability",
     "print_history",
     "printer_files",
+    "printer_discovery",
     "spool_inventory",
     "spool_catalog",
+    "support_bundle",
     "telemetry",
     "ui_tokens",
     "window_platform",

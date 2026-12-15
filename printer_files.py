@@ -290,6 +290,36 @@ def inspect_3mf_statistics(source: Path) -> dict[str, Any]:
     return result
 
 
+def validate_3mf_structure(source: Path) -> dict[str, Any]:
+    """Read a local 3MF through Lib3MF when its optional extra is installed."""
+    result: dict[str, Any] = {
+        "file": source.name,
+        "validator": "lib3mf",
+        "available": False,
+        "valid": None,
+        "build_item_count": None,
+    }
+    try:
+        import lib3mf
+    except ImportError:
+        result["install_hint"] = "pip install 'kobra-s1-osd[3mf]'"
+        return result
+    result["available"] = True
+    try:
+        wrapper = lib3mf.get_wrapper()
+        model = wrapper.CreateModel()
+        reader = model.QueryReader("3mf")
+        reader.ReadFromFile(str(source))
+        build_items = model.GetBuildItems()
+        count = build_items.Count()
+        result["valid"] = True
+        result["build_item_count"] = int(count)
+    except Exception as exc:
+        result["valid"] = False
+        result["error_type"] = type(exc).__name__
+    return result
+
+
 def format_file_catalog(files: tuple[PrinterFile, ...]) -> str:
     """Format the catalog as stable, UTF-8-friendly JSON for scripts."""
     return json.dumps([file.__dict__ for file in files], ensure_ascii=False, indent=2)

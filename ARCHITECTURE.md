@@ -9,9 +9,10 @@ GtkOSD
         │     └── domain.Snapshot → очередь GTK
   └── CameraStream
               └── PPM-кадр → очередь GTK
-  └── PrintHistoryTracker → PrintHistoryStore (локальный JSON)
-  └── spool_inventory.py (локальные оценки катушек по ACE-слоту)
+  └── PrintHistoryTracker → PrintHistoryStore (локальная SQLite)
+  └── spool_catalog.py + spool_inventory.py → spool-ledger.sqlite3
   └── printer_files.py (разовый read-only LAN-каталог и локальные 3MF превью)
+  └── CLI: support_bundle.py, printer_discovery.py, Lib3MF validator
 ```
 
 GTK — единственный frontend приложения.
@@ -20,13 +21,21 @@ GTK — единственный frontend приложения.
 
 - `config.py` отвечает за нормализацию, приоритеты и безопасное сохранение;
 - `print_history.py` записывает только наблюдаемые переходы активной печати в
-  отдельный owner-only файл истории с ограничением срока хранения и числа
-  записей; хранит явные единицы расхода и последний наблюдавшийся ACE-слот;
-  адреса, токены и сырые сетевые payload не сохраняются;
-- `spool_inventory.py` хранит введённый владельцем остаток филамента отдельно
-  от истории и списывает расход только при известном слоте и единице;
+  owner-only SQLite с ограничением срока хранения и числа записей; старый JSON
+  импортируется при первом доступе и остаётся резервной копией. Хранятся явные
+  единицы расхода и последний наблюдавшийся ACE-слот; адреса, токены и сырые
+  сетевые payload не сохраняются;
+- `local_store.py` централизует owner-only SQLite-коннекты и транзакционные
+  документы; `spool_inventory.py` и `spool_catalog.py` используют одну базу
+  `spool-ledger.sqlite3` и автоматически импортируют свои старые JSON-файлы;
 - `printer_files.py` выполняет отдельный read-only LAN-запрос локального
-  каталога и извлекает миниатюры только из локально доступного sliced `.3mf`;
+  каталога, извлекает миниатюры и оценки только из локально доступного sliced
+  `.3mf`, а Lib3MF загружает только при явном CLI-запросе валидации;
+- `printer_discovery.py` использует optional `zeroconf` только для
+  опубликованных mDNS/DNS-SD service records; он не сканирует подсеть и не
+  подключается к найденным кандидатам;
+- `support_bundle.py` собирает архив из allowlist диагностических полей без
+  токенов, адресов, серийных номеров, истории и сетевых payload;
 - `desktop_notifications.py` отправляет уведомления через freedesktop D-Bus и
   не требует Cinnamon или `notify-send`;
 - `window_platform.py` отделяет запросы позиционирования и stacking для X11 от
@@ -48,7 +57,8 @@ GTK — единственный frontend приложения.
 - `telemetry.py` изолирует LAN/Cloud transport, reconnect backoff и не знает о
   UI; ошибки наружу выходят как `NetworkError`, `AuthenticationError`,
   `DependencyError` или `PayloadError`, а последний сбой доступен через
-  `last_error`;
+  `last_error`; Cloud применяет MQTT callbacks при поддерживаемом типе токена,
+  сохраняя API polling как начальную загрузку и резервное обновление;
 - `observability.py` содержит bounded thread-safe counters для lifecycle и
   reconnect diagnostics;
 - `worker_runtime.py` владеет поколением worker’ов, их состояниями и

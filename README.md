@@ -29,7 +29,8 @@
 
 ## Возможности
 
-- LAN-телеметрия и опрос Anycubic Cloud;
+- LAN-телеметрия и Anycubic Cloud с MQTT-обновлениями, если они доступны для
+  выбранного типа токена; API polling остаётся резервом;
 - прогресс, ETA, имя файла, слои, температура сопла и стола, скорость и материал;
 - состояние ACE и слотов филамента, если эти данные передаёт принтер;
 - путь филамента ACEPRO через RDM и датчик головки, если ACEPRO доступен по
@@ -40,7 +41,10 @@
 - локальное превью камеры по LAN через `ffmpeg`;
 - русский и английский интерфейс, прозрачное окно; положение и stacking
   зависят от display protocol и композитора;
-- безопасное локальное хранение настроек и токена.
+- безопасное локальное хранение настроек и токена;
+- SQLite-журнал истории и катушек с автоматическим переносом старых JSON-файлов;
+- сбор sanitized архива диагностики и пассивное обнаружение DNS-SD;
+- проверка структуры локального 3MF через optional Lib3MF.
 
 Подготовительные фазы печати (разогрев, проверка, нарезка, выравнивание стола
 и калибровка потока) выводятся отдельной строкой, а для ACE Pro отображаются
@@ -85,6 +89,11 @@ Windows и macOS пока не являются целевыми платфор�
 если системный Python GTK bindings отличается от Python 3.13+, используйте
 совместимое окружение или устанавливайте GUI extra (`.[gui]`) вместе с
 системными GTK development libraries.
+Облачный режим ставится отдельно как `.[cloud]`, пассивный поиск — как
+`.[discovery]`, а проверка структуры 3MF — как `.[3mf]`.
+Дополнительные библиотеки не входят в базовый набор: `discovery` использует
+python-zeroconf под LGPL-2.1-or-later, `3mf` — Lib3MF под BSD-3-Clause; Cloud
+extra отдельно содержит зависимость GPL-3.0-or-later.
 
 ## Запуск
 
@@ -187,7 +196,11 @@ D-Bus. В обычной оболочке GNOME без расширения пр
 расширенных настройках или флагом `--no-notifications`.
 
 История хранится отдельно от настроек в
-`~/.local/share/kobra-osd/print-history.json` с доступом только владельцу.
+`~/.local/share/kobra-osd/print-history.sqlite3` с доступом только владельцу.
+Старый `print-history.json` переносится при первом чтении и остаётся резервной
+копией. Каталог катушек и остатки ACE также хранятся в
+`spool-ledger.sqlite3`; исходные `spool-catalog.json` и `spool-inventory.json`
+не удаляются при переносе.
 Срок хранения настраивается в «Настройки → Дополнительно» (30, 90, 180 или
 365 дней либо без автоматической очистки). В окне истории можно удалить все
 записи после подтверждения. Сетевые payload, токены и адрес принтера в историю
@@ -296,6 +309,15 @@ read-only запрос (LAN Mode):
 отсутствовать эти данные; тогда список `plates` пуст. ID филамента из slicer
 не сопоставляется автоматически с материалом или слотом ACE. Сейчас читается
 только версия statistics schema `1`; неизвестная версия остаётся без данных.
+
+Для дополнительной проверки структуры установите optional extra и запустите:
+
+```bash
+.venv/bin/pip install -e '.[3mf]'
+.venv/bin/kobra-osd --validate-3mf model.gcode.3mf
+```
+
+Lib3MF не требуется для обычного запуска или чтения превью и статистики.
 
 В LAN-режиме кнопка управления в заголовке (или клавиша `C`) отправляет Pause,
 Resume, Stop, Finish подачи из ACE Pro, подсветку, целевую температуру сопла и
@@ -653,6 +675,30 @@ systemctl --user enable --now kobra-osd.service
 
 ## Диагностика
 
+Соберите минимальный архив диагностики для передачи вместе с описанием ошибки:
+
+```bash
+.venv/bin/kobra-osd --support-bundle support.zip
+```
+
+В архив попадают версии приложения, Python и поддерживаемых библиотек, а также
+проверенные значения нескольких настроек интерфейса. Токены, IP-адреса, URL
+камеры, серийные номера, история и сетевые payload не включаются. Файл
+создаётся с правами только для владельца. Без аргумента ZIP создаётся в текущей
+папке с временной меткой в имени.
+
+Пассивно найдите устройства, которые рекламируют себя в локальной сети через
+mDNS/DNS-SD:
+
+```bash
+.venv/bin/pip install -e '.[discovery]'
+.venv/bin/kobra-osd --discover-printers 5
+```
+
+Результат содержит только не проверенные кандидаты из опубликованных service
+records. Команда не сканирует подсеть и не подключается к принтеру. Устройство,
+которое не объявляет mDNS/DNS-SD сервис, найдено не будет.
+
 - `Нет связи` — проверьте LAN Mode, адрес принтера и доступность сети; обычно
   OSD не требует ручной настройки MQTT-портов, библиотека выполняет handshake
   сама.
@@ -693,7 +739,8 @@ history entries are demonstration data.
 
 ## Features
 
-- LAN telemetry and Anycubic Cloud polling;
+- LAN telemetry and Anycubic Cloud telemetry with MQTT updates when the selected
+  authentication mode supports them; API polling remains the fallback;
 - print progress, ETA, job name, layers, nozzle and bed temperatures, speed, and material;
 - ACE status and filament slots when reported by the printer;
 - optional ACEPRO filament path from Moonraker, using its saved filament position
@@ -704,11 +751,16 @@ history entries are demonstration data.
 - LAN camera preview through `ffmpeg`;
 - Russian and English UI with a transparent window; placement and stacking
   depend on the display protocol and compositor;
-- local settings and token storage with restrictive file permissions.
+- local settings and token storage with restrictive file permissions;
+- a SQLite history and spool ledger with automatic import from earlier JSON files;
+- sanitized support archives and passive DNS-SD discovery;
+- optional Lib3MF validation for local 3MF files.
 
 Click the status or press `D` to inspect detailed telemetry, printer errors,
 ACE data, and recent protocol events. The camera is available in LAN mode only.
-Cloud telemetry currently uses API polling.
+Cloud mode uses MQTT updates when the selected token type supports MQTT login;
+otherwise it keeps API polling. A periodic API refresh remains active as a
+fallback while MQTT is connected.
 See [the printer compatibility matrix](PRINTER_COMPATIBILITY.md) for the
 evidence level and limitations for models beyond the Kobra S1.
 
@@ -733,6 +785,9 @@ PyGObject must match the Python interpreter running the app. If a distribution
 only packages GTK bindings for a different system Python, use a compatible
 environment or install the `gui` extra with the system GTK development
 libraries.
+The optional `discovery` extra uses python-zeroconf (LGPL-2.1-or-later), and
+the `3mf` extra uses Lib3MF (BSD-3-Clause). The separate `cloud` extra includes
+a GPL-3.0-or-later dependency.
 
 On Debian or Ubuntu, install GTK bindings with:
 
@@ -799,8 +854,11 @@ toggles the camera preview, and `Esc` closes the OSD.
 
 ## Print history and privacy
 
-History is stored locally in `~/.local/share/kobra-osd/print-history.json` on
-Linux. It records a job only when the OSD observes both an active print and its
+History is stored locally in `~/.local/share/kobra-osd/print-history.sqlite3` on
+Linux. The former `print-history.json` is imported on first read and kept as a
+backup. Spool records and ACE baselines share `spool-ledger.sqlite3`; former
+`spool-catalog.json` and `spool-inventory.json` files are imported without being
+removed. It records a job only when the OSD observes both an active print and its
 terminal state, so jobs completed while the app is closed are not added. The
 history window also shows daily charts for the latest 14 days: job outcomes,
 average duration, and material usage. Grams and millimeters use separate charts;
@@ -915,6 +973,15 @@ These are slicer estimates, not readings from the printer. The metadata may be
 absent, in which case `plates` is empty. Slicer filament IDs are not mapped to
 material names or ACE slots. Only statistics schema version `1` is read;
 unknown versions remain unavailable.
+
+Optional structural validation uses Lib3MF:
+
+```bash
+.venv/bin/pip install -e '.[3mf]'
+.venv/bin/kobra-osd --validate-3mf model.gcode.3mf
+```
+
+The `3mf` extra is not needed for the base application.
 
 In LAN mode, the controls icon in the header (or `C`) sends Pause, Resume,
 Stop, ACE Pro feed Finish, light commands, nozzle and bed target temperatures,
@@ -1098,6 +1165,23 @@ Cloud tokens are kept in Secret Service when available, otherwise in the
 protected settings file. Camera streaming is local to the printer LAN.
 
 ## Project notes
+
+Create a sanitized support bundle with `.venv/bin/kobra-osd --support-bundle
+support.zip`. It includes app/runtime and package versions plus an allowlist of
+display preferences; it excludes tokens, addresses, camera URLs, printer IDs,
+history, and network payloads. The archive is created with owner-only
+permissions.
+
+Optional LAN discovery uses DNS-SD records only:
+
+```bash
+.venv/bin/pip install -e '.[discovery]'
+.venv/bin/kobra-osd --discover-printers 5
+```
+
+The output is a list of unverified candidates; the command does not scan the
+subnet or connect to discovered devices. Printers that advertise no mDNS/DNS-SD
+service cannot be found this way.
 
 - [Architecture](ARCHITECTURE.md)
 - [Telemetry coverage](TELEMETRY_COVERAGE.md)

@@ -16,6 +16,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
 
+from local_store import read_document, write_document
 from print_history import PrintRecord, usage_grams
 from spool_inventory import (
     inventory_path,
@@ -33,7 +34,7 @@ QR_PREFIX = "KOBRA-SPOOL:1:"
 
 def catalog_path() -> Path:
     """Return the per-user spool catalogue path."""
-    return inventory_path().with_name("spool-catalog.json")
+    return inventory_path()
 
 
 def _scope(printer_key: str) -> str:
@@ -48,25 +49,40 @@ def _timestamp() -> str:
 
 def _read_payload(path: Path | None = None) -> dict[str, Any]:
     source = path or catalog_path()
-    try:
-        payload = json.loads(source.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {"version": CATALOG_VERSION, "spools": {}, "assignments": {}, "events": []}
+    if source.suffix.lower() in {".sqlite3", ".db"}:
+        payload = read_document(source, "catalog")
+        if payload is None:
+            legacy = source.with_name("spool-catalog.json")
+            try:
+                payload = json.loads(legacy.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return {"version": CATALOG_VERSION, "spools": {}, "assignments": {}, "events": []}
+    else:
+        try:
+            payload = json.loads(source.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {"version": CATALOG_VERSION, "spools": {}, "assignments": {}, "events": []}
     if not isinstance(payload, dict) or payload.get("version") != CATALOG_VERSION:
         return {"version": CATALOG_VERSION, "spools": {}, "assignments": {}, "events": []}
     spools = payload.get("spools")
     assignments = payload.get("assignments")
     events = payload.get("events")
-    return {
+    normalized = {
         "version": CATALOG_VERSION,
         "spools": spools if isinstance(spools, dict) else {},
         "assignments": assignments if isinstance(assignments, dict) else {},
         "events": events if isinstance(events, list) else [],
     }
+    if source.suffix.lower() in {".sqlite3", ".db"} and read_document(source, "catalog") is None:
+        write_document(source, "catalog", normalized)
+    return normalized
 
 
 def _write_payload(payload: dict[str, Any], path: Path | None = None) -> None:
     destination = path or catalog_path()
+    if destination.suffix.lower() in {".sqlite3", ".db"}:
+        write_document(destination, "catalog", payload)
+        return
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         destination.parent.chmod(0o700)

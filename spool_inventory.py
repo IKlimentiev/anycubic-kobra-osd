@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from local_store import read_document, write_document
 from print_history import PrintRecord, usage_grams
 
 
@@ -26,27 +27,39 @@ def inventory_path() -> Path:
         base = Path.home() / "Library" / "Application Support"
     else:
         base = Path(os.getenv("XDG_DATA_HOME") or (Path.home() / ".local" / "share"))
-    return base / "kobra-osd" / "spool-inventory.json"
+    return base / "kobra-osd" / "spool-ledger.sqlite3"
 
 
 def read_inventory(path: Path | None = None) -> dict[str, dict[str, Any]]:
     source = path or inventory_path()
-    try:
-        payload = json.loads(source.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    if source.suffix.lower() in {".sqlite3", ".db"}:
+        payload = read_document(source, "inventory")
+        if payload is None:
+            legacy = source.with_name("spool-inventory.json")
+            try:
+                payload = json.loads(legacy.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                return {}
+    else:
+        try:
+            payload = json.loads(source.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            return {}
     if not isinstance(payload, dict) or payload.get("version") != INVENTORY_VERSION:
         return {}
     entries = payload.get("slots")
     if not isinstance(entries, dict):
         return {}
-    return {
+    entries = {
         str(key): value
         for key, value in entries.items()
         if isinstance(value, dict)
         and isinstance(value.get("remaining_grams"), (int, float))
         and isinstance(value.get("baseline_at"), str)
     }
+    if source.suffix.lower() in {".sqlite3", ".db"} and read_document(source, "inventory") is None:
+        write_document(source, "inventory", {"version": INVENTORY_VERSION, "slots": entries})
+    return entries
 
 
 def _printer_scope(printer_key: str) -> str:
@@ -111,6 +124,10 @@ def remove_spool_baseline(
 
 def _write_inventory(destination: Path, entries: dict[str, dict[str, Any]]) -> None:
     """Atomically persist slot baselines with owner-only permissions."""
+    payload = {"version": INVENTORY_VERSION, "slots": entries}
+    if destination.suffix.lower() in {".sqlite3", ".db"}:
+        write_document(destination, "inventory", payload)
+        return
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         destination.parent.chmod(0o700)
@@ -129,7 +146,7 @@ def _write_inventory(destination: Path, entries: dict[str, dict[str, Any]]) -> N
                     temp_path.chmod(0o600)
                 except OSError:
                     pass
-            json.dump({"version": INVENTORY_VERSION, "slots": entries}, stream, ensure_ascii=False, indent=2)
+            json.dump(payload, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())
