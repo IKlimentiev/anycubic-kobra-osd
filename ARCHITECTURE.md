@@ -48,16 +48,28 @@ GTK — единственный frontend приложения.
   темы во время работы и использует встроенную палитру как резерв;
 - `window_platform.py` отделяет запросы позиционирования и stacking для X11 от
   поведения Wayland-композитора;
-- `domain.py` содержит Snapshot и чистые LAN/Cloud payload normalizers;
+- `domain_models.py` содержит Snapshot и общие записи телеметрии/ACE, а
+  `domain.py` — чистые LAN/Cloud payload normalizers;
 - `domain.py` сохраняет детальную фазу печати и нормализует ACE Pro drying/feed
   telemetry в локализуемые состояния для обоих frontends;
 - `telemetry.py` наблюдает LAN reports до merge в `PrinterState`, сохраняет
   meaningful events, ошибки и bounded history для detail view; coverage matrix
   находится в `TELEMETRY_COVERAGE.md`;
 - `localization.py` содержит отдельные словари RU/EN для HUD и настроек;
+- `tests/test_localization_contracts.py` проверяет совпадение ключей и полей
+  форматирования RU/EN, не связывая словари с GUI;
 - `ui_tokens.py` содержит визуальные токены и аудит сетки;
-- `camera.py` изолирует ffmpeg lifecycle и bounded PPM decoder;
+- `gtk_record_views.py` содержит независимые окна телеметрии, истории печати и
+  каталога катушек; `kobra_osd.py` сохраняет их публичные реэкспорты;
+- `camera.py` изолирует ffmpeg lifecycle и bounded PPM decoder; отдельный
+  reader thread передаёт кадры через очередь ёмкостью один кадр, а трёхсекундный
+  deadline останавливает и перезапускает зависший процесс;
 - `camera.py` также может сохранить один ограниченный PNG-кадр по запросу;
+- `cloud_camera.py` принимает уже установленный WebRTC video track и выдаёт
+  ограниченные PPM-кадры через тот же callback-контракт. Модуль не открывает
+  Cloud camera session: источник credentials и signalling contract текущего
+  SDK не подтверждены. Для будущего адаптера выделен optional `cloud-camera`
+  extra с aiortc/PyAV;
 - `window_platform.py` отделяет X11-запросы координат/stacking от поведения
   Wayland-композитора;
 - позиционирование и запрос keep-above применяются в X11; в Wayland размещением
@@ -75,7 +87,7 @@ GTK — единственный frontend приложения.
   инвалидизацией устаревших callback’ов;
 - `kobra_osd.py` содержит GTK frontend и application bootstrap, а также
   публичные re-export-ы для интеграций. Domain normalizers находятся в
-  `domain.py`.
+  `domain.py` и `domain_models.py`.
 
 ## Lifecycle
 
@@ -96,6 +108,8 @@ CREATED → STARTING → RUNNING
 - unit tests: `python -m pytest -q`;
 - реальный GTK smoke: `xvfb-run -a python -m pytest -q tests/test_gtk_smoke.py`;
 - форматирование и lint: `ruff format --check .`, `ruff check .`;
+- типизация базовых domain records: `mypy`;
+- property tests и локальное покрытие: `python -m pytest --cov`;
 - пакетная проверка: `bash scripts/build-wheel.sh` (скрипт удаляет только
   сгенерированные `build/`, `dist/` и `*.egg-info` этого checkout перед сборкой);
 - transport contracts: `python -m pytest -q tests/test_telemetry.py`;

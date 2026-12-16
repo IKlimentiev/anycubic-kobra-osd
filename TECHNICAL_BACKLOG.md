@@ -801,7 +801,10 @@ RU/EN-снимки компактного OSD 520×470 px; нижний прос
   Cloud API возвращает signalling credentials, но это не media backend; новый
   MIT client также не декодирует видеопоток. В среде нет aiortc/av и GStreamer
   webrtcbin, а источник CloudSecrets и безопасная интеграция media session не
-  подтверждены. Команду открытия камеры не вызывать: она меняет Cloud session.
+  подтверждены. Изолированный `cloud_camera.py` теперь принимает готовый
+  aiortc-compatible video track и передаёт ограниченные PPM-кадры в общий GTK
+  preview callback; это покрыто fake-track тестом. Источник track и signaling
+  остаются незакрытыми, поэтому команда открытия камеры не вызывается.
 - [x] **P2 — техническое решение по Cloud SDK.** Сверить текущий интегрированный
   `anycubic-cloud-api` с MIT `anycubic-cloud-client 0.1.4`: текущий пакет уже
   покрывает используемые auth modes/регионы, polling, MQTT callbacks, проекты,
@@ -974,11 +977,9 @@ RU/EN-снимки компактного OSD 520×470 px; нижний прос
 
 ### Sprint 4 — типизация и наблюдаемость (P1)
 
-- [ ] Добавить pyright или mypy в dev extra после фиксации stubs для
-  `anycubic-lan`, `anycubic-cloud-api` и PyGObject.
-  На 2026-12-12 в окружении нет исполняемых `pyright`/`mypy`; у Cloud-пакета
-  также нет `py.typed` и `.pyi`, поэтому переход к полной проверке типов пока
-  не подтверждён.
+- [x] Добавить mypy в dev extra и включить инкрементальную проверку
+  `domain_models.py` и `errors.py`; полное покрытие untyped third-party SDK и
+  PyGObject типами не включать в этот этап.
 - [x] Вывести в debug-лог только агрегированные metrics без токенов и payload.
 - [x] Добавить UI-индикатор причины stale data, не раскрывая сетевые секреты.
 
@@ -989,7 +990,9 @@ RU/EN-снимки компактного OSD 520×470 px; нижний прос
   Реализация зафиксирована 16 декабря 2026 в `edb3b0e`; `git diff --check`
   прошёл. Вызов описан в [LAN protocol §7.2](https://github.com/Nino6689/anycubic-lan/blob/main/docs/PROTOCOL.md#72-commands).
 - [ ] Проверить на Kobra S1, что камера начинает передавать кадры после запуска
-  OSD без предварительного включения камеры в Anycubic Slicer Next.
+  OSD без предварительного включения камеры в Anycubic Slicer Next. Локально
+  проверены mocked `video/startCapture` при начальном подключении и reconnect;
+  физическая проверка требует отдельной целевой сессии.
 - [x] Добавить fixture-тесты нескольких PPM-кадров, обрыва stdout и bounded
   PPM-заголовка.
 - [x] Добавить reproducible installer user-systemd unit и CLI `--version` для
@@ -1213,3 +1216,31 @@ GTK-снимки и пассивные LAN-проверки описаны вы�
   (3840×1080).
 - [ ] Проверить оконные значки и группировку задач в GNOME и KDE; эта среда
   позволяет проверить только Cinnamon.
+
+### Sprint 15 — устойчивость камеры и качество разработки
+
+- [x] Ограничить ожидание кадра LAN-камеры тремя секундами, завершать
+  зависший ffmpeg и автоматически открывать поток заново; проверить reconnect
+  детерминированным fake-процессом.
+- [x] Не включать URL камеры или credentials из URL в диагностические логи.
+- [x] Повторно использовать один `aiohttp.ClientSession` на жизненный цикл
+  LAN-подключения для ACEPRO polling и закрывать его при disconnect.
+- [x] Вынести общие domain records в `domain_models.py`, а окна истории,
+  телеметрии и катушек — в `gtk_record_views.py`, сохранив прежние публичные
+  imports из `domain` и `kobra_osd`.
+- [x] Добавить Hypothesis property-тесты для прогресса, RGB палитр и bounded
+  PPM кадров; добавить проверку равенства RU/EN ключей и полей форматирования.
+  Babel/gettext не внедрять, пока поддерживаются две встроенные локали без
+  внешнего каталога переводчиков.
+- [x] Включить incremental mypy для domain records/errors без общего порога
+  покрытия; добавить Python 3.13/3.14 CI matrix и pip-audit.
+- [x] Добавить отдельный `cloud-camera` extra для aiortc/PyAV, не меняя базовый
+  runtime. aiortc выпуска 1.17.2 допускает PyAV ниже 20; оба проекта используют
+  BSD-3-Clause. Источники: [aiortc metadata](https://github.com/aiortc/aiortc/blob/main/pyproject.toml),
+  [PyAV 19.1.0](https://pypi.org/project/av/19.1.0/).
+- [ ] Зафиксировать полный requirements lock с hashes и проверить CI на обеих
+  версиях Python. Генерация `pip-compile --generate-hashes` здесь не завершилась:
+  sandbox не разрешает `pypi.org`; partial lock вручную не создан.
+- [ ] Проверить Cloud media bridge с реальным Anycubic signalling provider;
+  текущий SDK не показывает подтверждённый camera-signalling API и Cloud
+  camera-open не вызывается.

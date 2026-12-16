@@ -32,11 +32,14 @@ class OperationsContractTests(unittest.TestCase):
         modules = set(project["tool"]["setuptools"]["py-modules"])
         for module in (
             "camera",
+            "cloud_camera",
             "config",
             "cloud_history",
             "domain",
+            "domain_models",
             "desktop_integration",
             "errors",
+            "gtk_record_views",
             "kobra_osd",
             "printer_files",
             "spool_inventory",

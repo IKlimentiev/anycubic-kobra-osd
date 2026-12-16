@@ -143,6 +143,12 @@ OSD не вызывает ACEPRO-команды и не меняет состо�
 `anycubic-cloud-api` под GPL-3.0-or-later; он не устанавливается базовой
 командой.
 
+Дополнительный extra `.[cloud-camera]` устанавливает aiortc/PyAV для разработки
+медиамоста WebRTC. Он принимает video track от внешнего адаптера и передаёт
+кадры в общий GTK preview; текущий Anycubic Cloud SDK не предоставляет
+подтверждённый camera-signalling API, поэтому extra сам по себе не подключает
+камеру к Cloud.
+
 Для запуска из меню приложений после установки выполните
 `bash scripts/install-desktop-entry.sh`. Установщик добавляет отдельные ярлыки
 Kobra S1 OSD, Kobra X OSD и Anycubic FDM OSD, чтобы панель могла показывать
