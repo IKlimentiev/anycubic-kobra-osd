@@ -954,6 +954,53 @@ class FormattingTests(unittest.TestCase):
         old_monitor.publish("stale")
         self.assertEqual(callbacks, ["old"])
 
+    def test_worker_controller_keeps_an_immediate_monitor_failure_state(self):
+        class FailingMonitor:
+            async def run(self):
+                raise RuntimeError("monitor startup failed")
+
+        class ReturningMonitor:
+            async def run(self):
+                return None
+
+        class ImmediateThread:
+            def __init__(self, *, target, **_kwargs):
+                self.target = target
+
+            def start(self):
+                self.target()
+
+            def is_alive(self):
+                return False
+
+        with patch("worker_runtime.threading.Thread", ImmediateThread):
+            for monitor_type in (FailingMonitor, ReturningMonitor):
+                with self.subTest(monitor=monitor_type.__name__):
+                    camera_events = []
+
+                    class FakeCamera:
+                        def __init__(self, event):
+                            self.event = event
+
+                        def run(self):
+                            camera_events.append(self.event.is_set())
+
+                        def stop(self):
+                            self.event.set()
+
+                    controller = WorkerController(
+                        SimpleNamespace(mode="lan", ip="192.168.1.2", cloud_token="", camera=True),
+                        lambda _event, _publish, monitor_type=monitor_type: monitor_type(),
+                        lambda event, _publish: FakeCamera(event),
+                        lambda _value: None,
+                        lambda _value: None,
+                        lambda error: error,
+                    )
+                    self.assertTrue(controller.start())
+                    self.assertEqual(controller.state, WorkerState.FAILED)
+                    self.assertEqual(camera_events, [True])
+                    self.assertEqual(controller.metrics.snapshot().errors, 1)
+
     def test_worker_controller_reports_factory_failure_without_raising(self):
         args = SimpleNamespace(mode="lan", ip="192.168.1.2", cloud_token="", camera=True)
         controller = WorkerController(

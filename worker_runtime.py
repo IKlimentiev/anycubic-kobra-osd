@@ -152,7 +152,9 @@ class WorkerController:
                 daemon=True,
             )
             self.camera_thread.start()
-        self._set_state(WorkerState.RUNNING)
+        with self._lock:
+            if self._state is WorkerState.STARTING:
+                self._state = WorkerState.RUNNING
         return True
 
     def _run_monitor(self) -> None:
@@ -167,10 +169,16 @@ class WorkerController:
             if not self.stop_event.is_set():
                 self._set_state(WorkerState.FAILED)
                 self.metrics.record_error("monitor worker stopped unexpectedly")
+                self.stop_event.set()
                 LOGGER.exception("Monitor worker stopped unexpectedly")
         finally:
-            if not self.stop_event.is_set() and self.state == WorkerState.RUNNING:
-                self._set_state(WorkerState.FAILED)
+            if not self.stop_event.is_set():
+                self.stop_event.set()
+                self.metrics.record_error("monitor worker exited unexpectedly")
+                with self._lock:
+                    if self._state in {WorkerState.STARTING, WorkerState.RUNNING}:
+                        self._state = WorkerState.FAILED
+                LOGGER.error("Monitor worker exited unexpectedly")
 
     def stop(self, timeout: float = 10.0) -> bool:
         with self._lock:
