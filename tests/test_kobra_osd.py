@@ -49,7 +49,7 @@ from kobra_osd import (
     temp,
     temp_pair,
 )
-from domain import DeviceError, TelemetryEvent, report_event
+from domain import DeviceError, TelemetryEvent, filament_color_group, report_event
 from worker_runtime import WorkerController, WorkerState
 from observability import RuntimeMetrics
 from ui_tokens import ThemePalette
@@ -171,6 +171,10 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(progress_value(42), 42)
         self.assertEqual(progress_value(140), 100)
         self.assertIsNone(progress_value("bad"))
+
+    def test_numeric_normalizers_fail_closed_on_unrepresentable_values(self):
+        self.assertIsNone(progress_value(10**1000))
+        self.assertEqual(filament_color_group([(float("inf"), 0, 0), (255, 0, 0)]), ((255, 0, 0),))
 
     def test_formatting_handles_bad_values(self):
         self.assertEqual(temp(None), "—")
@@ -792,6 +796,22 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(config_from_mapping({"camera_url": "rtsp://printer/live"}).camera_url, "rtsp://printer/live")
         with self.assertRaises(ValueError):
             config_from_mapping({"camera_url": "file:///tmp/camera"})
+
+    def test_invalid_camera_url_is_not_written_to_logs(self):
+        secret_url = "file://camera-user:camera-password@printer/live"
+        with patch.dict("os.environ", {"KOBRA_CAMERA_URL": secret_url}, clear=False):
+            with self.assertLogs("config", level="WARNING") as captured:
+                self.assertEqual(setting_default("camera_url", {}), "")
+        self.assertNotIn("camera-user", "\n".join(captured.output))
+        self.assertNotIn("camera-password", "\n".join(captured.output))
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            path.write_text(json.dumps({"camera_url": secret_url}), encoding="utf-8")
+            with patch("config.config_path", return_value=path), self.assertLogs("config", level="WARNING") as captured:
+                load_settings()
+        self.assertNotIn("camera-user", "\n".join(captured.output))
+        self.assertNotIn("camera-password", "\n".join(captured.output))
 
     def test_environment_value_has_priority_over_saved_value(self):
         with patch.dict("os.environ", {"KOBRA_MODE": "cloud"}, clear=False):

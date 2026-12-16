@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import logging
 import os
+import queue
 import signal
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 from urllib.parse import urlparse
 from typing import Any, Callable
@@ -29,6 +31,8 @@ MAX_CAMERA_PIXELS = 1920 * 1080
 MAX_PPM_TOKEN_BYTES = 64
 MAX_PPM_COMMENT_BYTES = 1024
 MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
+CAMERA_FRAME_STALL_TIMEOUT = 3.0
+CAMERA_RECONNECT_DELAY = 2.0
 
 
 def capture_camera_snapshot(url: str, destination: Path, *, timeout: float = 15.0) -> None:
@@ -199,6 +203,46 @@ class CameraStream:
         self.process: subprocess.Popen[bytes] | None = None
         self.last_error: CameraError | None = None
         self.metrics: RuntimeMetrics | None = None
+        self._process_lock = threading.Lock()
+
+    @staticmethod
+    def _offer_latest(frames: queue.Queue[bytes | CameraError], value: bytes | CameraError) -> None:
+        """Keep at most one frame so a slow UI cannot build camera latency."""
+        try:
+            frames.put_nowait(value)
+            return
+        except queue.Full:
+            pass
+        try:
+            frames.get_nowait()
+        except queue.Empty:
+            pass
+        try:
+            frames.put_nowait(value)
+        except queue.Full:
+            pass
+
+    @classmethod
+    def _read_frames(
+        cls,
+        stdout: Any,
+        frames: queue.Queue[bytes | CameraError],
+        stop_event: threading.Event,
+        reader_done: threading.Event,
+    ) -> None:
+        try:
+            while not stop_event.is_set():
+                frame = read_ppm_frame(stdout)
+                if frame is None:
+                    if not stop_event.is_set():
+                        cls._offer_latest(frames, CameraError("camera stream ended"))
+                    return
+                cls._offer_latest(frames, frame)
+        except (CameraError, OSError, ValueError) as exc:
+            if not stop_event.is_set():
+                cls._offer_latest(frames, CameraError(str(exc)))
+        finally:
+            reader_done.set()
 
     def run(self) -> None:
         command = build_camera_command(self.url, self.quality)
@@ -207,27 +251,48 @@ class CameraStream:
                 pass
         started_once = False
         while not self.stop_event.is_set():
+            reader: threading.Thread | None = None
             try:
-                self.process = subprocess.Popen(
+                process = subprocess.Popen(
                     command,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.DEVNULL,
                     start_new_session=os.name != "nt",
                 )
+                with self._process_lock:
+                    self.process = process
                 if started_once and self.metrics is not None:
                     self.metrics.record_camera_reconnect()
                 started_once = True
-                stdout = self.process.stdout
+                stdout = process.stdout
                 if stdout is None:
                     raise CameraError("ffmpeg stdout unavailable")
+                frames: queue.Queue[bytes | CameraError] = queue.Queue(maxsize=1)
+                reader_done = threading.Event()
+                reader = threading.Thread(
+                    target=self._read_frames,
+                    args=(stdout, frames, self.stop_event, reader_done),
+                    name="camera-frame-reader",
+                    daemon=True,
+                )
+                reader.start()
                 while not self.stop_event.is_set():
-                    frame = read_ppm_frame(stdout)
-                    if frame is None:
-                        if self.stop_event.is_set():
-                            break
-                        raise CameraError("camera stream ended")
-                    self.publish(frame)
-                    self.last_error = None
+                    deadline = time.monotonic() + CAMERA_FRAME_STALL_TIMEOUT
+                    while not self.stop_event.is_set():
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise CameraError("camera frame stalled")
+                        try:
+                            frame = frames.get(timeout=min(0.25, remaining))
+                        except queue.Empty:
+                            if reader_done.is_set():
+                                raise CameraError("camera stream ended")
+                            continue
+                        if isinstance(frame, CameraError):
+                            raise frame
+                        self.publish(frame)
+                        self.last_error = None
+                        deadline = time.monotonic() + CAMERA_FRAME_STALL_TIMEOUT
             except (CameraError, OSError, ValueError) as exc:
                 self.last_error = CameraError(str(exc))
                 if self.metrics is not None:
@@ -236,11 +301,14 @@ class CameraStream:
                 LOGGER.warning("Camera stream failed: %s", self.last_error)
             finally:
                 self._terminate_process()
-            self.stop_event.wait(2)
+                if reader is not None:
+                    reader.join(timeout=1)
+            self.stop_event.wait(CAMERA_RECONNECT_DELAY)
 
     def _terminate_process(self) -> None:
-        process = self.process
-        self.process = None
+        with self._process_lock:
+            process = self.process
+            self.process = None
         if process is not None and process.poll() is None:
             if os.name != "nt":
                 try:
@@ -259,6 +327,12 @@ class CameraStream:
                         pass
                 else:
                     process.kill()
+        stdout = getattr(process, "stdout", None)
+        if stdout is not None:
+            try:
+                stdout.close()
+            except OSError:
+                pass
 
     def stop(self) -> None:
         self.stop_event.set()

@@ -386,23 +386,32 @@ class Monitor:
                 return
             await asyncio.sleep(min(0.25, remaining))
 
-    async def _acepro_path(self) -> FilamentPath:
+    async def _acepro_path(self, session: aiohttp.ClientSession | None = None) -> FilamentPath:
         """Poll ACEPRO's read-only Moonraker status endpoint, if installed."""
-        timeout = aiohttp.ClientTimeout(total=3)
+        if session is None:
+            timeout = aiohttp.ClientTimeout(total=3)
+            try:
+                async with aiohttp.ClientSession(timeout=timeout) as temporary_session:
+                    return await self._read_acepro_path(temporary_session)
+            except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+                return FilamentPath()
         try:
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(f"http://{self.ip}:7125/server/ace/status") as response:
-                    if response.status != 200:
-                        return FilamentPath()
-                    return parse_acepro_status(await response.json(content_type=None))
+            return await self._read_acepro_path(session)
         except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
             return FilamentPath()
+
+    async def _read_acepro_path(self, session: aiohttp.ClientSession) -> FilamentPath:
+        async with session.get(f"http://{self.ip}:7125/server/ace/status") as response:
+            if response.status != 200:
+                return FilamentPath()
+            return parse_acepro_status(await response.json(content_type=None))
 
     async def run(self) -> None:
         self._loop = asyncio.get_running_loop()
         backoff = ReconnectBackoff()
         while not self.stop_event.is_set():
             client = None
+            acepro_session: aiohttp.ClientSession | None = None
             try:
                 timeout = aiohttp.ClientTimeout(total=10)
                 async with aiohttp.ClientSession(timeout=timeout) as session:
@@ -487,6 +496,7 @@ class Monitor:
                     self.publish(snapshot)
 
                 client.add_state_listener(state_listener)
+
                 def connection_listener(up: bool) -> None:
                     self.publish(_snapshot(connected=up, status="Онлайн" if up else "Связь потеряна"))
                     if up and self.start_camera:
@@ -497,11 +507,12 @@ class Monitor:
                 self._client = client
                 backoff.reset()
                 self.last_error = None
+                acepro_session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=3))
                 if self.start_camera:
                     await self._start_camera_capture(client)
                 while not self.stop_event.is_set():
                     await client.query_all()
-                    latest_path[0] = await self._acepro_path()
+                    latest_path[0] = await self._acepro_path(acepro_session)
                     state = getattr(client, "state", None)
                     if state is not None and _lan_snapshot is not None:
                         event, event_history, palette_cache = report_context()
@@ -532,6 +543,8 @@ class Monitor:
             finally:
                 if self._client is client:
                     self._client = None
+                if acepro_session is not None:
+                    await acepro_session.close()
                 if client is not None:
                     try:
                         await client.disconnect()

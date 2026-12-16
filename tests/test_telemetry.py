@@ -17,11 +17,35 @@ from telemetry import _apply_ace_color_groups, _remember_ace_color_groups
 
 
 class FakeSession:
+    def __init__(self) -> None:
+        self.closed = False
+        self.get_urls: list[str] = []
+
     async def __aenter__(self) -> "FakeSession":
         return self
 
     async def __aexit__(self, *_args: object) -> None:
         return None
+
+    async def close(self) -> None:
+        self.closed = True
+
+    def get(self, url: str):
+        self.get_urls.append(url)
+        return FakeResponse()
+
+
+class FakeResponse:
+    status = 404
+
+    async def __aenter__(self) -> "FakeResponse":
+        return self
+
+    async def __aexit__(self, *_args: object) -> None:
+        return None
+
+    async def json(self, **_kwargs: object) -> dict:
+        return {}
 
 
 class FakeLanClient:
@@ -47,6 +71,23 @@ class FakeLanClient:
 
 
 class TelemetryContractTests(unittest.IsolatedAsyncioTestCase):
+    async def test_acepro_path_reuses_a_caller_owned_session(self):
+        session = FakeSession()
+        monitor = Monitor("192.168.1.50", 60, lambda _snapshot: None, threading.Event())
+
+        with patch("telemetry.aiohttp.ClientSession", side_effect=AssertionError("session should be reused")):
+            await monitor._acepro_path(session)
+            await monitor._acepro_path(session)
+
+        self.assertEqual(
+            session.get_urls,
+            [
+                "http://192.168.1.50:7125/server/ace/status",
+                "http://192.168.1.50:7125/server/ace/status",
+            ],
+        )
+        self.assertFalse(session.closed)
+
     async def test_lan_monitor_publishes_connection_and_normalized_state(self):
         stop_event = threading.Event()
         published = []
@@ -74,6 +115,52 @@ class TelemetryContractTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(client)
         self.assertTrue(client.disconnected)
         self.assertIsNone(monitor.last_error)
+
+    async def test_lan_camera_capture_starts_after_connect_and_reconnect(self):
+        async def run_monitor(reconnect: bool) -> tuple[list[tuple[str, str, dict]], threading.Event]:
+            stop_event = threading.Event()
+            camera_ready = threading.Event()
+            commands: list[tuple[str, str, dict]] = []
+
+            class CameraClient(FakeLanClient):
+                async def connect(self):
+                    return None
+
+                async def send_command(self, kind, action, payload):
+                    commands.append((str(kind), action, payload))
+
+                async def query_all(self):
+                    self.state_listener({"printer_state": "free"})
+                    if reconnect:
+                        self.connection_listener(True)
+                        await asyncio.sleep(0)
+                    stop_event.set()
+
+            monitor = Monitor(
+                "192.168.1.50",
+                60,
+                lambda _snapshot: None,
+                stop_event,
+                start_camera=True,
+                camera_ready=camera_ready,
+            )
+            with (
+                patch("telemetry.aiohttp.ClientSession", return_value=FakeSession()),
+                patch("telemetry.handshake", new=AsyncMock(return_value=SimpleNamespace())),
+                patch("telemetry.AnycubicLanClient", CameraClient),
+                patch.object(Monitor, "_acepro_path", new=AsyncMock(return_value=SimpleNamespace())),
+            ):
+                await asyncio.wait_for(monitor.run(), timeout=1)
+            return commands, camera_ready
+
+        initial_commands, initial_ready = await run_monitor(reconnect=False)
+        reconnect_commands, reconnect_ready = await run_monitor(reconnect=True)
+
+        expected = ("video", "startCapture", {})
+        self.assertEqual(initial_commands, [expected])
+        self.assertEqual(reconnect_commands, [expected, expected])
+        self.assertTrue(initial_ready.is_set())
+        self.assertTrue(reconnect_ready.is_set())
 
     async def test_lan_monitor_classifies_connection_failure_and_retries(self):
         stop_event = threading.Event()

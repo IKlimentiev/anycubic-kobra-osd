@@ -136,7 +136,7 @@ def coerce_setting(key: str, value: Any) -> Any:
         if key == "camera_url" and result:
             parsed = urlparse(result)
             if parsed.scheme not in CAMERA_SCHEMES or not parsed.netloc:
-                raise ValueError(f"invalid camera URL: {result!r}")
+                raise ValueError("invalid camera URL")
         return result or (None if key == "cloud_printer_name" else "")
     if key == "cloud_printer_id":
         if value is None or str(value).strip() == "":
@@ -174,7 +174,7 @@ def normalize_settings(values: Mapping[str, Any], *, strict: bool = False) -> di
         except (KeyError, TypeError, ValueError) as exc:
             if strict:
                 raise ValueError(f"invalid setting {key}: {exc}") from exc
-            LOGGER.warning("Ignoring invalid setting %s: %s", key, exc)
+            LOGGER.warning("Ignoring invalid setting %s", key)
     return normalized
 
 
@@ -228,7 +228,7 @@ def _load_cloud_token() -> str | None:
     try:
         return keyring.get_password(SECRET_SERVICE, getpass.getuser()) or None
     except Exception as exc:  # backend availability varies between desktop sessions
-        LOGGER.debug("Secret Service unavailable: %s", exc)
+        LOGGER.debug("Secret Service unavailable (%s)", type(exc).__name__)
         return None
 
 
@@ -247,7 +247,7 @@ def _save_cloud_token(token: str | None) -> bool:
                 pass
         return True
     except Exception as exc:  # fallback to the protected settings file
-        LOGGER.debug("Secret Service unavailable: %s", exc)
+        LOGGER.debug("Secret Service unavailable (%s)", type(exc).__name__)
         return False
 
 
@@ -324,8 +324,8 @@ def setting_default(key: str, stored: Mapping[str, Any]) -> Any:
     if raw_environment is not None:
         try:
             return coerce_setting(key, raw_environment)
-        except (TypeError, ValueError) as exc:
-            LOGGER.warning("Ignoring invalid %s=%r: %s", ENVIRONMENT_KEYS[key], raw_environment, exc)
+        except (TypeError, ValueError):
+            LOGGER.warning("Ignoring invalid %s value", ENVIRONMENT_KEYS[key])
     if key in stored:
         return stored[key]
     return getattr(CONFIG_DEFAULTS, key)
