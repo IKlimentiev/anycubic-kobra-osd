@@ -13,11 +13,12 @@
 - [x] `xvfb-run -a python -m pytest -q tests/test_gtk_smoke.py` — 2 passed.
 - [x] `./.venv/bin/ruff format --check .`, `./.venv/bin/ruff check .` и
   `git diff --check`.
-- [x] `pip check`, `mypy` для трёх типизированных модулей и `pip-audit
-  --skip-editable`; известных уязвимостей в установленных зависимостях не найдено.
-- [x] CI matrix и release build запущены через `act`; release workflow сверил
-  `v0.1.0` с версией проекта и собрал wheel. Локальный образ `act` был Ubuntu
-  26.04, а workflow закреплён на Ubuntu 24.04.
+- [x] `pip check`, `mypy` для трёх типизированных модулей и
+  `pip-audit --skip-editable`; известных уязвимостей в установленных зависимостях
+  не найдено.
+- [x] Обе ячейки CI matrix прошли через `act` на Ubuntu 24.04 с Python 3.13.18
+  и 3.14.4. Release build отдельно сверил `v0.1.0` с версией проекта и собрал
+  wheel; его job запускался на локальном Ubuntu 26.04 образе `act`.
 - [ ] Запустить hosted GitHub CI и подтвердить upload-artifact после push.
   Текущий artifact server `act` не принимает поле `mime_type` pinned action,
   поэтому локальный запуск release job остановился на загрузке артефакта.
