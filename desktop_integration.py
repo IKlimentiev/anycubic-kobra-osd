@@ -22,15 +22,14 @@ _UNSET = object()
 class DesktopIconProfile:
     application_id: str
     application_name: str
-    wmclass_name: str
     wmclass_class: str
     icon_name: str
 
 
 DESKTOP_ICON_PROFILES = {
-    "kobra-s1": DesktopIconProfile(APPLICATION_ID, "Kobra S1 OSD", "kobra-s1-osd", "KobraS1OSD", ICON_KOBRA_S1),
-    "kobra-x": DesktopIconProfile(ICON_KOBRA_X, "Kobra X OSD", "kobra-x-osd", "KobraXOSD", ICON_KOBRA_X),
-    "anycubic": DesktopIconProfile(ICON_ANYCUBIC, "Anycubic FDM OSD", "anycubic-osd", "AnycubicOSD", ICON_ANYCUBIC),
+    "kobra-s1": DesktopIconProfile(APPLICATION_ID, "Kobra S1 OSD", "KobraS1OSD", ICON_KOBRA_S1),
+    "kobra-x": DesktopIconProfile(ICON_KOBRA_X, "Kobra X OSD", "KobraXOSD", ICON_KOBRA_X),
+    "anycubic": DesktopIconProfile(ICON_ANYCUBIC, "Anycubic FDM OSD", "AnycubicOSD", ICON_ANYCUBIC),
 }
 
 

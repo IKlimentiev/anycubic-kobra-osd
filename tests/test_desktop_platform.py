@@ -2,14 +2,35 @@ from __future__ import annotations
 
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from desktop_integration import APPLICATION_ID, UnityLauncherProgress
 from desktop_notifications import DesktopNotifier
+from kobra_osd import configure_desktop_identity
 from window_platform import is_wayland_session, move_window, request_keep_above
 
 
 class DesktopPlatformTests(unittest.TestCase):
+    def test_desktop_identity_sets_the_process_level_x11_class(self):
+        calls = []
+        glib = SimpleNamespace(
+            set_prgname=lambda value: calls.append(("prgname", value)),
+            set_application_name=lambda value: calls.append(("appname", value)),
+        )
+        gdk = SimpleNamespace(set_program_class=lambda value: calls.append(("program_class", value)))
+
+        with patch("kobra_osd._DESKTOP_IDENTITY_CONFIGURED", False):
+            configure_desktop_identity(glib, "kobra-x", gdk)
+
+        self.assertEqual(
+            calls,
+            [
+                ("prgname", "io.github.kobra_s1_osd-kobra-x"),
+                ("appname", "Kobra X OSD"),
+                ("program_class", "KobraXOSD"),
+            ],
+        )
+
     def test_unity_launcher_entry_uses_shared_app_id_and_deduplicates_updates(self):
         connection = Mock()
 

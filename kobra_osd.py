@@ -131,15 +131,18 @@ _DESKTOP_IDENTITY_CONFIGURED = False
 _AUTO_LAUNCHER_PROGRESS = object()
 
 
-def configure_desktop_identity(glib: Any, icon_model: str = "kobra-s1") -> None:
+def configure_desktop_identity(glib: Any, icon_model: str = "kobra-s1", gdk: Any | None = None) -> None:
     """Set the freedesktop application ID before GTK creates its first window."""
     global _DESKTOP_IDENTITY_CONFIGURED
-    if _DESKTOP_IDENTITY_CONFIGURED:
-        return
     profile = desktop_icon_profile(icon_model)
-    glib.set_prgname(profile.application_id)
-    glib.set_application_name(profile.application_name)
-    _DESKTOP_IDENTITY_CONFIGURED = True
+    if not _DESKTOP_IDENTITY_CONFIGURED:
+        glib.set_prgname(profile.application_id)
+        glib.set_application_name(profile.application_name)
+        _DESKTOP_IDENTITY_CONFIGURED = True
+    if gdk is not None:
+        set_program_class = getattr(gdk, "set_program_class", None)
+        if callable(set_program_class):
+            set_program_class(profile.wmclass_class)
 
 
 try:
@@ -1129,8 +1132,6 @@ class GtkOSD:
         self.window.set_name("kobra-osd")
         self._window_icon_name = ""
         self.window.get_style_context().add_class("kobra-window")
-        if not self._wayland_session and hasattr(self.window, "set_wmclass"):
-            self.window.set_wmclass(self._icon_profile.wmclass_name, self._icon_profile.wmclass_class)
         self.window.set_title(f"Anycubic OSD · {args.ip}" if getattr(args, "multi_printer", False) else "Anycubic OSD")
         self.window.set_decorated(False)
         self.window.set_resizable(False)
@@ -4389,9 +4390,9 @@ def main() -> None:
     if args.ip in additional_ips:
         parser.error("--ip и --additional-ip должны указывать разные принтеры")
     args.multi_printer = bool(additional_ips)
-    _, _, _, glib, _, _ = load_gtk_modules()
+    _, gdk, _, glib, _, _ = load_gtk_modules()
     profile = desktop_icon_profile(args.icon_model)
-    configure_desktop_identity(glib, args.icon_model)
+    configure_desktop_identity(glib, args.icon_model, gdk)
     launcher_progress = UnityLauncherProgress.connect(glib, profile.application_id)
     apps = [GtkOSD(args, launcher_progress=launcher_progress)]
     geometry_match = re.fullmatch(r"(\d+x\d+)([+-]\d+)?([+-]\d+)?", args.geometry)
