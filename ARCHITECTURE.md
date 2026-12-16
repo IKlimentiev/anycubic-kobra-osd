@@ -112,6 +112,9 @@ CREATED → STARTING → RUNNING
 - property tests и локальное покрытие: `python -m pytest --cov`;
 - пакетная проверка: `bash scripts/build-wheel.sh` (скрипт удаляет только
   сгенерированные `build/`, `dist/` и `*.egg-info` этого checkout перед сборкой);
+- CI устанавливает хешированный набор зависимостей из `requirements-ci.lock`,
+  собранный из extras `dev`, `gui`, `cloud` и `cloud-camera` в `pyproject.toml`;
+  после этого ставит checkout editable без повторного разрешения зависимостей;
 - transport contracts: `python -m pytest -q tests/test_telemetry.py`;
 - systemd contract: скопировать example в файл с расширением `.service`,
   заменить путь проекта и выполнить `systemd-analyze verify <unit>.service`.

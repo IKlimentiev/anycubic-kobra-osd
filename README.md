@@ -146,8 +146,11 @@ OSD не вызывает ACEPRO-команды и не меняет состо�
 Дополнительный extra `.[cloud-camera]` устанавливает aiortc/PyAV для разработки
 медиамоста WebRTC. `cloud_camera.py` принимает SDP offer, возвращает SDP answer
 вызывающему signalling адаптеру и передаёт полученные кадры в общий GTK preview.
-Текущий Anycubic Cloud SDK не предоставляет подтверждённый camera-signalling
-API, поэтому extra сам по себе не подключает камеру к Cloud.
+Установленный Anycubic Cloud SDK не предоставляет camera signalling. Отдельная
+community-интеграция реверс-инжинирила Agora по трафику Slicer и сообщает, что
+последняя сессия забирает camera credentials. Это приложение не вызывает этот
+недокументированный API; её GPL-3 реализацию нельзя включить в проект под MIT.
+Локальный WebRTC мост остаётся изолированным прототипом.
 
 Для запуска из меню приложений после установки выполните
 `bash scripts/install-desktop-entry.sh`. Установщик добавляет отдельные ярлыки
@@ -884,6 +887,15 @@ For development tools and the GTK smoke-test dependency:
 
 ```bash
 .venv/bin/pip install -e '.[dev,gui]'
+```
+
+CI installs the hash-checked dependency set from `requirements-ci.lock`. Update
+it after changing project dependencies or extras in `pyproject.toml`:
+
+```bash
+.venv/bin/pip-compile --allow-unsafe --generate-hashes --strip-extras \
+  --extra=dev --extra=gui --extra=cloud --extra=cloud-camera \
+  --output-file=requirements-ci.lock pyproject.toml
 ```
 
 The settings window can save the connection profile. For Cloud mode, set the

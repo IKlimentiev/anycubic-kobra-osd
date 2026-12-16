@@ -1233,14 +1233,26 @@ GTK-снимки и пассивные LAN-проверки описаны вы�
   внешнего каталога переводчиков.
 - [x] Включить incremental mypy для domain records/errors без общего порога
   покрытия; добавить Python 3.13/3.14 CI matrix и pip-audit.
+- [x] Ограничить dev pytest версией 9.0.3 или новее после того, как
+  `pip-audit` обнаружил advisory на pytest 8.4.2; обновлённый pinned lock
+  разрешает pytest 9.2.0 и чисто проходит audit.
 - [x] Добавить отдельный `cloud-camera` extra для aiortc/PyAV, не меняя базовый
   runtime. aiortc выпуска 1.17.2 допускает PyAV ниже 20; оба проекта используют
   BSD-3-Clause. Источники: [aiortc metadata](https://github.com/aiortc/aiortc/blob/main/pyproject.toml),
   [aiortc API](https://aiortc.readthedocs.io/en/latest/api.html),
   [PyAV 19.1.0](https://pypi.org/project/av/19.1.0/).
-- [ ] Зафиксировать полный requirements lock с hashes и проверить CI на обеих
-  версиях Python. Генерация `pip-compile --generate-hashes` здесь не завершилась:
-  sandbox не разрешает `pypi.org`; partial lock вручную не создан.
-- [ ] Проверить Cloud media bridge с реальным Anycubic signalling provider;
-  текущий SDK не показывает подтверждённый camera-signalling API и Cloud
-  camera-open не вызывается.
+- [x] Зафиксировать разрешённые версии и distribution hashes для dev, GUI,
+  Cloud и WebRTC extras в `requirements-ci.lock`; CI требует hashes при
+  установке, затем ставит checkout editable без повторного разрешения версий.
+  Lock разрешён pip-tools 7.7.0 на Python 3.14. Python 3.13/3.14 проверяются
+  отдельными CI jobs; Python 3.13 окружение локально недоступно.
+- [x] Усилить GitHub workflows: pin actions по SHA, ограничить CI token read-only,
+  запускать полный набор гейтов перед draft release и выдавать `contents: write`
+  только отдельному job публикации.
+- [ ] Проверить Cloud media bridge с совместимым Anycubic signalling provider
+  и аккаунтом. Установленный SDK camera-signalling API не предоставляет;
+  community-проект [hass-anycubic](https://github.com/Nino6689/hass-anycubic)
+  описывает реверс-инжиниринг Agora по трафику Slicer и предупреждает, что
+  последняя сессия забирает camera credentials. Его реализация под GPL-3, а
+  это приложение — MIT, поэтому код не переносился. Cloud camera-open не
+  вызывается; локальный offer/answer мост проверяется только на fake peer.
