@@ -988,13 +988,14 @@ RU/EN-снимки компактного OSD 520×470 px; нижний прос
   открытием FLV-потока и повторять запрос после восстановления MQTT-связи.
   Реализация зафиксирована 16 декабря 2026 в `edb3b0e`; `git diff --check`
   прошёл. Вызов описан в [LAN protocol §7.2](https://github.com/Nino6689/anycubic-lan/blob/main/docs/PROTOCOL.md#72-commands).
-- [ ] Проверить на Kobra S1, что камера начинает передавать кадры после запуска
-  OSD без предварительного включения камеры в Anycubic Slicer Next. Mock-тесты
-  проверяют `video/startCapture` при подключении и reconnect, но не полный путь
-  запуска OSD. 2026-12-16 пассивный
-  read-only запрос текущего FLV потока декодировал видимый кадр; это подтверждает
-  доступность камеры в момент проверки, но не поведение `video/startCapture`
-  при старте OSD.
+- [x] Проверить запуск LAN-камеры после `video/startCapture` без включения
+  Anycubic Slicer Next. На Kobra S1 `192.168.50.114` реальный `Monitor`,
+  `WorkerController` и `CameraStream` запустились вместе: `camera_ready=True`,
+  получен и декодирован первый кадр 1280×720, поток штатно остановлен. Снимок:
+  `/tmp/kobra-camera-startup.png`; проверка выполнена 16 декабря 2026 без
+  команд управления печатью. Для первого keyframe ожидание увеличено до 15 с,
+  для зависания после первого кадра сохранён предел 3 с; regression-тест
+  задержанного первого кадра проходит.
 - [x] Добавить fixture-тесты нескольких PPM-кадров, обрыва stdout и bounded
   PPM-заголовка.
 - [x] Добавить reproducible installer user-systemd unit и CLI `--version` для
