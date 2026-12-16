@@ -1,15 +1,26 @@
 # Release checklist
 
 Короткий checklist перед переносом Kobra S1 OSD на другую машину. Команды
-запускаются из корня checkout и используют `./.venv/bin/python`.
+запускаются из корня checkout и используют `./.venv/bin/python`. Текущие
+автоматические проверки запускались локально через `act`; hosted GitHub jobs
+ещё не запускались.
 
 ## Подтверждено в текущем checkout
 
 - [x] `py_compile` всех runtime-модулей.
-- [x] `PYTHONPATH=. ./.venv/bin/python -m pytest -vv` — 123 passed, 2 GTK smoke skipped;
-  `Gtk.init_check()` не смог открыть настроенный display.
+- [x] `pytest --cov --cov-report=term-missing -q` на Python 3.13.18 и 3.14.4 —
+  140 passed, 2 skipped, 3 subtests passed; покрытие 72%.
+- [x] `xvfb-run -a python -m pytest -q tests/test_gtk_smoke.py` — 2 passed.
 - [x] `./.venv/bin/ruff format --check .`, `./.venv/bin/ruff check .` и
   `git diff --check`.
+- [x] `pip check`, `mypy` для трёх типизированных модулей и `pip-audit
+  --skip-editable`; известных уязвимостей в установленных зависимостях не найдено.
+- [x] CI matrix и release build запущены через `act`; release workflow сверил
+  `v0.1.0` с версией проекта и собрал wheel. Локальный образ `act` был Ubuntu
+  26.04, а workflow закреплён на Ubuntu 24.04.
+- [ ] Запустить hosted GitHub CI и подтвердить upload-artifact после push.
+  Текущий artifact server `act` не принимает поле `mime_type` pinned action,
+  поэтому локальный запуск release job остановился на загрузке артефакта.
 - [ ] Проверить авто-палитру реальными GTK-снимками в Cinnamon, GNOME и KDE:
   светлая/тёмная схемы, изменение темы во время работы, portal backend включён
   и недоступен. GTK3 `init_check()` ранее не открыл текущий display; до этой
