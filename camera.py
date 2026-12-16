@@ -189,17 +189,22 @@ class CameraStream:
         publish: Callable[[bytes], None],
         stop_event: threading.Event,
         quality: str = DEFAULT_CAMERA_QUALITY,
+        ready_event: threading.Event | None = None,
     ):
         self.url = url
         self.publish = publish
         self.stop_event = stop_event
         self.quality = quality
+        self.ready_event = ready_event
         self.process: subprocess.Popen[bytes] | None = None
         self.last_error: CameraError | None = None
         self.metrics: RuntimeMetrics | None = None
 
     def run(self) -> None:
         command = build_camera_command(self.url, self.quality)
+        if self.ready_event is not None:
+            while not self.stop_event.is_set() and not self.ready_event.wait(0.25):
+                pass
         started_once = False
         while not self.stop_event.is_set():
             try:

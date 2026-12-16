@@ -2780,6 +2780,7 @@ class GtkOSD:
         self._camera_frame_times.clear()
         self._camera_resolution = None
         self._camera_pixbuf = None
+        camera_ready = threading.Event()
         while True:
             try:
                 self._camera_frames.get_nowait()
@@ -2799,13 +2800,26 @@ class GtkOSD:
                     stop_event=stop_event,
                 )
             else:
-                monitor = Monitor(self.args.ip, self.args.poll, publish, stop_event)
+                monitor = Monitor(
+                    self.args.ip,
+                    self.args.poll,
+                    publish,
+                    stop_event,
+                    start_camera=bool(self.args.camera),
+                    camera_ready=camera_ready,
+                )
             self._monitor = monitor
             return monitor
 
         def camera_factory(stop_event: threading.Event, publish: Callable[[bytes], None]) -> CameraStream:
             url = getattr(self.args, "camera_url", "") or f"http://{self.args.ip}:18088/flv"
-            return CameraStream(url, publish, stop_event, getattr(self.args, "camera_quality", "high"))
+            return CameraStream(
+                url,
+                publish,
+                stop_event,
+                getattr(self.args, "camera_quality", "high"),
+                ready_event=camera_ready,
+            )
 
         self._workers = WorkerController(
             self.args,

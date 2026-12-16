@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 from dataclasses import replace
+from enum import StrEnum
 import logging
 import random
 import threading
@@ -38,6 +39,12 @@ _Snapshot: type[Any] | None = None
 _lan_snapshot: Callable[[Any], Any] | None = None
 _cloud_snapshot: Callable[[Any], Any] | None = None
 _redact_message: Callable[..., str] | None = None
+
+
+class _VideoCommandKind(StrEnum):
+    """LAN command kind not yet included in the public anycubic-lan enum."""
+
+    VIDEO = "video"
 
 
 class _ReportSchemaTracker:
@@ -268,15 +275,33 @@ class Monitor:
         publish: Callable[[Any], None],
         stop_event: threading.Event,
         metrics: RuntimeMetrics | None = None,
+        *,
+        start_camera: bool = False,
+        camera_ready: threading.Event | None = None,
     ):
         self.ip = ip
         self.poll = poll
         self.publish = publish
         self.stop_event = stop_event
         self.metrics = metrics
+        self.start_camera = start_camera
+        self.camera_ready = camera_ready
         self.last_error: KobraError | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._client: Any | None = None
+
+    async def _start_camera_capture(self, client: Any) -> None:
+        """Ask the printer to start its LAN stream before opening the FLV URL."""
+        try:
+            await client.send_command(_VideoCommandKind.VIDEO, "startCapture", {})
+        except Exception:
+            if self.metrics is not None:
+                self.metrics.record_error("camera start command failed")
+                self.metrics.record_camera_error()
+            LOGGER.warning("Could not start the printer camera capture")
+        finally:
+            if self.camera_ready is not None:
+                self.camera_ready.set()
 
     def command(
         self,
@@ -462,13 +487,18 @@ class Monitor:
                     self.publish(snapshot)
 
                 client.add_state_listener(state_listener)
-                client.add_connection_listener(
-                    lambda up: self.publish(_snapshot(connected=up, status="Онлайн" if up else "Связь потеряна"))
-                )
+                def connection_listener(up: bool) -> None:
+                    self.publish(_snapshot(connected=up, status="Онлайн" if up else "Связь потеряна"))
+                    if up and self.start_camera:
+                        asyncio.create_task(self._start_camera_capture(client))
+
+                client.add_connection_listener(connection_listener)
                 await client.connect()
                 self._client = client
                 backoff.reset()
                 self.last_error = None
+                if self.start_camera:
+                    await self._start_camera_capture(client)
                 while not self.stop_event.is_set():
                     await client.query_all()
                     latest_path[0] = await self._acepro_path()
