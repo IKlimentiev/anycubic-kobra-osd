@@ -984,6 +984,12 @@ RU/EN-снимки компактного OSD 520×470 px; нижний прос
 
 ### Sprint 5 — камера и release hardening (P1)
 
+- [x] При включённом LAN-превью отправлять принтеру `video/startCapture` перед
+  открытием FLV-потока и повторять запрос после восстановления MQTT-связи.
+  Реализация зафиксирована 16 декабря 2026 в `edb3b0e`; `git diff --check`
+  прошёл. Вызов описан в [LAN protocol §7.2](https://github.com/Nino6689/anycubic-lan/blob/main/docs/PROTOCOL.md#72-commands).
+- [ ] Проверить на Kobra S1, что камера начинает передавать кадры после запуска
+  OSD без предварительного включения камеры в Anycubic Slicer Next.
 - [x] Добавить fixture-тесты нескольких PPM-кадров, обрыва stdout и bounded
   PPM-заголовка.
 - [x] Добавить reproducible installer user-systemd unit и CLI `--version` для
