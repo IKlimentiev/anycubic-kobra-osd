@@ -1244,11 +1244,15 @@ GTK-снимки и пассивные LAN-проверки описаны вы�
 - [x] Зафиксировать разрешённые версии и distribution hashes для dev, GUI,
   Cloud и WebRTC extras в `requirements-ci.lock`; CI требует hashes при
   установке, затем ставит checkout editable без повторного разрешения версий.
-  Lock разрешён pip-tools 7.7.0 на Python 3.14. Python 3.13/3.14 проверяются
-  отдельными CI jobs; Python 3.13 окружение локально недоступно.
-- [x] Усилить GitHub workflows: pin actions по SHA, ограничить CI token read-only,
-  запускать полный набор гейтов перед draft release и выдавать `contents: write`
-  только отдельному job публикации.
+  Lock разрешён pip-tools 7.7.0 на Python 3.14. Матрица Python 3.13.18/3.14.4
+  прошла локально через `act`; hosted jobs ещё требуют запуска на GitHub.
+- [x] Усилить GitHub workflows: pin actions по SHA, использовать фиксированный
+  runner Ubuntu 24.04, ограничить CI token read-only, запускать полный набор
+  гейтов перед draft release и выдавать `contents: write` только отдельному
+  job публикации.
+- [ ] Подтвердить GitHub-hosted CI и upload-artifact после push. В `act` CI
+  прошёл на Python 3.13/3.14 и release build прошёл до upload; локальный
+  artifact server не поддерживает поле `mime_type` текущего pinned action.
 - [ ] Проверить Cloud media bridge с совместимым Anycubic signalling provider
   и аккаунтом. Установленный SDK camera-signalling API не предоставляет;
   community-проект [hass-anycubic](https://github.com/Nino6689/hass-anycubic)
