@@ -346,6 +346,11 @@ class TelemetryContractTests(unittest.IsolatedAsyncioTestCase):
         published = []
         api_kwargs = {}
 
+        async def inline_to_thread(function, /, *args, **kwargs):
+            # The fake MQTT methods are non-blocking; keep this contract test
+            # independent of the host's default executor implementation.
+            return function(*args, **kwargs)
+
         class FakePrinter:
             id = 42
             name = "Kobra S1"
@@ -400,6 +405,7 @@ class TelemetryContractTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(sys.modules, {"anycubic_cloud_api": cloud_module}),
             patch("telemetry.aiohttp.ClientSession", return_value=FakeSession()),
             patch("telemetry._cloud_snapshot", side_effect=lambda _printer: Snapshot(status="Готов")),
+            patch("telemetry.asyncio.to_thread", new=inline_to_thread),
         ):
             await asyncio.wait_for(monitor.run(), timeout=1)
 
