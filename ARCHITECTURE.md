@@ -65,11 +65,11 @@ GTK — единственный frontend приложения.
   reader thread передаёт кадры через очередь ёмкостью один кадр, а трёхсекундный
   deadline останавливает и перезапускает зависший процесс;
 - `camera.py` также может сохранить один ограниченный PNG-кадр по запросу;
-- `cloud_camera.py` принимает уже установленный WebRTC video track и выдаёт
-  ограниченные PPM-кадры через тот же callback-контракт. Модуль не открывает
-  Cloud camera session: источник credentials и signalling contract текущего
-  SDK не подтверждены. Для будущего адаптера выделен optional `cloud-camera`
-  extra с aiortc/PyAV;
+- `cloud_camera.py` принимает внешнее SDP offer, создаёт aiortc peer connection,
+  возвращает SDP answer вызывающему signalling адаптеру и выдаёт ограниченные
+  PPM-кадры через GTK callback-контракт. Модуль не открывает Cloud camera
+  session и не хранит credentials; Cloud signalling transport остаётся
+  внешним. Для этого выделен optional `cloud-camera` extra с aiortc/PyAV;
 - `window_platform.py` отделяет X11-запросы координат/stacking от поведения
   Wayland-композитора;
 - позиционирование и запрос keep-above применяются в X11; в Wayland размещением

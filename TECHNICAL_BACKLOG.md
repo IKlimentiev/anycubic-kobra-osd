@@ -794,17 +794,16 @@ RU/EN-снимки компактного OSD 520×470 px; нижний прос
   ACE Finish сверяет текущую подачу. Ошибки редактируются перед показом; тесты
   используют mock API, без физических команд. Поддержка выбранной модели и
   обратная связь устройства требуют целевого аккаунта/принтера ниже.
-- [ ] **P2 — Cloud-камера.** Подготовить изолированный прототип пути camera
-  signalling → WebRTC media → GTK preview. До UI определить источник
-  `CloudSecrets`, обязательный media backend и его системные зависимости;
-  локальную LAN-камеру сохранить независимой и необязательной. Установленный
-  Cloud API возвращает signalling credentials, но это не media backend; новый
-  MIT client также не декодирует видеопоток. В среде нет aiortc/av и GStreamer
-  webrtcbin, а источник CloudSecrets и безопасная интеграция media session не
-  подтверждены. Изолированный `cloud_camera.py` теперь принимает готовый
-  aiortc-compatible video track и передаёт ограниченные PPM-кадры в общий GTK
-  preview callback; это покрыто fake-track тестом. Источник track и signaling
-  остаются незакрытыми, поэтому команда открытия камеры не вызывается.
+- [x] **P2 — Cloud camera media prototype.** Изолированный `cloud_camera.py`
+  принимает внешнее SDP offer, создаёт aiortc peer, отдаёт SDP answer
+  вызывающему signaling-клиенту и передаёт полученный video track в общий GTK
+  PPM callback. Offer/answer и закрытие peer покрыты fake-peer тестами. Для
+  разработки добавлен optional `cloud-camera` extra с aiortc/PyAV. Код не
+  вызывает Cloud camera-open и не смешивает credentials с media session.
+- [ ] Интегрировать prototype с подтверждённым Anycubic Cloud signaling API и
+  источником `CloudSecrets`; локальная LAN-камера должна оставаться независимой.
+  Публичный SDK contract и credentials path не подтверждены, реальная Cloud
+  session не открывалась.
 - [x] **P2 — техническое решение по Cloud SDK.** Сверить текущий интегрированный
   `anycubic-cloud-api` с MIT `anycubic-cloud-client 0.1.4`: текущий пакет уже
   покрывает используемые auth modes/регионы, polling, MQTT callbacks, проекты,
@@ -1237,6 +1236,7 @@ GTK-снимки и пассивные LAN-проверки описаны вы�
 - [x] Добавить отдельный `cloud-camera` extra для aiortc/PyAV, не меняя базовый
   runtime. aiortc выпуска 1.17.2 допускает PyAV ниже 20; оба проекта используют
   BSD-3-Clause. Источники: [aiortc metadata](https://github.com/aiortc/aiortc/blob/main/pyproject.toml),
+  [aiortc API](https://aiortc.readthedocs.io/en/latest/api.html),
   [PyAV 19.1.0](https://pypi.org/project/av/19.1.0/).
 - [ ] Зафиксировать полный requirements lock с hashes и проверить CI на обеих
   версиях Python. Генерация `pip-compile --generate-hashes` здесь не завершилась:

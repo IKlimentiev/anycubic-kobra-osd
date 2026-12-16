@@ -16,6 +16,7 @@ from typing import Any, Protocol
 PREVIEW_WIDTH = 460
 PREVIEW_HEIGHT = 259
 MAX_MEDIA_PIXELS = 1920 * 1080
+MAX_OFFER_SDP_BYTES = 256 * 1024
 
 
 class VideoTrack(Protocol):
@@ -24,6 +25,112 @@ class VideoTrack(Protocol):
     async def recv(self) -> Any: ...
 
     def stop(self) -> None: ...
+
+
+class PeerConnection(Protocol):
+    def on(self, event: str) -> Callable[[Callable[..., Any]], Callable[..., Any]]: ...
+
+    async def setRemoteDescription(self, description: Any) -> None: ...
+
+    async def createAnswer(self) -> Any: ...
+
+    async def setLocalDescription(self, description: Any) -> None: ...
+
+    async def close(self) -> None: ...
+
+
+class CloudCameraSession:
+    """One negotiated peer; its answer is handed to an injected signal client."""
+
+    def __init__(self, peer: PeerConnection, answer_sdp: str, video_track: asyncio.Future[VideoTrack]) -> None:
+        self.peer = peer
+        self.answer_sdp = answer_sdp
+        self._video_track = video_track
+        self._closed = False
+
+    async def run(
+        self,
+        publish: Callable[[bytes], None],
+        stop_event: asyncio.Event,
+        *,
+        track_timeout: float = 20.0,
+    ) -> None:
+        """Wait for the negotiated video track, then forward GTK-compatible frames."""
+        if track_timeout <= 0:
+            raise ValueError("Cloud camera track timeout must be positive")
+        stopping = asyncio.create_task(stop_event.wait())
+        try:
+            done, _ = await asyncio.wait(
+                (self._video_track, stopping),
+                timeout=track_timeout,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if stopping in done:
+                return
+            if self._video_track not in done:
+                raise TimeoutError("Cloud camera did not negotiate a video track")
+            await CloudCameraStream(self._video_track.result(), publish).run(stop_event)
+        finally:
+            stopping.cancel()
+            await asyncio.gather(stopping, return_exceptions=True)
+            await self.close()
+
+    async def close(self) -> None:
+        """Close media and signalling resources; safe to call more than once."""
+        if self._closed:
+            return
+        self._closed = True
+        if not self._video_track.done():
+            self._video_track.cancel()
+        elif not self._video_track.cancelled():
+            self._video_track.result().stop()
+        await self.peer.close()
+
+
+async def create_cloud_camera_session(offer_sdp: str) -> CloudCameraSession:
+    """Negotiate an injected Cloud offer and return the SDP answer to its caller.
+
+    The caller sends ``session.answer_sdp`` through its own signalling client.
+    No Cloud account, credentials, or camera-open operation is accessed here.
+    """
+    if not isinstance(offer_sdp, str) or not offer_sdp.strip():
+        raise ValueError("Cloud camera offer must be non-empty SDP")
+    if len(offer_sdp.encode("utf-8")) > MAX_OFFER_SDP_BYTES:
+        raise ValueError("Cloud camera offer exceeds the SDP size limit")
+    try:
+        from aiortc import RTCSessionDescription, RTCPeerConnection
+    except ImportError as exc:
+        raise RuntimeError("Install the cloud-camera extra to negotiate WebRTC") from exc
+
+    peer: PeerConnection = RTCPeerConnection()
+    loop = asyncio.get_running_loop()
+    video_track: asyncio.Future[VideoTrack] = loop.create_future()
+
+    @peer.on("track")
+    def on_track(track: VideoTrack) -> None:
+        if getattr(track, "kind", None) != "video" or video_track.done():
+            track.stop()
+            return
+        video_track.set_result(track)
+
+    try:
+        await peer.setRemoteDescription(RTCSessionDescription(sdp=offer_sdp, type="offer"))
+        answer = await peer.createAnswer()
+        await peer.setLocalDescription(answer)
+        local_description = getattr(peer, "localDescription", None)
+        if local_description is None or not isinstance(local_description.sdp, str) or not local_description.sdp:
+            raise RuntimeError("WebRTC did not produce an SDP answer")
+    except BaseException:
+        if video_track.done() and not video_track.cancelled():
+            video_track.result().stop()
+        elif not video_track.done():
+            video_track.cancel()
+        try:
+            await peer.close()
+        except Exception:
+            pass
+        raise
+    return CloudCameraSession(peer, local_description.sdp, video_track)
 
 
 class CloudCameraStream:

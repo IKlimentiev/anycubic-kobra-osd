@@ -144,10 +144,10 @@ OSD не вызывает ACEPRO-команды и не меняет состо�
 командой.
 
 Дополнительный extra `.[cloud-camera]` устанавливает aiortc/PyAV для разработки
-медиамоста WebRTC. Он принимает video track от внешнего адаптера и передаёт
-кадры в общий GTK preview; текущий Anycubic Cloud SDK не предоставляет
-подтверждённый camera-signalling API, поэтому extra сам по себе не подключает
-камеру к Cloud.
+медиамоста WebRTC. `cloud_camera.py` принимает SDP offer, возвращает SDP answer
+вызывающему signalling адаптеру и передаёт полученные кадры в общий GTK preview.
+Текущий Anycubic Cloud SDK не предоставляет подтверждённый camera-signalling
+API, поэтому extra сам по себе не подключает камеру к Cloud.
 
 Для запуска из меню приложений после установки выполните
 `bash scripts/install-desktop-entry.sh`. Установщик добавляет отдельные ярлыки

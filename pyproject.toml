@@ -63,7 +63,7 @@ skip_covered = true
 
 [tool.mypy]
 python_version = "3.13"
-files = ["domain_models.py", "errors.py"]
+files = ["cloud_camera.py", "domain_models.py", "errors.py"]
 check_untyped_defs = true
 disallow_untyped_defs = true
 ignore_missing_imports = true
