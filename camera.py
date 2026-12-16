@@ -31,6 +31,7 @@ MAX_CAMERA_PIXELS = 1920 * 1080
 MAX_PPM_TOKEN_BYTES = 64
 MAX_PPM_COMMENT_BYTES = 1024
 MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
+CAMERA_FRAME_START_TIMEOUT = 15.0
 CAMERA_FRAME_STALL_TIMEOUT = 3.0
 CAMERA_RECONNECT_DELAY = 2.0
 
@@ -276,23 +277,24 @@ class CameraStream:
                     daemon=True,
                 )
                 reader.start()
+                # The printer may take several seconds to send the first keyframe.
+                # Keep the shorter timeout for stalls after video has started.
+                deadline = time.monotonic() + CAMERA_FRAME_START_TIMEOUT
                 while not self.stop_event.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise CameraError("camera frame stalled")
+                    try:
+                        frame = frames.get(timeout=min(0.25, remaining))
+                    except queue.Empty:
+                        if reader_done.is_set():
+                            raise CameraError("camera stream ended")
+                        continue
+                    if isinstance(frame, CameraError):
+                        raise frame
+                    self.publish(frame)
+                    self.last_error = None
                     deadline = time.monotonic() + CAMERA_FRAME_STALL_TIMEOUT
-                    while not self.stop_event.is_set():
-                        remaining = deadline - time.monotonic()
-                        if remaining <= 0:
-                            raise CameraError("camera frame stalled")
-                        try:
-                            frame = frames.get(timeout=min(0.25, remaining))
-                        except queue.Empty:
-                            if reader_done.is_set():
-                                raise CameraError("camera stream ended")
-                            continue
-                        if isinstance(frame, CameraError):
-                            raise frame
-                        self.publish(frame)
-                        self.last_error = None
-                        deadline = time.monotonic() + CAMERA_FRAME_STALL_TIMEOUT
             except (CameraError, OSError, ValueError) as exc:
                 self.last_error = CameraError(str(exc))
                 if self.metrics is not None:
