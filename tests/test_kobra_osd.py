@@ -346,6 +346,11 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(event.feed_unit, 1)
         self.assertTrue(event.meaningful)
 
+        for state, phase in (("Extrude", "feeding"), ("Retract", "unfeeding")):
+            with self.subTest(state=state):
+                normalized = report_event(parse_message({"type": "print", "action": "start", "state": state}))
+                self.assertEqual(normalized.phase, phase)
+
     def test_feed_activity_uses_human_slot_number_and_slot_material(self):
         app = object.__new__(GtkOSD)
         app.labels = UI_TEXT["ru"]
@@ -380,6 +385,99 @@ class FormattingTests(unittest.TestCase):
             phase_text="Загрузка филамента",
         )
         self.assertIn("Подача филамента · ACE 1 · слот 2", details)
+
+    def test_ace_activity_marks_other_spool_during_loading(self):
+        app = object.__new__(GtkOSD)
+        app.snapshot = SimpleNamespace(
+            phase="preparing",
+            ace_details=(
+                SimpleNamespace(
+                    index=1, box_id=0, loaded_slot=2, slots=tuple(SimpleNamespace(index=i) for i in range(4))
+                ),
+            ),
+            last_event=TelemetryEvent(
+                kind="print",
+                phase="feeding",
+                feed_source="ace",
+                feed_unit=1,
+                feed_slot=0,
+                received_at=time.monotonic(),
+            ),
+        )
+
+        self.assertEqual(app._ace_activity_markers(), {(1, 0): "feeding"})
+        self.assertNotIn((1, 2), app._ace_activity_markers())
+
+        app.snapshot.last_event = TelemetryEvent(
+            kind="print",
+            state="Extrude",
+            phase="feeding",
+            feed_source="ace",
+            feed_unit=1,
+            received_at=time.monotonic(),
+        )
+        self.assertEqual(app._ace_activity_markers(), {(1, 2): "feeding"})
+
+    def test_ace_retract_marker_uses_only_an_unambiguous_selected_slot(self):
+        app = object.__new__(GtkOSD)
+        app.snapshot = SimpleNamespace(
+            phase="preparing",
+            ace_details=(
+                SimpleNamespace(index=1, loaded_slot=3, slots=()),
+                SimpleNamespace(index=2, loaded_slot=None, slots=()),
+            ),
+            last_event=TelemetryEvent(
+                kind="print",
+                phase="unfeeding",
+                received_at=time.monotonic(),
+            ),
+        )
+
+        self.assertEqual(app._ace_activity_markers(), {(1, 3): "unfeeding"})
+
+        app.snapshot.ace_details += (SimpleNamespace(index=2, loaded_slot=1, slots=()),)
+        self.assertEqual(app._ace_activity_markers(), {})
+
+    def test_ace_calibration_marker_requires_one_resolved_spool(self):
+        app = object.__new__(GtkOSD)
+        app.snapshot = SimpleNamespace(
+            phase="flow_calibration",
+            ace_details=(
+                SimpleNamespace(index=1, loaded_slot=1, slots=(SimpleNamespace(index=1),)),
+                SimpleNamespace(index=2, loaded_slot=None, slots=()),
+            ),
+            last_event=None,
+        )
+
+        self.assertEqual(app._ace_activity_markers(), {(1, 1): "flow_calibration"})
+
+        app.snapshot.ace_details += (SimpleNamespace(index=2, loaded_slot=0, slots=(SimpleNamespace(index=0),)),)
+        self.assertEqual(app._ace_activity_markers(), {})
+
+    def test_ace_activity_does_not_mark_external_or_stale_feed(self):
+        app = object.__new__(GtkOSD)
+        app.snapshot = SimpleNamespace(
+            phase="preparing",
+            ace_details=(SimpleNamespace(index=1, loaded_slot=0, slots=(SimpleNamespace(index=0),)),),
+            last_event=TelemetryEvent(
+                kind="print",
+                phase="feeding",
+                feed_source="external",
+                feed_slot=0,
+                received_at=time.monotonic(),
+            ),
+        )
+
+        self.assertEqual(app._ace_activity_markers(), {})
+        app.snapshot.last_event = TelemetryEvent(
+            kind="print",
+            phase="feeding",
+            feed_source="ace",
+            feed_unit=1,
+            feed_slot=0,
+            received_at=time.monotonic() - GtkOSD.FEED_ACTIVITY_SECONDS - 1,
+        )
+        self.assertEqual(app._ace_activity_markers(), {})
 
     def test_flow_calibration_names_spool_only_for_one_explicit_loaded_slot(self):
         app = object.__new__(GtkOSD)

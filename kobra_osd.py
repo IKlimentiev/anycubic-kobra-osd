@@ -1486,6 +1486,9 @@ class GtkOSD:
             parts.append(self.labels["telemetry_partial_stale"])
         if self._camera_stream_stalled():
             parts.append(self.labels["camera_stalled"])
+        ace_activity = self._feed_activity() or self._calibration_spool_activity()
+        if ace_activity:
+            parts.append(ace_activity)
         for label_key, value in (
             ("remaining", self.snapshot.remaining),
             ("nozzle", self.snapshot.nozzle),
@@ -2235,11 +2238,41 @@ class GtkOSD:
         color: str,
         radius: float,
         line_width: float,
+        dashed: bool = False,
     ) -> None:
+        if dashed:
+            cr.save()
         self._rounded_path(cr, x, y, width, height, radius)
         self._set_source(cr, color)
         cr.set_line_width(line_width)
+        if dashed:
+            cr.set_dash((3, 2))
         cr.stroke()
+        if dashed:
+            cr.restore()
+
+    def _draw_ace_activity_arrow(self, cr: Any, x: float, y: float, phase: str) -> None:
+        """Draw a compact direction badge beside a spool being moved."""
+        if phase not in {"feeding", "unfeeding", "nozzle_purging"}:
+            return
+        badge = 14
+        self._rounded_box(cr, x, y, badge, badge, self.PANEL, self.ACCENT_LABEL, radius=5)
+        center_x = x + badge / 2
+        center_y = y + badge / 2
+        direction = -1 if phase in {"feeding", "nozzle_purging"} else 1
+        tip_y = center_y + direction * 3
+        stem_y = center_y - direction * 3
+        cr.save()
+        self._set_source(cr, self.ACCENT_LABEL)
+        cr.set_line_width(1.5)
+        cr.new_path()
+        cr.move_to(center_x, stem_y)
+        cr.line_to(center_x, tip_y)
+        cr.move_to(center_x - 2.5, tip_y - direction * 2.5)
+        cr.line_to(center_x, tip_y)
+        cr.line_to(center_x + 2.5, tip_y - direction * 2.5)
+        cr.stroke()
+        cr.restore()
 
     def _text(
         self,
@@ -2606,6 +2639,109 @@ class GtkOSD:
                 parts.append(material)
         return " · ".join(parts)
 
+    def _ace_activity_markers(self) -> dict[tuple[int, int], str]:
+        """Return ACE slots with a fresh, unambiguous non-print activity."""
+        boxes = tuple(self.snapshot.ace_details or ())[: self.G.ACE_MAX_UNITS]
+        if not boxes:
+            return {}
+
+        event = self.snapshot.last_event
+        event_is_fresh = bool(
+            event is not None
+            and event.received_at > 0
+            and time.monotonic() - event.received_at <= self.FEED_ACTIVITY_SECONDS
+            and event.kind in {"print", "multiColorBox", "extfilbox"}
+        )
+
+        def box_unit(box: Any, fallback: int) -> int:
+            try:
+                return int(getattr(box, "index", fallback))
+            except (TypeError, ValueError, OverflowError):
+                return fallback
+
+        raw_state = ""
+        if event is not None:
+            raw_state = str(event.state or event.job_state or "").strip().lower().replace("-", "_").replace(" ", "_")
+        is_explicit_extrude = raw_state in {
+            "extrude",
+            "extruding",
+            "filament_extrude",
+            "filament_extruding",
+        }
+
+        if event is not None and event_is_fresh and event.phase in {"feeding", "unfeeding", "nozzle_purging"}:
+            source = str(event.feed_source or "").strip().lower().replace("-", "_")
+            if source in {"external", "extfilbox", "external_filament", "printer_feeder"}:
+                return {}
+
+            target_box = None
+            if source == "current_filament" and event.feed_box is not None:
+                target_box = next(
+                    (box for box in boxes if getattr(box, "box_id", None) == event.feed_box),
+                    None,
+                )
+            elif event.feed_unit is not None and source in {"", "ace", "multi_color_box", "multicolorbox"}:
+                target_box = next(
+                    (box for fallback, box in enumerate(boxes, start=1) if box_unit(box, fallback) == event.feed_unit),
+                    None,
+                )
+            elif source in {"ace", "multi_color_box", "multicolorbox"} and len(boxes) == 1:
+                target_box = boxes[0]
+            elif not source and len(boxes) == 1:
+                target_box = boxes[0]
+
+            if event.feed_slot is not None:
+                if target_box is None or not 0 <= event.feed_slot < 4:
+                    return {}
+                return {(box_unit(target_box, 1), event.feed_slot): event.phase}
+
+            # Unfeed and purge reports usually omit the slot. Use the selected
+            # slot only when the event scopes an ACE unit or one slot is active.
+            def selected_slot(box: Any) -> int | None:
+                try:
+                    slot = int(getattr(box, "loaded_slot", -1))
+                except (TypeError, ValueError, OverflowError):
+                    return None
+                return slot if 0 <= slot < 4 else None
+
+            if event.phase in {"unfeeding", "nozzle_purging"} or is_explicit_extrude:
+                if target_box is not None:
+                    slot = selected_slot(target_box)
+                    return {(box_unit(target_box, 1), slot): event.phase} if slot is not None else {}
+                candidates = [
+                    (box_unit(box, fallback), slot)
+                    for fallback, box in enumerate(boxes, start=1)
+                    if (slot := selected_slot(box)) is not None
+                ]
+                if len(candidates) == 1:
+                    unit, slot = candidates[0]
+                    return {(unit, slot): event.phase}
+            return {}
+
+        if self.snapshot.phase != "flow_calibration":
+            return {}
+        active_slots: list[tuple[int, int]] = []
+        unresolved_slot = False
+        for fallback, box in enumerate(boxes, start=1):
+            try:
+                slot_index = int(getattr(box, "loaded_slot", -1))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if slot_index < 0:
+                continue
+            if slot_index >= 4:
+                unresolved_slot = True
+                continue
+            unit = box_unit(box, fallback)
+            if not any(getattr(slot, "index", None) == slot_index for slot in (getattr(box, "slots", ()) or ())):
+                unresolved_slot = True
+                continue
+            active_slots.append((unit, slot_index))
+        if unresolved_slot or len(active_slots) != 1:
+            return {}
+        unit, slot = active_slots[0]
+        return {(unit, slot): "flow_calibration"}
+
     def _feed_event_material(self, event: Any, source: str) -> str:
         """Resolve an explicitly reported ACE feed to its known slot material."""
         boxes = tuple(self.snapshot.ace_details or ())
@@ -2682,6 +2818,7 @@ class GtkOSD:
     def _draw(self, _area: Any, cr: Any) -> bool:
         snapshot = self.snapshot
         feed_activity = self._feed_activity()
+        ace_activity_markers = self._ace_activity_markers()
         ace, panel, camera, camera_hint_y, height = self._display_layout()
         cr.save()
         # cairo.OPERATOR_CLEAR is 0; use it directly because PyCairo is optional
@@ -2829,7 +2966,7 @@ class GtkOSD:
         ace_units: list[
             tuple[
                 str,
-                list[tuple[int, tuple[int, int, int] | None, tuple[tuple[int, int, int], ...], bool, str]],
+                list[tuple[int, tuple[int, int, int] | None, tuple[tuple[int, int, int], ...], bool, str, str]],
                 str,
             ]
         ] = []
@@ -2837,7 +2974,13 @@ class GtkOSD:
             for unit_number, box in enumerate(snapshot.ace_details[: self.G.ACE_MAX_UNITS], start=1):
                 loaded_slot = getattr(box, "loaded_slot", None)
                 raw_slots = list(getattr(box, "slots", ()) or ())[:4]
-                slots: list[tuple[int, tuple[int, int, int] | None, tuple[tuple[int, int, int], ...], bool, str]] = []
+                slots: list[
+                    tuple[int, tuple[int, int, int] | None, tuple[tuple[int, int, int], ...], bool, str, str]
+                ] = []
+                try:
+                    activity_unit = int(getattr(box, "index", unit_number))
+                except (TypeError, ValueError, OverflowError):
+                    activity_unit = unit_number
                 for slot_number, slot in enumerate(raw_slots, start=1):
                     # Slot-level `loaded` can be true for multiple spools;
                     # only the ACE box's loaded_slot identifies the selection.
@@ -2847,9 +2990,10 @@ class GtkOSD:
                     color_group = tuple(getattr(slot, "color_group", ()) or ())
                     material = str(getattr(slot, "material", "—") or "—").strip()
                     has_data = color is not None or bool(color_group) or material not in ("", "—", "-")
+                    activity_phase = ace_activity_markers.get((activity_unit, slot_number - 1), "")
                     if present is False and not loaded:
                         continue
-                    if present is None and not has_data and not loaded:
+                    if present is None and not has_data and not loaded and not activity_phase:
                         continue
                     slots.append(
                         (
@@ -2858,6 +3002,7 @@ class GtkOSD:
                             color_group,
                             loaded,
                             material if material not in ("", "—", "-") else "",
+                            activity_phase,
                         )
                     )
                 all_absent = bool(raw_slots) and all(getattr(slot, "present", None) is False for slot in raw_slots)
@@ -2877,9 +3022,12 @@ class GtkOSD:
                         (),
                         slot_number - 1 == loaded_slot,
                         material_label if slot_number - 1 == loaded_slot else "",
+                        ace_activity_markers.get((unit_number, slot_number - 1), ""),
                     )
                     for slot_number, color in enumerate(colors[:4], start=1)
-                    if color is not None or slot_number - 1 == loaded_slot
+                    if color is not None
+                    or slot_number - 1 == loaded_slot
+                    or ace_activity_markers.get((unit_number, slot_number - 1), "")
                 ]
                 ace_units.append(
                     (
@@ -2960,7 +3108,7 @@ class GtkOSD:
                     )
                     continue
 
-                for slot_number, color, color_group, loaded, material in slots:
+                for slot_number, color, color_group, loaded, material, activity_phase in slots:
                     surface_color = color or (color_group[0] if color_group else None)
                     fill = self._filament_surface(surface_color) if surface_color is not None else self.CARD
                     gradient = len(color_group) > 1
@@ -3007,6 +3155,19 @@ class GtkOSD:
                             8,
                             1,
                         )
+                    if activity_phase:
+                        self._stroke_rounded_box(
+                            cr,
+                            slot_x - 3,
+                            slot_y - 3,
+                            slot_width + 6,
+                            self.G.ACE_SLOT_SIZE + 6,
+                            self.ACCENT_LABEL,
+                            10,
+                            2,
+                            dashed=True,
+                        )
+                        self._draw_ace_activity_arrow(cr, slot_x + 6, slot_y + 6, activity_phase)
                     contrast_color = color_group[len(color_group) // 2] if gradient else surface_color
                     number_color = (
                         self._surface_text(self._filament_surface(contrast_color))
