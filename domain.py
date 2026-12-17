@@ -1113,17 +1113,34 @@ def _telemetry_event_summary(event: TelemetryEvent, labels: Mapping[str, str]) -
         parts = [labels.get("event_filament_feed", "Filament feed")]
         source = event.feed_source.strip().lower()
         if source in {"ace", "multi_color_box", "multicolorbox"}:
-            parts.append(labels.get("event_source_ace", "ACE"))
+            unit = event.feed_unit
+            parts.append(
+                f"{labels.get('event_source_ace', 'ACE')} {unit}"
+                if unit is not None
+                else labels.get("event_source_ace", "ACE")
+            )
+        elif source == "current_filament":
+            unit = event.feed_box + 1 if event.feed_box is not None else None
+            parts.append(
+                f"{labels.get('event_source_ace', 'ACE')} {unit}"
+                if unit is not None
+                else labels.get("event_source_ace", "ACE")
+            )
         elif source in {"external", "extfilbox", "external_filament"}:
             parts.append(labels.get("event_source_external", "external holder"))
         elif event.feed_source:
             parts.append(event.feed_source[:48])
-        if event.feed_unit is not None:
+        if (
+            source not in {"ace", "multi_color_box", "multicolorbox", "current_filament"}
+            and event.feed_unit is not None
+        ):
             parts.append(f"{labels.get('event_unit', 'unit')} {event.feed_unit}")
-        elif event.feed_box is not None:
+        elif (
+            source not in {"ace", "multi_color_box", "multicolorbox", "current_filament"} and event.feed_box is not None
+        ):
             parts.append(f"{labels.get('event_box', 'box')} {event.feed_box}")
         if event.feed_slot is not None:
-            parts.append(f"{labels.get('event_slot', 'slot')} {event.feed_slot}")
+            parts.append(f"{labels.get('event_slot', 'slot')} {event.feed_slot + 1}")
     else:
         report_key = {
             "info": "report_info",

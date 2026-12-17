@@ -2577,6 +2577,7 @@ class GtkOSD:
             "external",
             "extfilbox",
             "external_filament",
+            "current_filament",
         }
         has_feed_signal = (
             event.filament_step or bool(event.feed_source) or event.feed_slot is not None or event.phase in phases
@@ -2588,16 +2589,80 @@ class GtkOSD:
 
         phase = self._display_phase(event.phase) if event.phase in phases else self.labels["event_filament_feed"]
         parts = [phase]
-        unit = event.feed_unit if event.feed_unit is not None else event.feed_box
-        if source in {"ace", "multi_color_box", "multicolorbox"}:
+        if source == "current_filament":
+            unit = event.feed_box + 1 if event.feed_box is not None else None
+        else:
+            unit = event.feed_unit if event.feed_unit is not None else event.feed_box
+        if source in {"ace", "multi_color_box", "multicolorbox", "current_filament"}:
             parts.append(f"ACE {unit}" if unit is not None else self.labels["event_source_ace"])
         elif source in {"external", "extfilbox", "external_filament"}:
             parts.append(self.labels["event_source_external"])
         elif unit is not None:
             parts.append(f"{self.labels['event_unit']} {unit}")
         if event.feed_slot is not None:
-            parts.append(f"{self.labels['event_slot']} {event.feed_slot}")
+            parts.append(f"{self.labels['event_slot']} {event.feed_slot + 1}")
+            material = self._feed_event_material(event, source)
+            if material:
+                parts.append(material)
         return " · ".join(parts)
+
+    def _feed_event_material(self, event: Any, source: str) -> str:
+        """Resolve an explicitly reported ACE feed to its known slot material."""
+        boxes = tuple(self.snapshot.ace_details or ())
+        if source == "current_filament" and event.feed_box is not None:
+            box = next((item for item in boxes if getattr(item, "box_id", None) == event.feed_box), None)
+        elif source in {"ace", "multi_color_box", "multicolorbox"} and event.feed_unit is not None:
+            box = next((item for item in boxes if getattr(item, "index", None) == event.feed_unit), None)
+        else:
+            return ""
+        if box is None:
+            return ""
+        slot = next(
+            (item for item in (getattr(box, "slots", ()) or ()) if getattr(item, "index", None) == event.feed_slot),
+            None,
+        )
+        material = str(getattr(slot, "material", "") or "").strip() if slot is not None else ""
+        return material if material not in {"", "—", "-"} else ""
+
+    def _calibration_spool_activity(self) -> str:
+        """Name the spool used by flow calibration only when one ACE slot is explicit."""
+        if self.snapshot.phase != "flow_calibration":
+            return ""
+        active: list[tuple[Any, Any, int]] = []
+        unresolved_active_slot = False
+        for fallback_index, box in enumerate(self.snapshot.ace_details or (), start=1):
+            try:
+                slot_index = int(getattr(box, "loaded_slot", -1))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if slot_index < 0:
+                continue
+            slot = next(
+                (item for item in (getattr(box, "slots", ()) or ()) if getattr(item, "index", None) == slot_index),
+                None,
+            )
+            if slot is None:
+                unresolved_active_slot = True
+                continue
+            try:
+                unit = int(getattr(box, "index", fallback_index))
+            except (TypeError, ValueError, OverflowError):
+                unit = fallback_index
+            active.append((box, slot, unit))
+        if unresolved_active_slot or len(active) != 1:
+            return ""
+        _box, slot, unit = active[0]
+        try:
+            slot_number = int(getattr(slot, "index", -1)) + 1
+        except (TypeError, ValueError, OverflowError):
+            return ""
+        if slot_number <= 0:
+            return ""
+        parts = [f"ACE {unit}", f"{self.labels['event_slot']} {slot_number}"]
+        material = str(getattr(slot, "material", "") or "").strip()
+        if material not in {"", "—", "-"}:
+            parts.append(material)
+        return f"{self.labels['calibration_spool']}: " + " · ".join(parts)
 
     def _camera_stream_stalled(self, now: float | None = None) -> bool:
         if not self.args.camera or not self._camera_frame_times:
@@ -2971,10 +3036,11 @@ class GtkOSD:
                             align_center=True,
                         )
                     slot_x += slot_width + slot_gap
-        if feed_activity and (ace_units or path_available):
+        ace_activity = feed_activity or self._calibration_spool_activity()
+        if ace_activity and (ace_units or path_available):
             self._text(
                 cr,
-                feed_activity,
+                ace_activity,
                 ace.x + self.G.CARD_TEXT_INSET_X,
                 ace.bottom - 17,
                 8,

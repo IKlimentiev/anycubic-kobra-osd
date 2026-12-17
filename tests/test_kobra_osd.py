@@ -346,6 +346,66 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(event.feed_unit, 1)
         self.assertTrue(event.meaningful)
 
+    def test_feed_activity_uses_human_slot_number_and_slot_material(self):
+        app = object.__new__(GtkOSD)
+        app.labels = UI_TEXT["ru"]
+        app.snapshot = SimpleNamespace(
+            ace_details=(
+                SimpleNamespace(
+                    index=1,
+                    box_id=0,
+                    loaded_slot=1,
+                    slots=(
+                        SimpleNamespace(index=0, material="PLA"),
+                        SimpleNamespace(index=1, material="PETG"),
+                    ),
+                ),
+            ),
+            last_event=TelemetryEvent(
+                kind="print",
+                phase="feeding",
+                filament_step=True,
+                feed_source="ace",
+                feed_slot=1,
+                feed_unit=1,
+                received_at=time.monotonic(),
+            ),
+        )
+
+        self.assertEqual(app._feed_activity(), "Загрузка филамента · ACE 1 · слот 2 · PETG")
+        details = format_telemetry_details(
+            Snapshot(last_event=app.snapshot.last_event),
+            UI_TEXT["ru"],
+            status_text="Занят",
+            phase_text="Загрузка филамента",
+        )
+        self.assertIn("Подача филамента · ACE 1 · слот 2", details)
+
+    def test_flow_calibration_names_spool_only_for_one_explicit_loaded_slot(self):
+        app = object.__new__(GtkOSD)
+        app.labels = UI_TEXT["ru"]
+        app.snapshot = SimpleNamespace(
+            phase="flow_calibration",
+            ace_details=(
+                SimpleNamespace(
+                    index=1,
+                    loaded_slot=1,
+                    slots=(SimpleNamespace(index=1, material="PETG"),),
+                ),
+            ),
+        )
+
+        self.assertEqual(app._calibration_spool_activity(), "Калибрует катушку: ACE 1 · слот 2 · PETG")
+
+        app.snapshot.ace_details += (
+            SimpleNamespace(
+                index=2,
+                loaded_slot=0,
+                slots=(SimpleNamespace(index=0, material="PLA"),),
+            ),
+        )
+        self.assertEqual(app._calibration_spool_activity(), "")
+
     def test_protocol_fixture_covers_statuses_events_ace_and_errors(self):
         fixture = json.loads((Path(__file__).parent / "fixtures" / "telemetry_cases.json").read_text())
         from anycubic_lan import parse_message
