@@ -886,6 +886,21 @@ RU/EN-снимки компактного OSD 520×470 px; нижний прос
   Источники: [PDF backend](https://matplotlib.org/stable/api/backend_pdf_api.html),
   [dependencies](https://matplotlib.org/stable/install/dependencies.html),
   [license](https://github.com/matplotlib/matplotlib/blob/main/doc/project/license.rst).
+- [ ] **P2 — аналитическая книга XLSX.** Добавить optional extra `xlsx` с
+  XlsxWriter для нового файла с листами «Обзор», «Задания», «Материалы» и
+  «Катушки»: фильтруемые таблицы, диаграммы по исходам и локальным интервалам,
+  отдельные столбцы для граммов, миллиметров, источника и покрытия. Книга
+  дополняет PDF-отчёт редактируемыми таблицами для Excel/LibreOffice; исходные
+  XLSX читать или менять не требуется. Расчёты заранее выполнять в приложении,
+  пропуски оставлять пустыми, валюты не суммировать, слайсер-оценки маркировать.
+  Задания, материалы и заметки записывать как строки, отключив автоконвертацию
+  строк в формулы и URL. XlsxWriter умеет таблицы, autofilter и встроенные
+  диаграммы, использует только стандартную библиотеку Python и распространяется
+  по BSD-2-Clause. Оставить импорт optional, добавить хеши в `requirements-ci.lock`
+  и проверить открытие результата в LibreOffice на CI или отдельном GUI-агенте.
+  Источники: [XlsxWriter features](https://xlsxwriter.readthedocs.io/),
+  [workbook string options](https://xlsxwriter.readthedocs.io/workbook.html),
+  [license](https://xlsxwriter.readthedocs.io/introduction.html).
 - [ ] **P2 — визуальная лента событий катушки.** Показать уже записанные
   взвешивания, приход/списание, перемещения между местами подачи и задания с
   достоверной связью с катушкой. В каждой точке указывать тип и источник;
