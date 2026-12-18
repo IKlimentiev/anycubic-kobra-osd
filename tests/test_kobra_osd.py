@@ -386,6 +386,39 @@ class FormattingTests(unittest.TestCase):
         )
         self.assertIn("Подача филамента · ACE 1 · слот 2", details)
 
+    def test_feed_activity_names_extrude_retract_and_purge_as_distinct_operations(self):
+        app = object.__new__(GtkOSD)
+        app.labels = UI_TEXT["ru"]
+        app.snapshot = SimpleNamespace(
+            phase="preparing",
+            ace_details=(),
+            last_event=TelemetryEvent(
+                kind="print",
+                state="Extrude",
+                phase="feeding",
+                feed_source="external",
+                received_at=time.monotonic(),
+            ),
+        )
+
+        self.assertIn("Экструдирует филамент", app._feed_activity())
+        app.snapshot.last_event = TelemetryEvent(
+            kind="print",
+            state="Retract",
+            phase="unfeeding",
+            feed_source="external",
+            received_at=time.monotonic(),
+        )
+        self.assertIn("Втягивает филамент", app._feed_activity())
+        app.snapshot.last_event = TelemetryEvent(
+            kind="print",
+            state="nozzle_purging",
+            phase="nozzle_purging",
+            feed_source="external",
+            received_at=time.monotonic(),
+        )
+        self.assertIn("Продувка сопла", app._feed_activity())
+
     def test_ace_activity_marks_other_spool_during_loading(self):
         app = object.__new__(GtkOSD)
         app.snapshot = SimpleNamespace(
@@ -440,7 +473,10 @@ class FormattingTests(unittest.TestCase):
 
     def test_ace_calibration_marker_requires_one_resolved_spool(self):
         app = object.__new__(GtkOSD)
+        app.args = SimpleNamespace(poll=5)
+        app._last_snapshot_at = time.monotonic()
         app.snapshot = SimpleNamespace(
+            connected=True,
             phase="flow_calibration",
             ace_details=(
                 SimpleNamespace(index=1, loaded_slot=1, slots=(SimpleNamespace(index=1),)),
@@ -453,6 +489,86 @@ class FormattingTests(unittest.TestCase):
 
         app.snapshot.ace_details += (SimpleNamespace(index=2, loaded_slot=0, slots=(SimpleNamespace(index=0),)),)
         self.assertEqual(app._ace_activity_markers(), {})
+
+    def test_stale_flow_calibration_does_not_keep_marking_a_spool(self):
+        app = object.__new__(GtkOSD)
+        app.args = SimpleNamespace(poll=5)
+        app._last_snapshot_at = time.monotonic() - 11
+        app.labels = UI_TEXT["ru"]
+        app.snapshot = SimpleNamespace(
+            connected=True,
+            phase="flow_calibration",
+            ace_details=(
+                SimpleNamespace(
+                    index=1,
+                    loaded_slot=0,
+                    slots=(SimpleNamespace(index=0, material="PLA"),),
+                ),
+            ),
+            last_event=None,
+        )
+
+        self.assertEqual(app._ace_activity_markers(), {})
+        self.assertEqual(app._calibration_spool_activity(), "")
+        self.assertFalse(app._activity_animation_required())
+
+    def test_feed_activity_stops_after_disconnect_pause_completion_or_error(self):
+        app = object.__new__(GtkOSD)
+        app.labels = UI_TEXT["ru"]
+        event = TelemetryEvent(
+            kind="print",
+            state="Extrude",
+            phase="feeding",
+            feed_source="ace",
+            feed_unit=1,
+            feed_slot=0,
+            received_at=time.monotonic(),
+        )
+        stopped_states = (
+            {"connected": False, "status": "Связь потеряна", "phase": "preparing"},
+            {"connected": True, "status": "Пауза", "phase": "printing"},
+            {"connected": True, "status": "Завершено", "phase": "finished"},
+            {"connected": True, "status": "Ошибка", "phase": "preparing", "error_code": 1001},
+        )
+
+        for state in stopped_states:
+            with self.subTest(state=state):
+                app.snapshot = SimpleNamespace(ace_details=(), last_event=event, **state)
+                self.assertEqual(app._fresh_feed_event_phase(), "")
+                self.assertEqual(app._feed_activity(), "")
+
+    def test_calibration_activity_stops_for_pause_or_error(self):
+        app = object.__new__(GtkOSD)
+        app.args = SimpleNamespace(poll=5)
+        app._last_snapshot_at = time.monotonic()
+        app.labels = UI_TEXT["ru"]
+        for status in ("Пауза", "Ошибка"):
+            with self.subTest(status=status):
+                app.snapshot = SimpleNamespace(
+                    connected=True,
+                    status=status,
+                    phase="flow_calibration",
+                    ace_details=(
+                        SimpleNamespace(
+                            index=1,
+                            loaded_slot=0,
+                            slots=(SimpleNamespace(index=0, material="PLA"),),
+                        ),
+                    ),
+                    last_event=None,
+                )
+                self.assertEqual(app._ace_activity_markers(), {})
+                self.assertEqual(app._calibration_spool_activity(), "")
+                self.assertFalse(app._activity_animation_required())
+
+    def test_activity_dash_pattern_moves_in_opposite_directions_for_feed_and_retract(self):
+        app = object.__new__(GtkOSD)
+        app.snapshot = SimpleNamespace(last_event=TelemetryEvent(received_at=100))
+
+        feeding = app._activity_dash_offset("feeding", now=102)
+        retracting = app._activity_dash_offset("unfeeding", now=102)
+
+        self.assertAlmostEqual((feeding + retracting) % 5.0, 0.0)
 
     def test_ace_activity_does_not_mark_external_or_stale_feed(self):
         app = object.__new__(GtkOSD)
@@ -481,8 +597,11 @@ class FormattingTests(unittest.TestCase):
 
     def test_flow_calibration_names_spool_only_for_one_explicit_loaded_slot(self):
         app = object.__new__(GtkOSD)
+        app.args = SimpleNamespace(poll=5)
+        app._last_snapshot_at = time.monotonic()
         app.labels = UI_TEXT["ru"]
         app.snapshot = SimpleNamespace(
+            connected=True,
             phase="flow_calibration",
             ace_details=(
                 SimpleNamespace(
@@ -493,7 +612,7 @@ class FormattingTests(unittest.TestCase):
             ),
         )
 
-        self.assertEqual(app._calibration_spool_activity(), "Калибрует катушку: ACE 1 · слот 2 · PETG")
+        self.assertEqual(app._calibration_spool_activity(), "Калибрует подачу: ACE 1 · слот 2 · PETG")
 
         app.snapshot.ace_details += (
             SimpleNamespace(

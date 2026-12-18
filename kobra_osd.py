@@ -1078,6 +1078,8 @@ class GtkOSD:
     CAMERA_HEIGHT = 780
     CAMERA_STALL_SECONDS = 3.0
     FEED_ACTIVITY_SECONDS = 10.0
+    ACTIVITY_FRAME_MS = 90
+    ACTIVITY_DASH_SPEED = 8.0
     LIVE_THERMAL_TRACKS = (
         ("live_nozzle", 300.0, ((1, "ACCENT", False), (2, "ACCENT", True))),
         ("live_bed", 120.0, ((3, "AMBER", False), (4, "AMBER", True))),
@@ -1170,6 +1172,7 @@ class GtkOSD:
         self._last_maintenance_check_at: float | None = None
         self._drying_reminder_notified: set[str] = set()
         self._last_drying_reminder_check_at: float | None = None
+        self._activity_animation_source: int | None = None
         self._desktop_notifier = DesktopNotifier()
         self._history_lock = threading.Lock()
         self._last_notified_event: tuple[Any, ...] | None = None
@@ -1328,11 +1331,86 @@ class GtkOSD:
         self.GLib.timeout_add(1000, self._tick_draw)
         self.GLib.timeout_add(1500, self._keep_on_top)
 
+    def _snapshot_is_fresh(self, now: float | None = None) -> bool:
+        received_at = getattr(self, "_last_snapshot_at", None)
+        if received_at is None or not getattr(getattr(self, "snapshot", None), "connected", False):
+            return False
+        try:
+            poll_interval = float(getattr(self.args, "poll", 5))
+        except (AttributeError, TypeError, ValueError):
+            poll_interval = 5.0
+        stale_after = max(10.0, poll_interval * 2)
+        current_time = time.monotonic() if now is None else now
+        return current_time - received_at <= stale_after
+
+    def _activity_snapshot_is_terminal(self) -> bool:
+        snapshot = getattr(self, "snapshot", None)
+        if snapshot is None:
+            return True
+        return bool(
+            getattr(snapshot, "connected", True) is False
+            or getattr(snapshot, "phase", "") in {"paused", "finished", "cancelled", "failed"}
+            or getattr(snapshot, "status", "")
+            in {"Нет связи", "Связь потеряна", "Офлайн", "Пауза", "Завершено", "Отменено", "Ошибка"}
+            or getattr(snapshot, "error_message", "")
+            or getattr(snapshot, "error_code", None) is not None
+            or getattr(snapshot, "error", "")
+        )
+
+    def _fresh_feed_event_phase(self, now: float | None = None) -> str:
+        event = getattr(getattr(self, "snapshot", None), "last_event", None)
+        current_time = time.monotonic() if now is None else now
+        if (
+            event is None
+            or event.received_at <= 0
+            or current_time - event.received_at > self.FEED_ACTIVITY_SECONDS
+            or event.kind not in {"print", "multiColorBox", "extfilbox"}
+        ):
+            return ""
+        if self._activity_snapshot_is_terminal():
+            return ""
+        return event.phase if event.phase in {"feeding", "unfeeding", "nozzle_purging"} else ""
+
+    def _activity_animation_required(self) -> bool:
+        if self._ace_activity_markers():
+            return True
+        if self._fresh_feed_event_phase() == "nozzle_purging":
+            return True
+        if not self._snapshot_is_fresh():
+            return False
+        return any(
+            getattr(getattr(box, "drying", None), "state", "") == "drying"
+            for box in (getattr(self.snapshot, "ace_details", ()) or ())
+        )
+
+    def _sync_activity_animation(self) -> None:
+        if self._activity_animation_source is None and self._activity_animation_required():
+            self._activity_animation_source = self.GLib.timeout_add(self.ACTIVITY_FRAME_MS, self._animate_activity)
+
+    def _animate_activity(self) -> bool:
+        if self._closing or not self._activity_animation_required():
+            self._activity_animation_source = None
+            return False
+        self.area.queue_draw()
+        return True
+
+    def _activity_dash_offset(self, phase: str, now: float | None = None) -> float:
+        event = getattr(getattr(self, "snapshot", None), "last_event", None)
+        started_at = event.received_at if event is not None else 0.0
+        if phase == "flow_calibration":
+            started_at = getattr(self, "_last_snapshot_at", None) or started_at
+        current_time = time.monotonic() if now is None else now
+        elapsed = max(0.0, current_time - started_at)
+        speed = self.ACTIVITY_DASH_SPEED * (0.4 if phase == "flow_calibration" else 1.0)
+        direction = -1 if phase == "unfeeding" else 1
+        return (elapsed * speed * direction) % 5.0
+
     def _tick_draw(self) -> bool:
         if self._closing:
             return False
         self._sync_taskbar_progress()
         self._sync_display_size()
+        self._sync_activity_animation()
         self.area.queue_draw()
         return True
 
@@ -1499,9 +1577,12 @@ class GtkOSD:
                 parts.append(f"{self.labels[label_key]}: {text}")
         for index, box in enumerate((self.snapshot.ace_details or ())[: self.G.ACE_MAX_UNITS], start=1):
             slot = getattr(box, "loaded_slot", None)
+            unit = self.labels["ace_pro_unit"].format(unit=index)
             if slot is not None:
-                unit = self.labels["ace_pro_unit"].format(unit=index)
                 parts.append(f"{unit}: {self.labels['ace_path_slot'].format(slot=slot + 1)}")
+            drying = getattr(box, "drying", None)
+            if self._snapshot_is_fresh() and getattr(drying, "state", "") == "drying":
+                parts.append(f"{unit}: {self._display_ace_status(drying)}")
         accessible.set_description(". ".join(parts))
 
     def _toggle_camera_visibility(self) -> None:
@@ -1805,7 +1886,6 @@ class GtkOSD:
             self.snapshot = latest
             self._set_printer_icon(latest)
             self._sync_display_size()
-            self._update_accessible_summary()
             sample_time = time.monotonic()
             if self._last_live_sample_at is None or sample_time - self._last_live_sample_at >= 10:
                 self._live_samples.append(
@@ -1832,7 +1912,9 @@ class GtkOSD:
                 or progress_value(latest.progress) is not None
             ):
                 self._last_snapshot_at = time.monotonic()
+            self._update_accessible_summary()
             self._sync_taskbar_progress()
+            self._sync_activity_animation()
         if history_changed and self.history_window is not None:
             self.history_window.refresh()
         if history_changed:
@@ -2239,6 +2321,7 @@ class GtkOSD:
         radius: float,
         line_width: float,
         dashed: bool = False,
+        dash_offset: float = 0.0,
     ) -> None:
         if dashed:
             cr.save()
@@ -2246,24 +2329,55 @@ class GtkOSD:
         self._set_source(cr, color)
         cr.set_line_width(line_width)
         if dashed:
-            cr.set_dash((3, 2))
+            cr.set_dash((3, 2), dash_offset)
         cr.stroke()
         if dashed:
             cr.restore()
 
-    def _draw_ace_activity_arrow(self, cr: Any, x: float, y: float, phase: str) -> None:
-        """Draw a compact direction badge beside a spool being moved."""
-        if phase not in {"feeding", "unfeeding", "nozzle_purging"}:
+    def _draw_ace_activity_marker(self, cr: Any, x: float, y: float, phase: str) -> None:
+        """Draw an operation-specific badge beside an active spool."""
+        if phase not in {"feeding", "unfeeding", "nozzle_purging", "flow_calibration"}:
             return
         badge = 14
-        self._rounded_box(cr, x, y, badge, badge, self.PANEL, self.ACCENT_LABEL, radius=5)
+        self._rounded_box(cr, x, y, badge, badge, self.PANEL, self.AMBER, radius=5)
         center_x = x + badge / 2
         center_y = y + badge / 2
-        direction = -1 if phase in {"feeding", "nozzle_purging"} else 1
+        if phase == "flow_calibration":
+            cr.save()
+            self._set_source(cr, self.AMBER)
+            cr.set_line_width(1.2)
+            cr.arc(center_x, center_y, 3.2, 0, math.tau)
+            cr.move_to(center_x - 5, center_y)
+            cr.line_to(center_x - 2, center_y)
+            cr.move_to(center_x + 2, center_y)
+            cr.line_to(center_x + 5, center_y)
+            cr.move_to(center_x, center_y - 5)
+            cr.line_to(center_x, center_y - 2)
+            cr.move_to(center_x, center_y + 2)
+            cr.line_to(center_x, center_y + 5)
+            cr.stroke()
+            cr.restore()
+            return
+        if phase == "nozzle_purging":
+            cr.save()
+            self._set_source(cr, self.AMBER)
+            cr.set_line_width(1.3)
+            cr.new_path()
+            cr.move_to(center_x - 3.5, center_y - 4)
+            cr.line_to(center_x + 3.5, center_y - 4)
+            cr.line_to(center_x + 1.8, center_y)
+            cr.line_to(center_x - 1.8, center_y)
+            cr.close_path()
+            cr.stroke()
+            cr.arc(center_x, center_y + 3, 1.2, 0, math.tau)
+            cr.stroke()
+            cr.restore()
+            return
+        direction = -1 if phase == "feeding" else 1
         tip_y = center_y + direction * 3
         stem_y = center_y - direction * 3
         cr.save()
-        self._set_source(cr, self.ACCENT_LABEL)
+        self._set_source(cr, self.AMBER)
         cr.set_line_width(1.5)
         cr.new_path()
         cr.move_to(center_x, stem_y)
@@ -2272,6 +2386,41 @@ class GtkOSD:
         cr.line_to(center_x, tip_y)
         cr.line_to(center_x + 2.5, tip_y - direction * 2.5)
         cr.stroke()
+        cr.restore()
+
+    def _draw_nozzle_activity(self, cr: Any, x: float, y: float) -> None:
+        """Pulse a small nozzle mark while a fresh purge event is active."""
+        pulse = 0.5 + 0.5 * math.sin(time.monotonic() * math.tau / 1.4)
+        cr.save()
+        self._set_source(cr, self.AMBER)
+        cr.set_line_width(1.3)
+        cr.new_path()
+        cr.move_to(x - 5, y - 3)
+        cr.line_to(x + 5, y - 3)
+        cr.move_to(x - 3, y - 3)
+        cr.line_to(x - 1.5, y + 1)
+        cr.line_to(x + 1.5, y + 1)
+        cr.line_to(x + 3, y - 3)
+        cr.stroke()
+        cr.arc(x, y + 4, 1.2 + pulse * 1.4, 0, math.tau)
+        cr.fill()
+        cr.restore()
+
+    def _draw_ace_drying_icon(self, cr: Any, x: float, y: float) -> None:
+        """Draw restrained rising heat waves for an ACE drying cycle."""
+        phase = time.monotonic() * math.tau / 2.2
+        cr.save()
+        self._set_source(cr, self.AMBER)
+        cr.set_line_width(1.1)
+        for column in range(3):
+            cr.new_path()
+            base_x = x + (column - 1) * 3
+            cr.move_to(base_x, y + 5)
+            for step in range(1, 5):
+                vertical = step * 2.2
+                horizontal = math.sin(phase + column * 0.7 + step * 0.8) * 0.9
+                cr.line_to(base_x + horizontal, y + 5 - vertical)
+            cr.stroke()
         cr.restore()
 
     def _text(
@@ -2617,10 +2766,32 @@ class GtkOSD:
         )
         if event.kind not in {"print", "multiColorBox", "extfilbox"} or not has_feed_signal:
             return ""
+        if event.phase in phases and self._fresh_feed_event_phase() != event.phase:
+            return ""
         if source and source not in known_sources:
             return ""
 
-        phase = self._display_phase(event.phase) if event.phase in phases else self.labels["event_filament_feed"]
+        raw_state = str(event.state or "").strip().lower().replace("-", "_").replace(" ", "_")
+        operation_label = {
+            "extrude": "event_extrude",
+            "extruding": "event_extrude",
+            "filament_extrude": "event_extrude",
+            "filament_extruding": "event_extrude",
+            "retract": "event_retract",
+            "retracting": "event_retract",
+            "filament_retract": "event_retract",
+            "filament_retracting": "event_retract",
+            "nozzle_purging": "event_nozzle_purge",
+            "purging": "event_nozzle_purge",
+            "nozzle_wiping": "event_nozzle_purge",
+        }.get(raw_state)
+        phase = (
+            self.labels[operation_label]
+            if operation_label
+            else self._display_phase(event.phase)
+            if event.phase in phases
+            else self.labels["event_filament_feed"]
+        )
         parts = [phase]
         if source == "current_filament":
             unit = event.feed_box + 1 if event.feed_box is not None else None
@@ -2646,12 +2817,7 @@ class GtkOSD:
             return {}
 
         event = self.snapshot.last_event
-        event_is_fresh = bool(
-            event is not None
-            and event.received_at > 0
-            and time.monotonic() - event.received_at <= self.FEED_ACTIVITY_SECONDS
-            and event.kind in {"print", "multiColorBox", "extfilbox"}
-        )
+        event_is_fresh = self._fresh_feed_event_phase() != ""
 
         def box_unit(box: Any, fallback: int) -> int:
             try:
@@ -2718,7 +2884,11 @@ class GtkOSD:
                     return {(unit, slot): event.phase}
             return {}
 
-        if self.snapshot.phase != "flow_calibration":
+        if (
+            self.snapshot.phase != "flow_calibration"
+            or not self._snapshot_is_fresh()
+            or self._activity_snapshot_is_terminal()
+        ):
             return {}
         active_slots: list[tuple[int, int]] = []
         unresolved_slot = False
@@ -2762,7 +2932,11 @@ class GtkOSD:
 
     def _calibration_spool_activity(self) -> str:
         """Name the spool used by flow calibration only when one ACE slot is explicit."""
-        if self.snapshot.phase != "flow_calibration":
+        if (
+            self.snapshot.phase != "flow_calibration"
+            or not self._snapshot_is_fresh()
+            or self._activity_snapshot_is_terminal()
+        ):
             return ""
         active: list[tuple[Any, Any, int]] = []
         unresolved_active_slot = False
@@ -2909,7 +3083,8 @@ class GtkOSD:
             (self.G.METRIC_CARDS[2], self.labels["nozzle_label"], temp_pair(snapshot.nozzle, snapshot.nozzle_target)),
             (self.G.METRIC_CARDS[3], self.labels["bed_label"], temp_pair(snapshot.bed, snapshot.bed_target)),
         )
-        for rect, label, value in metric_cards:
+        nozzle_activity_phase = self._fresh_feed_event_phase()
+        for card_index, (rect, label, value) in enumerate(metric_cards):
             self._rounded_box(cr, rect.x, rect.y, rect.width, rect.height, self.CARD, radius=self.CARD_RADIUS)
             self._text(
                 cr,
@@ -2921,6 +3096,8 @@ class GtkOSD:
                 bold=True,
                 width=rect.width - self.G.CARD_TEXT_INSET_X * 2,
             )
+            if card_index == 2 and nozzle_activity_phase == "nozzle_purging":
+                self._draw_nozzle_activity(cr, rect.right - 18, rect.y + 14)
             self._text(
                 cr,
                 value,
@@ -2968,6 +3145,7 @@ class GtkOSD:
                 str,
                 list[tuple[int, tuple[int, int, int] | None, tuple[tuple[int, int, int], ...], bool, str, str]],
                 str,
+                str,
             ]
         ] = []
         if snapshot.ace_details:
@@ -3007,7 +3185,15 @@ class GtkOSD:
                     )
                 all_absent = bool(raw_slots) and all(getattr(slot, "present", None) is False for slot in raw_slots)
                 empty_label = self.labels["ace_no_spools"] if all_absent else self.labels["ace_slots_unavailable"]
-                ace_units.append((self.labels["ace_pro_unit"].format(unit=unit_number), slots, empty_label))
+                drying = getattr(box, "drying", None)
+                drying_text = (
+                    self._display_ace_status(drying)
+                    if self._snapshot_is_fresh() and getattr(drying, "state", "") == "drying"
+                    else ""
+                )
+                ace_units.append(
+                    (self.labels["ace_pro_unit"].format(unit=unit_number), slots, empty_label, drying_text)
+                )
         else:
             for unit_number, (_name, material, colors, loaded_slot) in enumerate(
                 snapshot.ace_boxes[: self.G.ACE_MAX_UNITS], start=1
@@ -3034,6 +3220,7 @@ class GtkOSD:
                         self.labels["ace_pro_unit"].format(unit=unit_number),
                         slots,
                         self.labels["ace_slots_unavailable"],
+                        "",
                     )
                 )
 
@@ -3061,7 +3248,7 @@ class GtkOSD:
 
         if ace_units:
             unit_height = self.G.ACE_UNIT_CARD_HEIGHT
-            for unit_index, (unit_title, slots, empty_label) in enumerate(ace_units):
+            for unit_index, (unit_title, slots, empty_label, drying_text) in enumerate(ace_units):
                 unit_width = ace.width - self.G.ACE_UNIT_INSET_X * 2
                 unit_x = ace.x + self.G.ACE_UNIT_INSET_X
                 unit_y = (
@@ -3087,8 +3274,12 @@ class GtkOSD:
                     9,
                     self.TEXT,
                     bold=True,
-                    width=unit_width - self.G.CARD_TEXT_INSET_X * 2,
+                    width=145 if drying_text else unit_width - self.G.CARD_TEXT_INSET_X * 2,
                 )
+                if drying_text:
+                    status_right = unit_x + unit_width - self.G.CARD_TEXT_INSET_X - 16
+                    self._text(cr, drying_text, status_right, unit_y + self.G.CARD_LABEL_TOP, 8, self.AMBER, anchor="e")
+                    self._draw_ace_drying_icon(cr, unit_x + unit_width - 12, unit_y + self.G.CARD_LABEL_TOP + 6)
 
                 slot_width = self.G.ACE_SLOT_WIDTH
                 slot_gap = self.G.ACE_SLOT_GAP
@@ -3156,18 +3347,20 @@ class GtkOSD:
                             1,
                         )
                     if activity_phase:
+                        dash_offset = self._activity_dash_offset(activity_phase)
                         self._stroke_rounded_box(
                             cr,
                             slot_x - 3,
                             slot_y - 3,
                             slot_width + 6,
                             self.G.ACE_SLOT_SIZE + 6,
-                            self.ACCENT_LABEL,
+                            self.AMBER,
                             10,
                             2,
                             dashed=True,
+                            dash_offset=dash_offset,
                         )
-                        self._draw_ace_activity_arrow(cr, slot_x + 6, slot_y + 6, activity_phase)
+                        self._draw_ace_activity_marker(cr, slot_x + 6, slot_y + 6, activity_phase)
                     contrast_color = color_group[len(color_group) // 2] if gradient else surface_color
                     number_color = (
                         self._surface_text(self._filament_surface(contrast_color))
@@ -3205,7 +3398,7 @@ class GtkOSD:
                 ace.x + self.G.CARD_TEXT_INSET_X,
                 ace.bottom - 17,
                 8,
-                self.ACCENT_LABEL,
+                self.AMBER,
                 bold=True,
                 width=ace.width - self.G.CARD_TEXT_INSET_X * 2,
             )
@@ -3679,6 +3872,9 @@ class GtkOSD:
     def close(self) -> None:
         if self._closing:
             return
+        if self._activity_animation_source is not None:
+            self.GLib.source_remove(self._activity_animation_source)
+            self._activity_animation_source = None
         if self._window_position_save_source is not None:
             self.GLib.source_remove(self._window_position_save_source)
             self._window_position_save_source = None
