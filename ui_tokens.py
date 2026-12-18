@@ -598,6 +598,8 @@ def build_theme_palette(
     track = _mix_color(card, foreground_rgb, 0.20 if high_contrast else 0.12)
     border = _mix_color(card, foreground_rgb, 0.52 if high_contrast else 0.28)
     muted = _mix_color(foreground_rgb, bg, 0.25 if high_contrast else 0.39)
+    for surface in (bg, panel, card):
+        muted = _ensure_contrast(muted, surface, 4.5, toward=foreground_rgb)
 
     accent_rgb = sampled_accent or _parse_hex_color(fallback.ACCENT) or (119, 203, 211)
     accent_label_rgb = _ensure_contrast(accent_rgb, card, 4.5)
