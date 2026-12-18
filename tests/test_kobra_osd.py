@@ -200,10 +200,10 @@ class FormattingTests(unittest.TestCase):
         ]
         self.assertEqual(ace_data(boxes), (("A1", "PETG", ((255, 0, 0), (10, 20, 30)), 1),))
 
-    def test_job_name_is_shortened_without_losing_extension(self):
+    def test_job_name_is_bounded_before_font_aware_fitting_without_losing_extension(self):
         self.assertEqual(OSD._fit_job("short.gcode"), "short.gcode")
-        value = OSD._fit_job("a" * 40 + ".gcode")
-        self.assertEqual(len(value), 44)
+        value = OSD._fit_job("a" * 200 + ".gcode")
+        self.assertEqual(len(value), 128)
         self.assertTrue(value.endswith(".gcode"))
 
     def test_active_filament_color_is_read_from_loaded_slot(self):

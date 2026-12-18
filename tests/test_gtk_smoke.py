@@ -132,6 +132,52 @@ class GtkSmokeTests(unittest.TestCase):
             self.assertEqual(app._camera_accessible_button.get_accessible().get_name(), UI_TEXT["en"]["camera_show"])
             app.close()
 
+    def test_long_job_names_and_synthetic_camera_frames_in_both_languages(self):
+        if not os.environ.get("DISPLAY"):
+            self.skipTest("GTK smoke requires a display or Xvfb")
+        try:
+            from kobra_osd import GtkOSD, load_gtk_modules
+
+            Gtk, *_ = load_gtk_modules()
+            initialized, _argv = Gtk.init_check()
+            if not initialized:
+                self.skipTest("GTK could not initialize the configured display")
+        except (ImportError, ModuleNotFoundError, RuntimeError) as exc:
+            self.skipTest(f"GTK runtime is unavailable: {exc}")
+
+        fixtures = (
+            ("ru", "ОченьДлинноеИмяЗадания_сохраняющее_понятное_начало_и_суффикс.gcode"),
+            ("en", "AnExtremelyLongPrintJobNameThatKeepsTheUsefulStartAndFileSuffix.gcode"),
+        )
+        frame = b"P6\n16 9\n255\n" + bytes((180, 90, 45)) * (16 * 9)
+        with patch.object(GtkOSD, "_start_workers", lambda _self: None):
+            for language, job in fixtures:
+                with self.subTest(language=language), TemporaryDirectory() as directory:
+                    args = self._args(language)
+                    args.camera = True
+                    args.notifications = False
+                    app = GtkOSD(args, history_path=Path(directory) / "history.json", launcher_progress=None)
+                    app.snapshot = Snapshot(
+                        connected=True,
+                        status="Печать" if language == "ru" else "PRINTING",
+                        job=job,
+                        progress=45,
+                        remaining="01:23:45",
+                        nozzle="220°C",
+                        bed="60°C",
+                    )
+                    app._update_accessible_summary()
+                    title, _hint = app._job_header(app.snapshot)
+                    self.assertEqual(title, job)
+                    self.assertIn(job, app.area.get_accessible().get_description())
+
+                    app.update_camera(frame)
+                    app._drain_updates()
+                    self.assertEqual(app._camera_resolution, (16, 9))
+                    self.assertEqual((app._camera_pixbuf.get_width(), app._camera_pixbuf.get_height()), (460, 259))
+                    self.assertEqual(app._camera_pixbuf_offset, (0, 0))
+                    app.close()
+
 
 if __name__ == "__main__":
     unittest.main()

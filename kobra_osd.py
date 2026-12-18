@@ -2436,6 +2436,7 @@ class GtkOSD:
         anchor: str = "nw",
         width: int | None = None,
         align_center: bool = False,
+        ellipsize_mode: Any | None = None,
     ) -> None:
         layout = self.area.create_pango_layout(str(text))
         description = layout.get_font_description()
@@ -2448,7 +2449,7 @@ class GtkOSD:
         layout.set_font_description(description)
         if width is not None:
             layout.set_width(width * self.Pango.SCALE)
-            layout.set_ellipsize(self.Pango.EllipsizeMode.END)
+            layout.set_ellipsize(self.Pango.EllipsizeMode.END if ellipsize_mode is None else ellipsize_mode)
             if align_center:
                 layout.set_alignment(self.Pango.Alignment.CENTER)
         pixel_width, pixel_height = layout.get_pixel_size()
@@ -3027,7 +3028,16 @@ class GtkOSD:
         )
         self._text(cr, status_text, *self.G.STATUS_CENTER, 9, status_color, bold=True, anchor="center")
         job_title, job_hint = self._job_header(snapshot)
-        self._text(cr, job_title, *self.G.JOB, 14, self.TEXT, bold=True, width=450)
+        self._text(
+            cr,
+            job_title,
+            *self.G.JOB,
+            14,
+            self.TEXT,
+            bold=True,
+            width=450,
+            ellipsize_mode=self.Pango.EllipsizeMode.MIDDLE,
+        )
         partial_stale = self._critical_telemetry_stale()
         self._text(cr, job_hint, *self.G.META, 10, self.MUTED, width=260 if partial_stale else 306)
         freshness, freshness_color = self._update_freshness()

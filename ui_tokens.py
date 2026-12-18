@@ -414,9 +414,11 @@ class OSD:
 
     @staticmethod
     def _fit_job(job: str) -> str:
-        if len(job) <= 44:
+        # Bound pathological filenames before handing them to Pango. Ordinary
+        # titles are ellipsized by the renderer using its actual font metrics.
+        if len(job) <= 128:
             return job
-        return f"{job[:27]}…{job[-16:]}"
+        return f"{job[:64]}{job[-64:]}"
 
 
 @dataclass(frozen=True)
