@@ -194,6 +194,8 @@ class GtkPrintHistory:
         self.chart = self.Gtk.DrawingArea()
         self.chart.set_size_request(-1, 232)
         self.chart.connect("draw", self._draw_history)
+        self.chart.set_has_tooltip(True)
+        self.chart.connect("query-tooltip", self._history_chart_tooltip)
         self.chart.get_accessible().set_name(owner.labels["history_analytics"])
         chart_content.pack_start(self.chart, False, False, 0)
         self.chart_text_summary = self.Gtk.Label(xalign=0, yalign=0)
@@ -310,8 +312,10 @@ class GtkPrintHistory:
         days, hours, minutes, seconds = match.groups()
         return int(days or 0) * 86400 + int(hours) * 3600 + int(minutes) * 60 + int(seconds)
 
-    def _format_chart_accessible_summary(self, records: list[PrintRecord]) -> str:
-        parsed: list[tuple[PrintRecord, datetime.date | None, int | None, float | None, str | None]] = []
+    def _parse_chart_records(
+        self, records: list[PrintRecord]
+    ) -> list[tuple[PrintRecord, datetime.date | None, int | None, float | None, str | None]]:
+        parsed = []
         for record in records:
             try:
                 day = datetime.fromisoformat(record.completed_at).astimezone().date()
@@ -324,6 +328,10 @@ class GtkPrintHistory:
             if unit not in {"g", "mm"}:
                 unit = None
             parsed.append((record, day, duration_seconds, usage if unit else None, unit))
+        return parsed
+
+    def _format_chart_accessible_summary(self, records: list[PrintRecord]) -> str:
+        parsed = self._parse_chart_records(records)
         dated_days = [item[1] for item in parsed if item[1] is not None]
         if not dated_days:
             return self.owner.labels["history_chart_empty"]
@@ -522,20 +530,7 @@ class GtkPrintHistory:
         cr.set_source_rgba(*self.owner._hex_rgba(self.owner.PANEL))
         cr.rectangle(0, 0, width, height)
         cr.fill()
-        records = self.owner.history_store.records
-        parsed: list[tuple[PrintRecord, datetime.date | None, int | None, float | None, str | None]] = []
-        for record in records:
-            try:
-                day = datetime.fromisoformat(record.completed_at).astimezone().date()
-            except ValueError:
-                day = None
-            seconds = self._duration_seconds(record.print_time)
-            usage_match = re.search(r"\d+(?:\.\d+)?", record.material_usage)
-            usage = float(usage_match.group()) if usage_match else None
-            unit = record.material_usage_unit.lower()
-            if unit not in {"g", "mm"}:
-                unit = None
-            parsed.append((record, day, seconds, usage if unit else None, unit))
+        parsed = self._parse_chart_records(self.owner.history_store.records)
         dated = [item[1] for item in parsed if item[1] is not None]
         if not dated:
             self._history_chart_text(area, cr, self.owner.labels["history_chart_empty"], 10, height / 2)
@@ -620,6 +615,64 @@ class GtkPrintHistory:
                         area, cr, day.strftime("%m-%d"), x, chart_bottom + 1, size=8, centered=True
                     )
         return False
+
+    def _history_chart_tooltip(self, area: Any, x: int, y: int, keyboard_mode: bool, tooltip: Any) -> bool:
+        if keyboard_mode:
+            return False
+        width = area.get_allocated_width()
+        plot_left, plot_right = 122, width - 18
+        if plot_right <= plot_left:
+            return False
+        row_height = 56
+        row = int(y // row_height)
+        row_top = row * row_height
+        chart_top, chart_bottom = row_top + 22, row_top + row_height - 12
+        if row not in range(4) or not chart_top <= y <= chart_bottom or not plot_left <= x < plot_right:
+            return False
+
+        parsed = self._parse_chart_records(self.owner.history_store.records)
+        dated = [item[1] for item in parsed if item[1] is not None]
+        if not dated:
+            return False
+        days = self._chart_days(max(dated))
+        step = (plot_right - plot_left) / len(days)
+        day_index = min(len(days) - 1, int((x - plot_left) / step))
+        day = days[day_index]
+        subset = [item for item in parsed if item[1] == day]
+
+        if row == 0:
+            counts = {
+                outcome: sum(item[0].outcome == outcome for item in subset)
+                for outcome in ("completed", "cancelled", "failed")
+            }
+            text = self.owner.labels["history_chart_tooltip_jobs"].format(
+                date=day.isoformat(),
+                jobs=len(subset),
+                completed=counts["completed"],
+                cancelled=counts["cancelled"],
+                failed=counts["failed"],
+            )
+        elif row == 1:
+            values = [item[2] for item in subset if item[2] is not None]
+            average = (
+                f"{sum(values) / len(values) / 60:.1f} {self.owner.labels['history_chart_minute_unit']}"
+                if values
+                else "—"
+            )
+            text = self.owner.labels["history_chart_tooltip_duration"].format(
+                date=day.isoformat(), value=average, known=len(values), total=len(subset)
+            )
+        else:
+            unit = "g" if row == 2 else "mm"
+            values = [item[3] for item in subset if item[3] is not None and item[4] == unit]
+            value = f"{sum(values):.1f}" if values else "—"
+            key = "history_chart_tooltip_grams" if row == 2 else "history_chart_tooltip_mm"
+            text = self.owner.labels[key].format(
+                date=day.isoformat(), value=value, known=len(values), total=len(subset)
+            )
+
+        tooltip.set_text(text)
+        return True
 
     @classmethod
     def _chart_days(cls, last_day: datetime.date) -> list[datetime.date]:
