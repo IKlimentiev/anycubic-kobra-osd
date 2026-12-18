@@ -1295,7 +1295,13 @@ GTK-снимки и пассивные LAN-проверки описаны вы�
   job публикации.
 - [ ] Подтвердить GitHub-hosted CI и upload-artifact после push. В `act` CI
   прошёл на Python 3.13/3.14 и release build прошёл до upload; локальный
-  artifact server не поддерживает поле `mime_type` текущего pinned action.
+  artifact server не совместим с текущими `upload-artifact@v7` и
+  `download-artifact@v8`: [issue #6114 в act](https://github.com/nektos/act/issues/6114)
+  описывает неподдерживаемое поле `mime_type` и ошибку проверки подписи blob.
+  В pinned [v7.0.2 action metadata](https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/action.yml)
+  подтверждены используемые workflow inputs `compression-level` и
+  `if-no-files-found`; это проверяет конфигурацию action, но не заменяет
+  успешный hosted upload и передачу wheel между jobs.
 - [ ] Проверить Cloud media bridge с совместимым Anycubic signalling provider
   и аккаунтом. Установленный SDK camera-signalling API не предоставляет;
   community-проект [hass-anycubic](https://github.com/Nino6689/hass-anycubic)
