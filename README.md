@@ -468,6 +468,21 @@ URL камеры; нужен `ffmpeg`):
 .venv/bin/kobra-osd --camera-snapshot snapshot.png --camera-url 'http://192.168.1.50:18088/?action=stream'
 ```
 
+With LAN camera preview enabled, the **Timelapse** control arms capture for the
+current or next observed print. It finalizes when the job ends and stops after
+45 seconds without camera frames. The **Videos** control opens finished MP4
+files in the system player or deletes them. Temporary frames stay outside print
+history and are compressed before staging. A restart removes artifacts from
+exited OSD processes without touching another active OSD window. Videos live in
+`$XDG_DATA_HOME/kobra-osd/timelapses` (usually
+`~/.local/share/kobra-osd/timelapses`). Settings, CLI flags, and environment
+variables configure a 5–60 second frame interval and a total 256 MB–2 GB library
+limit; the recorder also preserves 128 MB of free disk space.
+
+```bash
+.venv/bin/kobra-osd --camera --timelapse-interval 20 --timelapse-max-mb 1024
+```
+
 Несколько принтеров в LAN-режиме можно наблюдать отдельными окнами. Дополнительный
 IP разрешается указать несколько раз; для каждого устройства ведётся отдельная
 история:
@@ -633,7 +648,8 @@ OSD, не списывается автоматически: начало так
 Поддерживаются переменные окружения `KOBRA_MODE`, `KOBRA_IP`,
 `KOBRA_GEOMETRY`, `KOBRA_OPACITY`, `KOBRA_POLL`, `KOBRA_SAVE_WINDOW_POSITION`,
 `KOBRA_FULLSCREEN`,
-`KOBRA_CAMERA`, `KOBRA_CAMERA_URL`, `KOBRA_LANGUAGE`, `KOBRA_LOG_LEVEL` и
+`KOBRA_CAMERA`, `KOBRA_CAMERA_URL`, `KOBRA_TIMELAPSE_INTERVAL_SECONDS`,
+`KOBRA_TIMELAPSE_MAX_MB`, `KOBRA_LANGUAGE`, `KOBRA_LOG_LEVEL` и
 `KOBRA_SPOOL_LOW_THRESHOLD_GRAMS`. Для Cloud используются
 `ANYCUBIC_CLOUD_TOKEN`, `ANYCUBIC_CLOUD_AUTH_MODE`, `ANYCUBIC_CLOUD_REGION`,
 `ANYCUBIC_CLOUD_PRINTER_ID` и `ANYCUBIC_CLOUD_PRINTER_NAME`.
@@ -719,6 +735,25 @@ IP можно задать через `KOBRA_IP`. URL камеры можно п
 пределы OSD: меньший кадр или FPS исходного потока не увеличиваются. Плашка в
 углу видео показывает размер декодированного кадра и фактическую частоту
 обновления превью.
+
+При включённом LAN-превью строка **Таймлапс** явно запускает захват для текущей
+или следующей наблюдаемой печати. Он завершается с итогом задания, прерывается
+после 45 секунд без кадров камеры, а кнопку **Видео** можно использовать для
+открытия готового MP4 в системном проигрывателе или удаления. Кадры хранятся во
+временной папке отдельно от истории и сжимаются до сохранения. После перезапуска
+очищаются только артефакты завершившихся процессов OSD, не затрагивая другие
+активные окна. Готовые видео находятся в
+`$XDG_DATA_HOME/kobra-osd/timelapses` (обычно
+`~/.local/share/kobra-osd/timelapses`). Настройки задают интервал 5–60 секунд,
+общую квоту 256 МБ–2 ГБ и резерв свободного места 128 МБ. Удалите старые видео
+в окне **Видео**, чтобы освободить квоту.
+
+Интервал и квоту можно задать при запуске или через соответствующие переменные
+окружения:
+
+```bash
+.venv/bin/kobra-osd --camera --timelapse-interval 20 --timelapse-max-mb 1024
+```
 
 ```bash
 .venv/bin/python kobra_osd.py --ip 192.168.1.50 --geometry 520x470+2560+40

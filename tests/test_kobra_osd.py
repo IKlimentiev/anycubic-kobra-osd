@@ -1074,6 +1074,22 @@ class FormattingTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             config_from_mapping({"camera_url": "file:///tmp/camera"})
 
+    def test_timelapse_settings_have_bounded_defaults_and_environment_overrides(self):
+        self.assertEqual(config_from_mapping({}).camera_timelapse_interval_seconds, 10)
+        self.assertEqual(config_from_mapping({}).camera_timelapse_max_mb, 512)
+        with self.assertRaises(ValueError):
+            config_from_mapping({"camera_timelapse_interval_seconds": 7})
+        with self.assertRaises(ValueError):
+            config_from_mapping({"camera_timelapse_max_mb": 128})
+        environment = {
+            "KOBRA_TIMELAPSE_INTERVAL_SECONDS": "30",
+            "KOBRA_TIMELAPSE_MAX_MB": "1024",
+        }
+        with patch.dict("os.environ", environment, clear=False):
+            args = build_parser({}).parse_args([])
+        self.assertEqual(args.camera_timelapse_interval_seconds, 30)
+        self.assertEqual(args.camera_timelapse_max_mb, 1024)
+
     def test_invalid_camera_url_is_not_written_to_logs(self):
         secret_url = "file://camera-user:camera-password@printer/live"
         with patch.dict("os.environ", {"KOBRA_CAMERA_URL": secret_url}, clear=False):

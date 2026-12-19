@@ -64,6 +64,7 @@ from domain import (
 )
 from localization import UI_TEXT, settings_text
 from gtk_record_views import GtkPrintHistory, GtkSpoolCatalog, GtkTelemetryDetails
+from gtk_timelapse import GtkTimelapseLibrary
 from maintenance import maintenance_status, observe_print
 from material_drying import (
     list_drying_reminders,
@@ -88,6 +89,7 @@ from telemetry_timeline import (
     read_completed_timelines,
     timeline_path as default_timeline_path,
 )
+from timelapse import TimelapseManager
 from ui_tokens import GridRect, OSD, ThemePalette
 from window_platform import is_wayland_session, move_window, request_keep_above
 
@@ -478,6 +480,8 @@ class GtkSettingsDialog:
             "camera": bool(owner.args.camera),
             "save_window_position": bool(getattr(owner.args, "save_window_position", True)),
             "camera_quality": getattr(owner.args, "camera_quality", "high"),
+            "camera_timelapse_interval_seconds": str(getattr(owner.args, "camera_timelapse_interval_seconds", 10)),
+            "camera_timelapse_max_mb": str(getattr(owner.args, "camera_timelapse_max_mb", 512)),
             "history_retention_days": str(getattr(owner.args, "history_retention_days", 180)),
             "telemetry_retention_days": str(getattr(owner.args, "telemetry_retention_days", 30)),
             "telemetry_max_mb": str(getattr(owner.args, "telemetry_max_mb", 32)),
@@ -518,7 +522,8 @@ class GtkSettingsDialog:
         label = self.Gtk.Label(label=text, xalign=0)
         label.get_style_context().add_class("kobra-muted" if muted else "kobra-form-label")
         if muted:
-            content_width = self.WIDTH - 2 * self.G.OUTER - 2 * self.G.SETTINGS_MARGIN
+            # Keep GTK's two 1 px X11 edge pixels inside the 640 px form width.
+            content_width = self.WIDTH - 2 * self.G.OUTER - 2 * self.G.SETTINGS_MARGIN - 2
             label.set_line_wrap(True)
             label.set_max_width_chars(max(1, content_width // 14))
             label.set_size_request(content_width, -1)
@@ -732,6 +737,16 @@ class GtkSettingsDialog:
             tuple((quality, self.text[f"camera_quality_{quality}"]) for quality in ("economy", "balanced", "high")),
         )
         row = self._row(body, row, self.text["camera_quality"], camera_quality, self._lan_visibility)
+        timelapse_interval = self._combo(
+            "camera_timelapse_interval_seconds",
+            tuple((str(seconds), self.text[f"timelapse_interval_{seconds}"]) for seconds in (5, 10, 20, 30, 60)),
+        )
+        row = self._row(body, row, self.text["timelapse_interval"], timelapse_interval, self._lan_visibility)
+        timelapse_limit = self._combo(
+            "camera_timelapse_max_mb",
+            tuple((str(size), self.text[f"timelapse_limit_{size}_mb"]) for size in (256, 512, 1024, 2048)),
+        )
+        row = self._row(body, row, self.text["timelapse_limit"], timelapse_limit, self._lan_visibility)
 
         self._advanced_button = self.Gtk.Button(label=f"{self.text['advanced']}  ▸")
         self._advanced_button.get_style_context().add_class("kobra-advanced")
@@ -1157,9 +1172,12 @@ class GtkSettingsDialog:
             if self._advanced_open
             else self.G.SETTINGS_HEIGHTS[0]
         )
-        self.window.set_default_size(self.WIDTH, height)
-        self.window.resize(self.WIDTH, height)
-        self.window.set_size_request(self.WIDTH, height)
+        # GTK's undecorated X11 surface includes a 1 px shadow on each side;
+        # leave those pixels outside the 640 px settings-form contract.
+        window_width = self.WIDTH - 2
+        self.window.set_default_size(window_width, height)
+        self.window.resize(window_width, height)
+        self.window.set_size_request(window_width, height)
         if self.owner.window.get_window() is not None:
             ox, oy = self.owner.window.get_position()
             display = self.Gdk.Display.get_default()
@@ -1407,6 +1425,10 @@ class GtkSettingsDialog:
             "camera": self._check_camera.get_active() if mode == "lan" else False,
             "save_window_position": self._check_save_window_position.get_active(),
             "camera_quality": self._combos["camera_quality"].get_active_id() or "high",
+            "camera_timelapse_interval_seconds": int(
+                self._combos["camera_timelapse_interval_seconds"].get_active_id() or "10"
+            ),
+            "camera_timelapse_max_mb": int(self._combos["camera_timelapse_max_mb"].get_active_id() or "512"),
             "notifications": self._check_notifications.get_active(),
             "notify_job_events": self._alert_checks["notify_job_events"].get_active(),
             "notify_long_pause": self._alert_checks["notify_long_pause"].get_active(),
@@ -1500,6 +1522,7 @@ class GtkOSD:
         telemetry_path: Path | None = None,
         annotation_path: Path | None = None,
         attachment_dir: Path | None = None,
+        timelapse_dir: Path | None = None,
         launcher_progress: Any = _AUTO_LAUNCHER_PROGRESS,
         start_hidden: bool = False,
         fleet_managed: bool = False,
@@ -1515,6 +1538,7 @@ class GtkOSD:
         )
         self._taskbar_progress_value: int | None = None
         self.args = args
+        self._timelapse_directory = timelapse_dir
         self._fleet_managed = fleet_managed
         self._fleet_overview: Any = None
         self.language = args.language
@@ -1554,6 +1578,7 @@ class GtkOSD:
         self.details_window: Any = None
         self.history_window: Any = None
         self.timeline_window: Any = None
+        self.timelapse_window: Any = None
         self.spools_window: Any = None
         self._closing = False
         self._window_position_tracking = False
@@ -1624,6 +1649,16 @@ class GtkOSD:
             assignment_provider=lambda: spool_assignment_snapshot(printer_key=self._printer_storage_scope()),
             checkpoint=self.history_store.active_session_checkpoint(),
         )
+        self.timelapse_manager = None
+        if getattr(args, "mode", "lan") == "lan" and bool(getattr(args, "camera", False)):
+            try:
+                self.timelapse_manager = TimelapseManager(
+                    timelapse_dir,
+                    interval_seconds=int(getattr(args, "camera_timelapse_interval_seconds", 10)),
+                    max_mb=int(getattr(args, "camera_timelapse_max_mb", 512)),
+                )
+            except OSError as exc:
+                LOGGER.warning("Cannot initialize local timelapse storage (%s)", type(exc).__name__)
         self.timeline_tracker = TelemetryTimelineTracker()
         self.area = self.Gtk.DrawingArea()
         self.area.set_size_request(self.WIDTH, self._area_height)
@@ -1834,6 +1869,9 @@ class GtkOSD:
     def _tick_draw(self) -> bool:
         if self._closing:
             return False
+        if self.timelapse_manager is not None:
+            self.timelapse_manager.tick()
+            self._update_accessible_controls()
         self._eta_display = self._eta_estimator.estimate(
             self.snapshot,
             now=time.monotonic(),
@@ -1928,8 +1966,30 @@ class GtkOSD:
         self._camera_accessible_button = self._add_accessible_control(
             "camera", self.labels["camera_hide"], camera_rect, lambda *_args: self._toggle_camera_visibility()
         )
+        self._timelapse_accessible_button = self._add_accessible_control(
+            "timelapse",
+            self.labels["timelapse_button_idle"],
+            GridRect(self.G.CONTENT_X + 210, self.G.CAMERA_HINT_Y, 175, 20),
+            lambda *_args: self._toggle_timelapse(),
+        )
+        self._timelapse_files_accessible_button = self._add_accessible_control(
+            "timelapse-files",
+            self.labels["timelapse_library_title"],
+            GridRect(self.G.CONTENT_X + 390, self.G.CAMERA_HINT_Y, 90, 20),
+            lambda *_args: self.open_timelapse_library(),
+        )
         self._accessible_focus_order = [
-            self._accessible_controls[key] for key in ("controls", "history", "settings", "details", "close", "camera")
+            self._accessible_controls[key]
+            for key in (
+                "controls",
+                "history",
+                "settings",
+                "details",
+                "close",
+                "camera",
+                "timelapse",
+                "timelapse-files",
+            )
         ]
         self._update_accessible_controls()
 
@@ -1956,6 +2016,8 @@ class GtkOSD:
             ("details", self.G.STATUS),
             ("close", self.G.CLOSE_HIT),
             ("camera", GridRect(self.G.CONTENT_X, camera_hint_y, 200, 20)),
+            ("timelapse", GridRect(self.G.CONTENT_X + 210, camera_hint_y, 175, 20)),
+            ("timelapse-files", GridRect(self.G.CONTENT_X + 390, camera_hint_y, 90, 20)),
         ):
             button = self._accessible_controls[key]
             button.set_size_request(rect.width, rect.height)
@@ -1979,6 +2041,50 @@ class GtkOSD:
         camera_visible = bool(self.args.camera)
         self._camera_accessible_button.set_no_show_all(not camera_visible)
         self._camera_accessible_button.set_visible(camera_visible)
+        manager = self.timelapse_manager
+        timelapse_available = bool(
+            manager is not None and getattr(self.args, "mode", "lan") == "lan" and getattr(self.args, "camera", False)
+        )
+        status = manager.status() if timelapse_available and manager is not None else None
+        label = self._timelapse_label(status) if status is not None else self.labels["timelapse_button_idle"]
+        for button, accessible_label in (
+            (self._timelapse_accessible_button, label),
+            (self._timelapse_files_accessible_button, self.labels["timelapse_library_title"]),
+        ):
+            button.set_tooltip_text(accessible_label)
+            button.get_accessible().set_name(accessible_label)
+            button.set_no_show_all(not timelapse_available)
+            button.set_visible(timelapse_available)
+
+    def _timelapse_label(self, status: Any) -> str:
+        state = str(getattr(status, "state", "idle"))
+        if state == "recording":
+            return self.labels["timelapse_button_recording"].format(frames=getattr(status, "frames", 0))
+        return self.labels.get(f"timelapse_button_{state}", self.labels["timelapse_button_idle"])
+
+    def _toggle_timelapse(self, *_args: Any) -> None:
+        manager = self.timelapse_manager
+        if manager is None:
+            return
+        state = manager.status().state
+        if state in {"armed", "recording"}:
+            manager.disarm()
+        else:
+            with self._history_lock:
+                session_id = self.history_tracker.active_session_id
+                active = PrintHistoryTracker._is_active(self.snapshot)
+                job = str(self.snapshot.job or "")
+            manager.arm(session_id=session_id if active else "", job=job if active else "")
+        self._update_accessible_controls()
+        self.area.queue_draw()
+
+    def open_timelapse_library(self, *_args: Any) -> None:
+        if self.timelapse_manager is None:
+            return
+        if self.timelapse_window is not None:
+            self.timelapse_window.present()
+            return
+        GtkTimelapseLibrary(self, self.timelapse_manager)
 
     def _update_accessible_summary(self) -> None:
         accessible = self.area.get_accessible()
@@ -2204,6 +2310,14 @@ class GtkOSD:
                 usage_source=self.args.mode,
                 identity_scope=printer_scope,
             )
+            timelapse_manager = getattr(self, "timelapse_manager", None)
+            if timelapse_manager is not None:
+                timelapse_manager.observe(
+                    active=PrintHistoryTracker._is_active(snapshot),
+                    session_id=self.history_tracker.active_session_id,
+                    job=str(snapshot.job or ""),
+                    completed_record=completed_print,
+                )
             timeline_tracker = getattr(self, "timeline_tracker", None)
             timeline_updates: list[Any] = []
             timeline_recovery = self.history_tracker.take_timeline_recovery()
@@ -2320,6 +2434,8 @@ class GtkOSD:
         return True
 
     def update_camera(self, frame: bytes) -> None:
+        if self.timelapse_manager is not None:
+            self.timelapse_manager.offer_frame(frame)
         try:
             self._camera_frames.put_nowait(frame)
         except queue.Full:
@@ -4035,6 +4151,42 @@ class GtkOSD:
                 hint = self.labels["camera_show"]
                 hint_color = self.MUTED
             self._text(cr, hint, self.G.CONTENT_X, camera_hint_y, 8, hint_color, bold=True)
+            if self.timelapse_manager is not None and getattr(self.args, "mode", "lan") == "lan":
+                timelapse_status = self.timelapse_manager.status()
+                state = timelapse_status.state
+                if state == "recording":
+                    label = self.labels["timelapse_button_recording"].format(frames=timelapse_status.frames)
+                else:
+                    label = self.labels.get(f"timelapse_button_{state}", self.labels["timelapse_button_idle"])
+                if state in {"armed", "recording", "finalizing"}:
+                    label_color = self.AMBER
+                elif state == "complete":
+                    label_color = self.GREEN
+                elif state in {"interrupted", "camera_outage", "limit", "disk_full", "error"}:
+                    label_color = self.RED
+                else:
+                    label_color = self.MUTED
+                self._text(
+                    cr,
+                    label,
+                    self.G.CONTENT_X + 210,
+                    camera_hint_y,
+                    8,
+                    label_color,
+                    bold=True,
+                    width=165,
+                )
+                files_label = self.labels["timelapse_files_button"].format(count=len(self.timelapse_manager.videos()))
+                self._text(
+                    cr,
+                    files_label,
+                    self.G.CONTENT_X + 390,
+                    camera_hint_y,
+                    8,
+                    self.MUTED,
+                    bold=True,
+                    width=90,
+                )
             if self._camera_visible:
                 cr.save()
                 self._rounded_path(cr, camera.x, camera.y, camera.width, camera.height, self.CARD_RADIUS)
@@ -4468,6 +4620,21 @@ class GtkOSD:
         self._stop_workers()
         for key, value in values.items():
             setattr(self.args, key, value)
+        if (
+            self.timelapse_manager is None
+            and getattr(self.args, "mode", "lan") == "lan"
+            and bool(getattr(self.args, "camera", False))
+        ):
+            try:
+                self.timelapse_manager = TimelapseManager(
+                    self._timelapse_directory,
+                    interval_seconds=self.args.camera_timelapse_interval_seconds,
+                    max_mb=self.args.camera_timelapse_max_mb,
+                )
+            except OSError as exc:
+                LOGGER.warning("Cannot initialize local timelapse storage (%s)", type(exc).__name__)
+        elif self.timelapse_manager is not None and not bool(getattr(self.args, "camera", False)):
+            self.timelapse_manager.disarm()
         self.language = self.args.language
         self.labels = UI_TEXT[self.language]
         self._update_accessible_controls()
@@ -4480,6 +4647,11 @@ class GtkOSD:
             retention_days=self.args.telemetry_retention_days,
             max_mb=self.args.telemetry_max_mb,
         )
+        if self.timelapse_manager is not None:
+            self.timelapse_manager.reconfigure(
+                interval_seconds=self.args.camera_timelapse_interval_seconds,
+                max_mb=self.args.camera_timelapse_max_mb,
+            )
         self.window.set_property("opacity", self.args.opacity)
         self._area_height = -1
         self._sync_display_size()
@@ -4538,7 +4710,12 @@ class GtkOSD:
         if self.spools_window is not None:
             self.spools_window.destroy()
             self.spools_window = None
+        if self.timelapse_window is not None:
+            self.timelapse_window.destroy()
+            self.timelapse_window = None
         self._stop_workers()
+        if self.timelapse_manager is not None:
+            self.timelapse_manager.close()
         self._desktop_theme.close()
         self.window.destroy()
         type(self)._instances = max(0, type(self)._instances - 1)

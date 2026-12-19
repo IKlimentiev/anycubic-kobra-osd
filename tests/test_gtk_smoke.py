@@ -72,6 +72,8 @@ class GtkSmokeTests(unittest.TestCase):
                 )
                 settings = GtkSettingsDialog(app)
                 self.assertEqual(settings.text["save"], expected)
+                self.assertEqual(settings._combos["camera_timelapse_interval_seconds"].get_active_id(), "10")
+                self.assertEqual(settings._combos["camera_timelapse_max_mb"].get_active_id(), "512")
                 self.assertTrue(settings._mode_buttons["lan"].get_active())
                 self.assertFalse(settings._mode_buttons["cloud"].get_active())
                 previews = []
@@ -130,7 +132,11 @@ class GtkSmokeTests(unittest.TestCase):
         with TemporaryDirectory() as directory, patch.object(GtkOSD, "_start_workers", lambda _self: None):
             args = self._args("en")
             args.camera = True
-            app = GtkOSD(args, history_path=Path(directory) / "history.sqlite3")
+            app = GtkOSD(
+                args,
+                history_path=Path(directory) / "history.sqlite3",
+                timelapse_dir=Path(directory) / "timelapses",
+            )
             app.snapshot = Snapshot(
                 connected=True,
                 status="PRINTING",
@@ -156,6 +162,15 @@ class GtkSmokeTests(unittest.TestCase):
             self.assertIn("ACE PRO 1", description)
             self.assertIn("Slot 3 selected", description)
             self.assertTrue(app._accessible_controls["history"].get_can_focus())
+            self.assertTrue(app._timelapse_accessible_button.get_visible())
+            app._timelapse_accessible_button.clicked()
+            self.assertEqual(app.timelapse_manager.status().state, "armed")
+            self.assertEqual(
+                app._timelapse_accessible_button.get_accessible().get_name(),
+                UI_TEXT["en"]["timelapse_button_armed"],
+            )
+            app._timelapse_accessible_button.clicked()
+            self.assertEqual(app.timelapse_manager.status().state, "idle")
             tab_event = SimpleNamespace(keyval=app.Gdk.KEY_Tab, state=0)
             app._key_press(app.window, tab_event)
             self.assertIs(app.window.get_focus(), app._accessible_controls["controls"])
@@ -197,7 +212,12 @@ class GtkSmokeTests(unittest.TestCase):
                     args = self._args(language)
                     args.camera = True
                     args.notifications = False
-                    app = GtkOSD(args, history_path=Path(directory) / "history.json", launcher_progress=None)
+                    app = GtkOSD(
+                        args,
+                        history_path=Path(directory) / "history.json",
+                        launcher_progress=None,
+                        timelapse_dir=Path(directory) / "timelapses",
+                    )
                     app.snapshot = Snapshot(
                         connected=True,
                         status="Печать" if language == "ru" else "PRINTING",

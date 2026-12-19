@@ -340,6 +340,22 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         default=default("camera_quality", "high"),
         help="ограничение качества превью: экономичное, сбалансированное или высокое",
     )
+    parser.add_argument(
+        "--timelapse-interval",
+        dest="camera_timelapse_interval_seconds",
+        type=int,
+        choices=(5, 10, 20, 30, 60),
+        default=default("camera_timelapse_interval_seconds", 10),
+        help="интервал кадров для локального LAN-таймлапса, секунд",
+    )
+    parser.add_argument(
+        "--timelapse-max-mb",
+        dest="camera_timelapse_max_mb",
+        type=int,
+        choices=(256, 512, 1024, 2048),
+        default=default("camera_timelapse_max_mb", 512),
+        help="общий лимит локальных MP4-таймлапсов, МБ",
+    )
     parser.add_argument("--opacity", type=float, default=default("opacity", 0.94))
     parser.add_argument("--poll", type=int, default=default("poll", 15))
     parser.add_argument(

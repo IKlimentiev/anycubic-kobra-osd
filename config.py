@@ -33,6 +33,8 @@ class AppConfig:
     cloud_printer_name: str | None = None
     camera_url: str = ""
     camera_quality: str = "high"
+    camera_timelapse_interval_seconds: int = 10
+    camera_timelapse_max_mb: int = 512
     geometry: str = "520x470+20+20"
     opacity: float = 0.94
     poll: int = 15
@@ -70,6 +72,8 @@ ENVIRONMENT_KEYS = {
     "cloud_printer_name": "ANYCUBIC_CLOUD_PRINTER_NAME",
     "camera_url": "KOBRA_CAMERA_URL",
     "camera_quality": "KOBRA_CAMERA_QUALITY",
+    "camera_timelapse_interval_seconds": "KOBRA_TIMELAPSE_INTERVAL_SECONDS",
+    "camera_timelapse_max_mb": "KOBRA_TIMELAPSE_MAX_MB",
     "geometry": "KOBRA_GEOMETRY",
     "opacity": "KOBRA_OPACITY",
     "poll": "KOBRA_POLL",
@@ -183,6 +187,16 @@ def coerce_setting(key: str, value: Any) -> Any:
         if result not in {8, 16, 32, 64}:
             raise ValueError("telemetry storage limit must be 8, 16, 32, or 64 MB")
         return result
+    if key == "camera_timelapse_interval_seconds":
+        interval = _int_value(value, minimum=5, maximum=60)
+        if interval not in {5, 10, 20, 30, 60}:
+            raise ValueError("timelapse interval must be 5, 10, 20, 30, or 60 seconds")
+        return interval
+    if key == "camera_timelapse_max_mb":
+        storage_limit = _int_value(value, minimum=256, maximum=2048)
+        if storage_limit not in {256, 512, 1024, 2048}:
+            raise ValueError("timelapse storage limit must be 256, 512, 1024, or 2048 MB")
+        return storage_limit
     if key == "alert_pause_minutes":
         result = _int_value(value, minimum=1, maximum=120)
         if result not in {5, 10, 15, 30, 60, 120}:

@@ -78,7 +78,7 @@ def test_read_only_cli_action_does_not_load_gtk_frontend(monkeypatch, capsys):
     monkeypatch.setattr(cli, "default_timeline_path", lambda: Path("unused.sqlite3"))
     monkeypatch.setitem(sys.modules, "kobra_osd", None)
 
-    cli.main()
+    cli.main(read_timelines=lambda _path: ())
 
     assert '"completed_jobs": 0' in capsys.readouterr().out
 

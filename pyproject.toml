@@ -114,10 +114,12 @@ py-modules = [
     "support_bundle",
     "telemetry",
     "telemetry_timeline",
+    "timelapse",
     "ui_tokens",
     "window_platform",
     "worker_runtime",
     "gtk_record_views",
+    "gtk_timelapse",
     "gtk_fleet_overview",
     "kobra_osd",
 ]
