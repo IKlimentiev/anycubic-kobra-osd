@@ -65,6 +65,7 @@ from domain import (
 from localization import UI_TEXT, settings_text
 from gtk_record_views import GtkPrintHistory, GtkSpoolCatalog, GtkTelemetryDetails
 from gtk_timelapse import GtkTimelapseLibrary
+from home_assistant_mqtt import HomeAssistantMqttPublisher, paho_available, stable_device_id
 from maintenance import maintenance_status, observe_print
 from material_drying import (
     list_drying_reminders,
@@ -487,6 +488,11 @@ class GtkSettingsDialog:
             "ntfy_server_url": str(getattr(owner.args, "ntfy_server_url", "https://ntfy.sh")),
             "ntfy_topic": str(getattr(owner.args, "ntfy_topic", "")),
             "ntfy_include_job_name": bool(getattr(owner.args, "ntfy_include_job_name", False)),
+            "ha_mqtt_enabled": bool(getattr(owner.args, "ha_mqtt_enabled", False)),
+            "ha_mqtt_host": str(getattr(owner.args, "ha_mqtt_host", "")),
+            "ha_mqtt_port": str(getattr(owner.args, "ha_mqtt_port", 1883)),
+            "ha_mqtt_username": str(getattr(owner.args, "ha_mqtt_username", "")),
+            "ha_mqtt_tls": bool(getattr(owner.args, "ha_mqtt_tls", False)),
             "history_retention_days": str(getattr(owner.args, "history_retention_days", 180)),
             "telemetry_retention_days": str(getattr(owner.args, "telemetry_retention_days", 30)),
             "telemetry_max_mb": str(getattr(owner.args, "telemetry_max_mb", 32)),
@@ -500,6 +506,7 @@ class GtkSettingsDialog:
         self._combos: dict[str, Any] = {}
         self._alert_checks: dict[str, Any] = {}
         self._ntfy_config_widgets: list[Any] = []
+        self._ha_mqtt_config_widgets: list[Any] = []
         self._lan_visibility: list[Any] = []
         self._cloud_visibility: list[Any] = []
         self._advanced_visibility: list[Any] = []
@@ -935,6 +942,53 @@ class GtkSettingsDialog:
         self._update_ntfy_sensitivity()
         row += 1
 
+        ha_mqtt_heading = self.Gtk.Label(label=self.text["ha_mqtt_section"], xalign=0)
+        ha_mqtt_heading.get_style_context().add_class("kobra-section")
+        self._advanced_visibility.append(ha_mqtt_heading)
+        body.attach(ha_mqtt_heading, 0, row, 2, 1)
+        row += 1
+        ha_mqtt_separator = self.Gtk.Separator(orientation=self.Gtk.Orientation.HORIZONTAL)
+        self._advanced_visibility.append(ha_mqtt_separator)
+        body.attach(ha_mqtt_separator, 0, row, 2, 1)
+        row += 1
+        ha_mqtt_enabled = self.Gtk.CheckButton(label=self.text["ha_mqtt_enable"])
+        ha_mqtt_enabled.set_active(self._vars["ha_mqtt_enabled"])
+        ha_mqtt_enabled.get_style_context().add_class("kobra-check")
+        ha_mqtt_enabled.connect("toggled", self._update_ha_mqtt_sensitivity)
+        self._check_ha_mqtt_enabled = ha_mqtt_enabled
+        self._advanced_visibility.append(ha_mqtt_enabled)
+        body.attach(ha_mqtt_enabled, 0, row, 2, 1)
+        row += 1
+        ha_mqtt_host = self._entry("ha_mqtt_host", self._vars["ha_mqtt_host"])
+        row = self._row(body, row, self.text["ha_mqtt_host"], ha_mqtt_host, self._advanced_visibility)
+        ha_mqtt_port = self._entry("ha_mqtt_port", self._vars["ha_mqtt_port"])
+        row = self._row(body, row, self.text["ha_mqtt_port"], ha_mqtt_port, self._advanced_visibility)
+        ha_mqtt_username = self._entry("ha_mqtt_username", self._vars["ha_mqtt_username"])
+        row = self._row(body, row, self.text["ha_mqtt_username"], ha_mqtt_username, self._advanced_visibility)
+        ha_mqtt_password = self._entry("ha_mqtt_password", "", password=True)
+        ha_mqtt_password.set_placeholder_text(self.text["ha_mqtt_password_hint"])
+        row = self._row(body, row, self.text["ha_mqtt_password"], ha_mqtt_password, self._advanced_visibility)
+        ha_mqtt_tls = self.Gtk.CheckButton(label=self.text["ha_mqtt_tls"])
+        ha_mqtt_tls.set_active(self._vars["ha_mqtt_tls"])
+        ha_mqtt_tls.get_style_context().add_class("kobra-check")
+        ha_mqtt_clear_password = self.Gtk.CheckButton(label=self.text["ha_mqtt_clear_password"])
+        ha_mqtt_clear_password.get_style_context().add_class("kobra-check")
+        ha_mqtt_clear_password.connect("toggled", self._update_ha_mqtt_sensitivity)
+        self._check_ha_mqtt_tls = ha_mqtt_tls
+        self._check_ha_mqtt_clear_password = ha_mqtt_clear_password
+        ha_mqtt_options = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=self.G.CONTROL_GAP)
+        ha_mqtt_options.pack_start(ha_mqtt_tls, False, False, 0)
+        ha_mqtt_options.pack_start(ha_mqtt_clear_password, False, False, 0)
+        self._ha_mqtt_config_widgets = [ha_mqtt_host, ha_mqtt_port, ha_mqtt_username, ha_mqtt_password, ha_mqtt_tls]
+        self._advanced_visibility.append(ha_mqtt_options)
+        body.attach(ha_mqtt_options, 1, row, 1, 1)
+        row += 1
+        ha_mqtt_hint = self._label(self.text["ha_mqtt_hint"], muted=True)
+        self._advanced_visibility.append(ha_mqtt_hint)
+        body.attach(ha_mqtt_hint, 0, row, 2, 1)
+        self._update_ha_mqtt_sensitivity()
+        row += 1
+
         data_heading = self.Gtk.Label(label=self.text["data_section"], xalign=0)
         data_heading.get_style_context().add_class("kobra-section")
         self._advanced_visibility.append(data_heading)
@@ -1222,6 +1276,15 @@ class GtkSettingsDialog:
             widget.set_sensitive(enabled)
         self._entries["ntfy_token"].set_sensitive(enabled and not clear_token)
 
+    def _update_ha_mqtt_sensitivity(self, *_args: Any) -> None:
+        enabled = bool(getattr(self, "_check_ha_mqtt_enabled", None) and self._check_ha_mqtt_enabled.get_active())
+        clear_password = bool(
+            getattr(self, "_check_ha_mqtt_clear_password", None) and self._check_ha_mqtt_clear_password.get_active()
+        )
+        for widget in self._ha_mqtt_config_widgets:
+            widget.set_sensitive(enabled)
+        self._entries["ha_mqtt_password"].set_sensitive(enabled and not clear_password)
+
     def _place(self) -> None:
         mode = self._vars.get("mode", "lan")
         height = (
@@ -1376,6 +1439,12 @@ class GtkSettingsDialog:
             "ntfy_topic",
             "ntfy_token",
             "ntfy_include_job_name",
+            "ha_mqtt_enabled",
+            "ha_mqtt_host",
+            "ha_mqtt_port",
+            "ha_mqtt_username",
+            "ha_mqtt_password",
+            "ha_mqtt_tls",
         }
         values = {key: getattr(self.owner.args, key) for key in CONFIG_KEYS if key not in profile_only_keys}
         values.update(
@@ -1505,6 +1574,17 @@ class GtkSettingsDialog:
                 else self._entries["ntfy_token"].get_text().strip() or str(getattr(self.owner.args, "ntfy_token", ""))
             ),
             "ntfy_include_job_name": self._check_ntfy_include_name.get_active(),
+            "ha_mqtt_enabled": self._check_ha_mqtt_enabled.get_active(),
+            "ha_mqtt_host": self._entries["ha_mqtt_host"].get_text().strip(),
+            "ha_mqtt_port": self._entries["ha_mqtt_port"].get_text().strip(),
+            "ha_mqtt_username": self._entries["ha_mqtt_username"].get_text().strip(),
+            "ha_mqtt_password": (
+                ""
+                if self._check_ha_mqtt_clear_password.get_active()
+                else self._entries["ha_mqtt_password"].get_text()
+                or str(getattr(self.owner.args, "ha_mqtt_password", ""))
+            ),
+            "ha_mqtt_tls": self._check_ha_mqtt_tls.get_active(),
             "notifications": self._check_notifications.get_active(),
             "notify_job_events": self._alert_checks["notify_job_events"].get_active(),
             "notify_long_pause": self._alert_checks["notify_long_pause"].get_active(),
@@ -1530,7 +1610,16 @@ class GtkSettingsDialog:
         try:
             self.owner.apply_settings(values)
         except (OSError, ValueError) as exc:
-            message = self.text["ntfy_secret_error"] if "ntfy" in str(exc).lower() else str(exc)
+            error_text = str(exc).lower()
+            message = (
+                self.text["ntfy_secret_error"]
+                if "ntfy" in error_text
+                else self.text["ha_mqtt_secret_error"]
+                if "home assistant mqtt password" in error_text
+                else self.text["ha_mqtt_dependency_error"]
+                if "paho-mqtt" in error_text
+                else str(exc)
+            )
             self._notice(self.text["notice_check"], message, "warning")
             return
         self.close()
@@ -1620,6 +1709,7 @@ class GtkOSD:
         self._taskbar_progress_value: int | None = None
         self.args = args
         self._ntfy_publisher = self._create_ntfy_publisher(args)
+        self._ha_mqtt_publisher = self._create_home_assistant_mqtt_publisher(args)
         self._timelapse_directory = timelapse_dir
         self._fleet_managed = fleet_managed
         self._fleet_overview: Any = None
@@ -2677,6 +2767,13 @@ class GtkOSD:
             self._last_camera_badge_refresh = badge_refresh_time
         if changed:
             self.area.queue_draw()
+        ha_mqtt_publisher = getattr(self, "_ha_mqtt_publisher", None)
+        if ha_mqtt_publisher is not None:
+            is_fresh = self._snapshot_is_fresh()
+            if latest is not None and is_fresh:
+                ha_mqtt_publisher.publish_snapshot(self.snapshot)
+            else:
+                ha_mqtt_publisher.set_fresh(is_fresh)
         return not self._closing
 
     def _keep_on_top(self) -> bool:
@@ -4730,12 +4827,51 @@ class GtkOSD:
             LOGGER.warning("Cannot configure ntfy publisher (%s)", type(exc).__name__)
             return None
 
+    def _home_assistant_device_id(self) -> str:
+        mode = str(getattr(self.args, "mode", "lan"))
+        if mode == "cloud":
+            identity = getattr(self.args, "cloud_printer_id", None) or getattr(self.args, "profile_id", "cloud")
+        else:
+            identity = getattr(self.args, "profile_id", "") or getattr(self.args, "ip", "") or "lan"
+        return stable_device_id(f"{mode}:{identity}")
+
+    def _create_home_assistant_mqtt_publisher(self, args: argparse.Namespace) -> HomeAssistantMqttPublisher | None:
+        if not bool(getattr(args, "ha_mqtt_enabled", False)):
+            return None
+        if not paho_available():
+            LOGGER.warning("Home Assistant MQTT is enabled but paho-mqtt is not installed")
+            return None
+        device_id = self._home_assistant_device_id()
+        try:
+            return HomeAssistantMqttPublisher(
+                host=str(getattr(args, "ha_mqtt_host", "")),
+                port=int(getattr(args, "ha_mqtt_port", 1883)),
+                username=str(getattr(args, "ha_mqtt_username", "")),
+                password=str(getattr(args, "ha_mqtt_password", "")),
+                tls=bool(getattr(args, "ha_mqtt_tls", False)),
+                device_id=device_id,
+            )
+        except (ImportError, OSError, TypeError, ValueError) as exc:
+            LOGGER.warning("Cannot configure Home Assistant MQTT publisher (%s)", type(exc).__name__)
+            return None
+
     def apply_settings(self, values: dict[str, Any]) -> None:
         # Persist first so Secret Service failures cannot leave the live OSD half-reconfigured.
+        if values.get("ha_mqtt_enabled", getattr(self.args, "ha_mqtt_enabled", False)) and not paho_available():
+            raise ValueError("Install the optional paho-mqtt dependency with .[home-assistant]")
         save_settings(values)
         self._stop_workers()
+        old_ha_mqtt_publisher = self._ha_mqtt_publisher
+        old_ha_mqtt_device_id = getattr(old_ha_mqtt_publisher, "device_id", None)
         for key, value in values.items():
             setattr(self.args, key, value)
+        new_ha_mqtt_device_id = self._home_assistant_device_id()
+        if old_ha_mqtt_publisher is not None:
+            remove_old_device = (
+                not bool(getattr(self.args, "ha_mqtt_enabled", False)) or old_ha_mqtt_device_id != new_ha_mqtt_device_id
+            )
+            old_ha_mqtt_publisher.close(remove_discovery=remove_old_device)
+        self._ha_mqtt_publisher = self._create_home_assistant_mqtt_publisher(self.args)
         old_publisher = self._ntfy_publisher
         self._ntfy_publisher = self._create_ntfy_publisher(self.args)
         if old_publisher is not None:
@@ -4837,6 +4973,8 @@ class GtkOSD:
             self.timelapse_manager.close()
         if self._ntfy_publisher is not None:
             self._ntfy_publisher.close()
+        if self._ha_mqtt_publisher is not None:
+            self._ha_mqtt_publisher.close()
         self._desktop_theme.close()
         self.window.destroy()
         type(self)._instances = max(0, type(self)._instances - 1)

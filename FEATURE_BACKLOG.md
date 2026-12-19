@@ -207,15 +207,22 @@ signalling, других рабочих столов и hosted CI — отдел
   Двухстороннюю запись оставляем отдельной функцией до решения о владельце
   остатка и защите от двойного списания. [Официальная документация REST API](https://donkie.github.io/Spoolman/),
   [Spoolman](https://github.com/Donkie/Spoolman).
-- [ ] **F11 — Home Assistant MQTT.** Публиковать только нормализованные
-  read-only status/progress/temperatures через отдельный MQTT broker с
-  discovery, уникальными ID и availability. Не подключаться к MQTT принтера
-  как к брокеру HA и не публиковать сырые payload/токены. Optional extra с
-  `paho-mqtt` оправдан, если потребуется отдельный стабильный клиент; оценить
-  размер и лицензию перед lock. **Готово:** HA видит устройства после
-  перезапуска брокера, stale данные становятся unavailable, команды обратного
-  управления не существуют. [HA MQTT discovery](https://www.home-assistant.io/integrations/mqtt/),
-  [Paho Python](https://eclipse.dev/paho/clients/python/docs/).
+- [x] **F11 — Home Assistant MQTT.** Read-only publisher отправляет только
+  нормализованные status/progress/температуры в явно заданный отдельный брокер.
+  Retained discovery публикуется заново после каждого подключения; availability
+  использует retained LWT и OSD freshness, а устаревшие данные переводят
+  устройство в offline. Уникальный device ID — хэш, IP, задания, raw payload и
+  credentials не попадают в сообщения. Клиент не подписывается на топики и не
+  имеет команд. Пароль находится в Secret Service; все broker-настройки
+  исключены из переносимого архива. `paho-mqtt` зафиксирован в optional
+  `home-assistant` extra; библиотека уже транзитивно входит в обязательный
+  `anycubic-lan`, лицензируется EPL-2.0/EDL-1.0, текущая установленная версия
+  занимает около 684 КБ без собственных зависимостей; lock содержит hashes.
+  Discovery/reconnect/availability/privacy проверяются fake-client тестами;
+  фактическая регистрация устройства в пользовательском Home Assistant не
+  проверялась. [HA MQTT discovery](https://www.home-assistant.io/integrations/mqtt/),
+  [Paho Python](https://eclipse.dev/paho/clients/python/docs/),
+  [Paho license](https://github.com/eclipse-paho/paho.mqtt.python/blob/master/LICENSE.txt).
 - [ ] **F12 — энергия и себестоимость.** Opt-in read-only получение выбранного
   накопительного `kWh` sensor из Home Assistant; дельту считать по двум
   наблюдаемым значениям и не приписывать пропущенный интервал заданию. Тариф

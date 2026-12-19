@@ -26,13 +26,14 @@ SAFE_SETTINGS = (
     "camera_quality",
     "notifications",
     "fullscreen",
+    "ha_mqtt_enabled",
 )
 SAFE_CHOICES = {
     "mode": {"lan", "cloud"},
     "language": {"ru", "en"},
     "camera_quality": {"economy", "balanced", "high"},
 }
-SAFE_BOOLEANS = {"camera", "notifications", "fullscreen"}
+SAFE_BOOLEANS = {"camera", "notifications", "fullscreen", "ha_mqtt_enabled"}
 PACKAGES = (
     "kobra-s1-osd",
     "aiohttp",
@@ -41,6 +42,7 @@ PACKAGES = (
     "PyGObject",
     "zeroconf",
     "lib3mf",
+    "paho-mqtt",
 )
 
 

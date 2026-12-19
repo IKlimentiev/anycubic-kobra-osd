@@ -73,6 +73,11 @@ GTK — единственный frontend приложения.
   ID; снимок остатка/цены хранит timestamp и provenance отдельно от ручного
   остатка, цены и журнала расхода локальной катушки. Импорт не отправляет API
   записи и не влияет на доступность локального каталога при сетевой ошибке;
+- `home_assistant_mqtt.py` публикует только нормализованные status/progress/
+  temperatures в отдельный MQTT-брокер. Уникальный ID устройства не раскрывает
+  LAN IP; retained discovery повторяется после reconnect, LWT и таймер свежести
+  обновляют availability. Клиент не подписывается на топики и не создаёт команд;
+  пароль хранится только в Secret Service, а Paho загружается по optional extra;
 - `printer_files.py` выполняет отдельный read-only LAN-запрос локального
   каталога, извлекает миниатюры и оценки только из локально доступного sliced
   `.3mf`, а Lib3MF загружает только при явном CLI-запросе валидации;
@@ -184,7 +189,8 @@ CREATED → STARTING → RUNNING
 - пакетная проверка: `bash scripts/build-wheel.sh` (скрипт удаляет только
   сгенерированные `build/`, `dist/` и `*.egg-info` этого checkout перед сборкой);
 - CI устанавливает хешированный набор зависимостей из `requirements-ci.lock`,
-  собранный из extras `dev`, `gui`, `cloud` и `cloud-camera` в `pyproject.toml`;
+  собранный из extras `dev`, `gui`, `cloud`, `cloud-camera` и `home-assistant`
+  в `pyproject.toml`;
   после этого ставит checkout editable без повторного разрешения зависимостей;
 - transport contracts: `python -m pytest -q tests/test_telemetry.py`;
 - systemd contract: скопировать example в файл с расширением `.service`,

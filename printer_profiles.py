@@ -21,7 +21,15 @@ LOGGER = logging.getLogger(__name__)
 PROFILE_LIMIT = 16
 PROFILE_VERSION = 1
 PROFILE_NAME_LIMIT = 48
-PROFILE_SETTINGS_KEYS = frozenset(CONFIG_KEYS) - {"cloud_token"}
+PROFILE_GLOBAL_SETTINGS = {
+    "ha_mqtt_enabled",
+    "ha_mqtt_host",
+    "ha_mqtt_port",
+    "ha_mqtt_username",
+    "ha_mqtt_password",
+    "ha_mqtt_tls",
+}
+PROFILE_SETTINGS_KEYS = frozenset(CONFIG_KEYS) - {"cloud_token", *PROFILE_GLOBAL_SETTINGS}
 
 
 @dataclass(frozen=True)
@@ -131,6 +139,8 @@ def normalize_saved_profiles(values: Any) -> tuple[SavedPrinterProfile, ...]:
             raise ValueError(f"unsupported or private profile settings: {', '.join(sorted(unknown))}")
         settings = asdict(config_from_mapping(settings_value))
         settings.pop("cloud_token", None)
+        for key in PROFILE_GLOBAL_SETTINGS:
+            settings.pop(key, None)
         settings["camera_url"] = _safe_camera_url(settings.get("camera_url", ""))
         identity = _profile_identity(settings)
         folded_name = name.casefold()
@@ -157,6 +167,8 @@ def save_named_printer_profile(
         raise ValueError(f"unsupported or private profile settings: {', '.join(sorted(unknown))}")
     normalized_settings = asdict(config_from_mapping(settings))
     normalized_settings.pop("cloud_token", None)
+    for key in PROFILE_GLOBAL_SETTINGS:
+        normalized_settings.pop(key, None)
     normalized_settings["camera_url"] = _safe_camera_url(normalized_settings.get("camera_url", ""))
     identity = _profile_identity(normalized_settings)
     profile_name = _profile_name(name)

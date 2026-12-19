@@ -43,6 +43,9 @@ cloud-camera = [
     "aiortc>=1.17,<2",
     "av>=19,<20",
 ]
+home-assistant = [
+    "paho-mqtt>=2.0,<3",
+]
 discovery = [
     "zeroconf>=0.39,<1",
 ]
@@ -123,6 +126,7 @@ py-modules = [
     "gtk_record_views",
     "gtk_timelapse",
     "gtk_fleet_overview",
+    "home_assistant_mqtt",
     "kobra_osd",
 ]
 

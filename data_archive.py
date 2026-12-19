@@ -206,6 +206,12 @@ def _settings_bytes(data: bytes, *, allow_legacy: bool) -> bytes:
                 "ntfy_topic",
                 "ntfy_token",
                 "ntfy_include_job_name",
+                "ha_mqtt_enabled",
+                "ha_mqtt_host",
+                "ha_mqtt_port",
+                "ha_mqtt_username",
+                "ha_mqtt_password",
+                "ha_mqtt_tls",
             }
         }
         normalized = normalize_settings(archive_values, strict=True)

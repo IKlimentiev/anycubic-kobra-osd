@@ -41,6 +41,8 @@
 - управление через Cloud API по свежему статусу принтера;
 - каталог физических катушек с уникальными ID, привязкой к ACE/внешней подаче и
   печатными QR-этикетками и read-only снимками из Spoolman;
+- read-only Home Assistant MQTT discovery для статуса, прогресса и температур
+  через отдельный брокер;
 - локальное превью камеры по LAN через `ffmpeg`;
 - русский и английский интерфейс, прозрачное окно; положение и stacking
   зависят от display protocol и композитора;
@@ -226,8 +228,9 @@ D-Bus. В обычной оболочке GNOME без расширения пр
 снимок для отката и закрывает OSD, чтобы восстановленные хранилища открылись
 при следующем запуске. Архив включает настройки, историю печати и отдельный
 журнал импортированного расхода материалов, каталог и журнал катушек, профили
-и напоминания сушки, обслуживание. Cloud/ntfy-токены и ntfy-тема не
-экспортируются; phone delivery после восстановления остаётся выключенным. URL
+и напоминания сушки, обслуживание. Cloud/ntfy-токены, настройки ntfy и
+Home Assistant MQTT не экспортируются; интеграции остаются выключенными после
+восстановления. URL
 камеры с учётными данными или секретными параметрами
 очищается. Файлы архива и отката имеют права `0600` в закрытых каталогах `0700`.
 
@@ -288,6 +291,19 @@ Secret Service; если он нужен, установите optional extra `s
 хранилище рабочего стола. При сетевой ошибке OSD продолжает работать, очередь
 не повторяет сообщение бесконечно. ntfy работает отдельно от системных
 freedesktop notifications.
+
+Home Assistant получает статус, прогресс и температуры через отдельный MQTT-брокер:
+откройте «Настройки → Дополнительно → Home Assistant · MQTT», задайте хост,
+порт и при необходимости учётные данные, затем включите публикацию. Установка
+`.venv/bin/pip install -e '.[home-assistant]'` фиксирует поддерживаемую версию
+Paho MQTT для этой функции; сейчас библиотека уже входит в граф обязательных
+зависимостей через `anycubic-lan`. Пароль хранится в Secret Service. TLS
+использует проверку системных сертификатов; для пароля установите optional
+extra `.venv/bin/pip install -e '.[secrets]'`. Discovery-конфигурации
+сохраняются на брокере и повторно публикуются после его перезапуска; при
+устаревшей телеметрии устройство становится недоступным. Публикация не содержит
+имя задания, IP, сырые payload и управляющие MQTT-топики. Брокер принтера не
+используется.
 
 История хранится отдельно от настроек в
 `~/.local/share/kobra-osd/print-history.sqlite3` с доступом только владельцу.
@@ -988,7 +1004,9 @@ environment or install the `gui` extra with the system GTK development
 libraries.
 The optional `discovery` extra uses python-zeroconf (LGPL-2.1-or-later), and
 the `3mf` extra uses Lib3MF (BSD-3-Clause). The separate `cloud` extra includes
-a GPL-3.0-or-later dependency.
+a GPL-3.0-or-later dependency. The `home-assistant` extra declares the supported
+paho-mqtt API range (EPL-2.0/EDL-1.0); the library is already pulled in by the
+required `anycubic-lan` dependency and has no transitive dependencies of its own.
 
 On Debian or Ubuntu, install GTK bindings with:
 
@@ -1049,6 +1067,7 @@ it after changing project dependencies or extras in `pyproject.toml`:
 ```bash
 .venv/bin/pip-compile --allow-unsafe --generate-hashes --strip-extras \
   --extra=dev --extra=gui --extra=cloud --extra=cloud-camera \
+  --extra=home-assistant \
   --output-file=requirements-ci.lock pyproject.toml
 ```
 
@@ -1125,6 +1144,14 @@ set an HTTPS server URL and topic. The topic may be public to anyone who knows
 its address. Job names are omitted unless explicitly enabled. Access tokens are
 stored only in Secret Service; install the optional `secrets` extra when needed.
 Network failures do not block the OSD or trigger unlimited retries.
+Home Assistant MQTT is separately opt-in under Settings → Advanced options →
+Home Assistant · MQTT. It publishes only status, progress, and temperatures to
+the configured broker, never to the printer MQTT connection. The optional
+`home-assistant` extra declares the supported Paho MQTT API range; Paho is
+already installed transitively through required `anycubic-lan`. Broker passwords
+stay in Secret Service (install the `secrets` extra when using authentication),
+TLS verifies system certificates, retained discovery is republished after
+reconnect, and stale telemetry marks the device unavailable.
 The local physical spool ID is retained only when OSD observed the print start
 and the spool assignment stayed unchanged through completion.
 

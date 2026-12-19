@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import getpass
+import ipaddress
 import logging
 import os
 import re
@@ -47,6 +48,12 @@ class AppConfig:
     ntfy_topic: str = ""
     ntfy_token: str = field(default="", repr=False)
     ntfy_include_job_name: bool = False
+    ha_mqtt_enabled: bool = False
+    ha_mqtt_host: str = ""
+    ha_mqtt_port: int = 1883
+    ha_mqtt_username: str = ""
+    ha_mqtt_password: str = field(default="", repr=False)
+    ha_mqtt_tls: bool = False
     notify_job_events: bool = True
     notify_long_pause: bool = True
     notify_stale_telemetry: bool = True
@@ -68,6 +75,7 @@ CONFIG_KEYS = tuple(field.name for field in fields(AppConfig))
 CONFIG_DEFAULTS = AppConfig()
 SECRET_SERVICE = "kobra-osd"
 NTFY_SECRET_SERVICE = "kobra-osd-ntfy"
+HA_MQTT_SECRET_SERVICE = "kobra-osd-home-assistant-mqtt"
 NTFY_TOPIC_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 ENVIRONMENT_KEYS = {
     "mode": "KOBRA_MODE",
@@ -162,12 +170,47 @@ def coerce_setting(key: str, value: Any) -> Any:
         if result not in CHOICES[key]:
             raise ValueError(f"unsupported {key}: {result!r}")
         return result
-    if key in {"ip", "cloud_token", "ntfy_token", "camera_url", "geometry", "cloud_printer_name"}:
-        result = "" if value is None else str(value).strip()
+    if key in {
+        "ip",
+        "cloud_token",
+        "ntfy_token",
+        "ha_mqtt_host",
+        "ha_mqtt_username",
+        "ha_mqtt_password",
+        "camera_url",
+        "geometry",
+        "cloud_printer_name",
+    }:
+        raw_text = "" if value is None else str(value)
+        result = raw_text if key == "ha_mqtt_password" else raw_text.strip()
         if key == "ntfy_token" and (len(result) > 512 or any(ord(char) < 32 or ord(char) == 127 for char in result)):
             raise ValueError("invalid ntfy access token")
         if key == "geometry" and not GEOMETRY_PATTERN.fullmatch(result):
             raise ValueError(f"invalid geometry: {result!r}")
+        if key == "ha_mqtt_host" and result:
+            if len(result) > 253 or any(char.isspace() or ord(char) < 32 for char in result):
+                raise ValueError("invalid MQTT broker host")
+            host = result[1:-1] if result.startswith("[") and result.endswith("]") else result
+            if ":" in host:
+                try:
+                    result = ipaddress.IPv6Address(host).compressed
+                except ipaddress.AddressValueError as exc:
+                    raise ValueError("MQTT broker host must be a hostname or IP address") from exc
+            else:
+                if any(char not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-." for char in host):
+                    raise ValueError("MQTT broker host must be a hostname or IP address")
+                labels = host.rstrip(".").split(".")
+                if not host or any(
+                    not label or len(label) > 63 or label.startswith("-") or label.endswith("-") for label in labels
+                ):
+                    raise ValueError("MQTT broker host must be a hostname or IP address")
+                result = host.rstrip(".")
+        if key == "ha_mqtt_username" and (
+            len(result) > 128 or any(ord(char) < 32 or ord(char) == 127 for char in result)
+        ):
+            raise ValueError("invalid MQTT username")
+        if key == "ha_mqtt_password" and (len(result) > 1024 or "\x00" in result):
+            raise ValueError("invalid MQTT password")
         if key == "camera_url" and result:
             parsed = urlparse(result)
             if parsed.scheme not in CAMERA_SCHEMES or not parsed.netloc:
@@ -205,6 +248,8 @@ def coerce_setting(key: str, value: Any) -> Any:
         return _float_value(value, minimum=0.25, maximum=1.0)
     if key == "poll":
         return _int_value(value, minimum=1, maximum=3600)
+    if key == "ha_mqtt_port":
+        return _int_value(value, minimum=1, maximum=65535)
     if key == "history_retention_days":
         result = _int_value(value, minimum=0, maximum=3650)
         if result not in {0, 30, 90, 180, 365}:
@@ -260,6 +305,8 @@ def coerce_setting(key: str, value: Any) -> Any:
         "notifications",
         "ntfy_enabled",
         "ntfy_include_job_name",
+        "ha_mqtt_enabled",
+        "ha_mqtt_tls",
         "notify_job_events",
         "notify_long_pause",
         "notify_stale_telemetry",
@@ -279,6 +326,7 @@ def normalize_settings(values: Mapping[str, Any], *, strict: bool = False) -> di
     """
     normalized: dict[str, Any] = {}
     invalid_ntfy_settings = False
+    invalid_ha_mqtt_settings = False
     for key in CONFIG_KEYS:
         if key not in values:
             continue
@@ -289,6 +337,12 @@ def normalize_settings(values: Mapping[str, Any], *, strict: bool = False) -> di
                 raise ValueError(f"invalid setting {key}: {exc}") from exc
             LOGGER.warning("Ignoring invalid setting %s", key)
             invalid_ntfy_settings |= key in {"ntfy_server_url", "ntfy_topic", "ntfy_token"}
+            invalid_ha_mqtt_settings |= key in {
+                "ha_mqtt_host",
+                "ha_mqtt_port",
+                "ha_mqtt_username",
+                "ha_mqtt_password",
+            }
     if normalized.get("ntfy_enabled") and invalid_ntfy_settings:
         if strict:
             raise ValueError("invalid ntfy configuration")
@@ -299,6 +353,25 @@ def normalize_settings(values: Mapping[str, Any], *, strict: bool = False) -> di
             raise ValueError("ntfy topic is required when phone notifications are enabled")
         LOGGER.warning("Disabling ntfy because its topic is not configured")
         normalized["ntfy_enabled"] = False
+    if normalized.get("ha_mqtt_enabled") and invalid_ha_mqtt_settings:
+        if strict:
+            raise ValueError("invalid Home Assistant MQTT configuration")
+        LOGGER.warning("Disabling Home Assistant MQTT because its configuration is invalid")
+        normalized["ha_mqtt_enabled"] = False
+    if normalized.get("ha_mqtt_enabled") and not normalized.get("ha_mqtt_host"):
+        if strict:
+            raise ValueError("MQTT broker host is required when Home Assistant MQTT is enabled")
+        LOGGER.warning("Disabling Home Assistant MQTT because its broker host is not configured")
+        normalized["ha_mqtt_enabled"] = False
+    if (
+        normalized.get("ha_mqtt_enabled")
+        and normalized.get("ha_mqtt_password")
+        and not normalized.get("ha_mqtt_username")
+    ):
+        if strict:
+            raise ValueError("MQTT username is required when a password is configured")
+        LOGGER.warning("Disabling Home Assistant MQTT because its credentials are incomplete")
+        normalized["ha_mqtt_enabled"] = False
     return normalized
 
 
@@ -378,6 +451,8 @@ def _save_secret(service: str, token: str | None) -> bool:
 def _load_secret_settings(settings: dict[str, Any]) -> dict[str, Any]:
     # Never accept an ntfy token from settings.json, including manually edited files.
     settings.pop("ntfy_token", None)
+    # Broker passwords are never accepted from settings.json, even if hand edited.
+    settings.pop("ha_mqtt_password", None)
     if not settings.get("cloud_token"):
         token = _load_secret(SECRET_SERVICE)
         if token:
@@ -385,6 +460,9 @@ def _load_secret_settings(settings: dict[str, Any]) -> dict[str, Any]:
     token = _load_secret(NTFY_SECRET_SERVICE)
     if token:
         settings["ntfy_token"] = token
+    password = _load_secret(HA_MQTT_SECRET_SERVICE)
+    if password:
+        settings["ha_mqtt_password"] = password
     return settings
 
 
@@ -420,6 +498,12 @@ def save_settings(values: Mapping[str, Any]) -> None:
             raise ValueError("ntfy token could not be stored in Secret Service")
         if not token:
             _save_secret(NTFY_SECRET_SERVICE, None)
+    if "ha_mqtt_password" in normalized:
+        password = normalized.pop("ha_mqtt_password")
+        if password and not _save_secret(HA_MQTT_SECRET_SERVICE, password):
+            raise ValueError("Home Assistant MQTT password could not be stored in Secret Service")
+        if not password:
+            _save_secret(HA_MQTT_SECRET_SERVICE, None)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         path.parent.chmod(0o700)

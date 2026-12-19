@@ -400,6 +400,14 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         ntfy_token=default("ntfy_token", ""),
         ntfy_include_job_name=bool(default("ntfy_include_job_name", False)),
     )
+    parser.set_defaults(
+        ha_mqtt_enabled=bool(default("ha_mqtt_enabled", False)),
+        ha_mqtt_host=default("ha_mqtt_host", ""),
+        ha_mqtt_port=default("ha_mqtt_port", 1883),
+        ha_mqtt_username=default("ha_mqtt_username", ""),
+        ha_mqtt_password=default("ha_mqtt_password", ""),
+        ha_mqtt_tls=bool(default("ha_mqtt_tls", False)),
+    )
     parser.set_defaults(history_retention_days=default("history_retention_days", 180))
     parser.set_defaults(telemetry_retention_days=default("telemetry_retention_days", 30))
     parser.set_defaults(telemetry_max_mb=default("telemetry_max_mb", 32))

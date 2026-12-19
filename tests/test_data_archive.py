@@ -94,6 +94,12 @@ def _write_current_data(roots: ArchivePaths) -> None:
             "ntfy_topic": "private_topic",
             "ntfy_token": "ntfy-secret-token",
             "ntfy_include_job_name": True,
+            "ha_mqtt_enabled": True,
+            "ha_mqtt_host": "private-broker.local",
+            "ha_mqtt_port": 8883,
+            "ha_mqtt_username": "private-user",
+            "ha_mqtt_password": "ha-secret-token",
+            "ha_mqtt_tls": True,
             "camera_url": "rtsp://user:password@camera.local/stream",
         },
     )
@@ -184,8 +190,11 @@ def test_archive_round_trip_is_private_and_excludes_secrets(tmp_path: Path) -> N
         settings = json.loads(archive.read("settings/settings.json"))
         assert "cloud_token" not in settings
         assert not any(key.startswith("ntfy_") for key in settings)
+        assert not any(key.startswith("ha_mqtt_") for key in settings)
         assert b"private_topic" not in archive.read("settings/settings.json")
         assert b"ntfy-secret-token" not in archive.read("settings/settings.json")
+        assert b"private-broker.local" not in archive.read("settings/settings.json")
+        assert b"ha-secret-token" not in archive.read("settings/settings.json")
         assert settings["camera_url"] == ""
 
     _write_json(roots.config_dir / "settings.json", {"version": 1, "mode": "cloud", "cloud_printer_name": "other"})
