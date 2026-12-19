@@ -254,6 +254,18 @@ D-Bus. В обычной оболочке GNOME без расширения пр
 Локальный ID физической катушки добавляется только если OSD наблюдал начало
 печати и назначение катушки не менялось до её завершения.
 
+После наблюдаемого завершения в карточке задания доступна «Хронология
+телеметрии»: точки температур, целей, прогресса и сообщённого расхода
+сохраняются примерно раз в 30 секунд. Отсутствующие показания остаются
+неизвестными; разрывы более 45 секунд не соединяются линией. Отчёт показывает
+пики, долю известных значений, наблюдавшиеся паузы и ACE-температуру/влажность,
+если принтер их сообщал. Отдельная база
+`~/.local/share/kobra-osd/telemetry-timeline.sqlite3` хранит хэшированные ключи
+принтера и задания без IP и task ID и включается в архив личных данных.
+Срок телеметрии и предел базы настраиваются отдельно от итоговой истории:
+по умолчанию 30 дней и 32 МБ; доступны 7/30/90/365 дней или без очистки и
+лимит 8/16/32/64 МБ.
+
 Экспортируйте записи в CSV без запуска окна OSD:
 
 ```bash
@@ -978,6 +990,17 @@ Settings or with `--no-notifications`. Printer IPs, tokens, and raw network
 payloads are not stored in the history file.
 The local physical spool ID is retained only when OSD observed the print start
 and the spool assignment stayed unchanged through completion.
+
+After the OSD observes a print finish, its history card can open a telemetry
+timeline with temperatures, targets, progress, and reported material usage at
+about 30-second intervals. Missing values stay unknown, and gaps over 45 seconds
+break chart lines. The report shows peaks, known-value coverage, observed pauses,
+and ACE temperature or humidity when reported by the printer. The separate
+`~/.local/share/kobra-osd/telemetry-timeline.sqlite3` database stores hashed
+printer/job keys without IP addresses or task IDs and is included in personal
+data backups. Telemetry retention and its database limit are independent from
+summary history: defaults are 30 days and 32 MB, with 7/30/90/365 days or no
+automatic cleanup and 8/16/32/64 MB limits.
 
 Export the records to CSV without opening the OSD window:
 

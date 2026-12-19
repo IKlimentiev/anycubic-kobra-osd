@@ -43,6 +43,7 @@ from material_drying import (
 from material_usage_import import IMPORT_VERSION, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS
 from print_history import HISTORY_DB_SCHEMA_VERSION, HISTORY_VERSION, MAX_RECORDS, PrintRecord, history_path
 from spool_inventory import INVENTORY_VERSION
+from telemetry_timeline import TelemetryTimelineStore, validate_timeline_database
 
 
 ARCHIVE_FORMAT = "kobra-osd-personal-data"
@@ -372,6 +373,13 @@ def _validate_history_sqlite(path: Path) -> None:
         raise ArchiveError("print history database cannot be read") from exc
 
 
+def _validate_timeline_sqlite(path: Path) -> None:
+    try:
+        validate_timeline_database(path)
+    except ValueError as exc:
+        raise ArchiveError("telemetry timeline database is invalid") from exc
+
+
 def _sqlite_snapshot(path: Path, *, empty_kind: str) -> bytes:
     """Use SQLite's online backup API to snapshot a live database consistently."""
     if path.is_symlink():
@@ -577,6 +585,11 @@ def _validate_path_payload(archive_path: str, data: bytes, *, legacy: bool = Fal
         normalized = _settings_bytes(data, allow_legacy=legacy)
         if not legacy and normalized != data:
             raise ArchiveError("settings.json is not in the safe canonical format")
+    elif archive_path == "history/telemetry-timeline.sqlite3":
+        with tempfile.TemporaryDirectory(prefix="kobra-archive-check-") as directory:
+            target = Path(directory) / "telemetry-timeline.sqlite3"
+            target.write_bytes(data)
+            _validate_timeline_sqlite(target)
     elif archive_path in {"history/print-history.sqlite3"} or (
         archive_path.startswith("history/printers/") and archive_path.endswith(".sqlite3")
     ):
@@ -643,6 +656,7 @@ def _allowed_archive_path(value: str) -> bool:
         return True
     if value in {
         "history/print-history.sqlite3",
+        "history/telemetry-timeline.sqlite3",
         "history/print-history.json",
         "history/material-usage-imports.json",
         "spools/spool-ledger.sqlite3",
@@ -730,6 +744,16 @@ def _current_entries(paths: ArchivePaths) -> dict[str, tuple[str, bytes]]:
         if history_db_path.exists()
         else _make_history_database(legacy_history_records)
     )
+    telemetry_db_path = paths.data_dir / "telemetry-timeline.sqlite3"
+    if telemetry_db_path.is_symlink():
+        raise ArchiveError("refusing to archive a symbolic link: telemetry-timeline.sqlite3")
+    if telemetry_db_path.exists():
+        telemetry_db = _sqlite_snapshot(telemetry_db_path, empty_kind="history")
+    else:
+        with tempfile.TemporaryDirectory(prefix="kobra-timeline-build-") as directory:
+            empty_timeline = Path(directory) / "telemetry-timeline.sqlite3"
+            TelemetryTimelineStore(path=empty_timeline)
+            telemetry_db = empty_timeline.read_bytes()
     material_usage_path = paths.data_dir / "material-usage-imports.json"
     material_usage = _read_optional(material_usage_path, _empty_material_usage_imports(), limit=MAX_IMPORT_BYTES)
     material_usage = _material_usage_imports_bytes(material_usage)
@@ -772,6 +796,7 @@ def _current_entries(paths: ArchivePaths) -> dict[str, tuple[str, bytes]]:
     entries: dict[str, tuple[str, bytes]] = {
         "settings/settings.json": ("settings", settings_data),
         "history/print-history.sqlite3": ("history", history_db),
+        "history/telemetry-timeline.sqlite3": ("history", telemetry_db),
         "history/print-history.json": ("history", legacy_history),
         "history/material-usage-imports.json": ("history", material_usage),
         "spools/spool-ledger.sqlite3": ("spool_ledger", spool_db),
@@ -1039,6 +1064,8 @@ def _target_for_archive_path(archive_path: str, roots: ArchivePaths) -> Path:
         return roots.config_dir / "settings.json"
     if archive_path == "history/print-history.sqlite3" or archive_path == "history/print-history.json":
         return roots.data_dir / name
+    if archive_path == "history/telemetry-timeline.sqlite3":
+        return roots.data_dir / name
     if archive_path == "history/material-usage-imports.json":
         return roots.data_dir / name
     if archive_path.startswith("history/printers/") and PRINTER_HISTORY_NAME.fullmatch(name):
@@ -1056,6 +1083,7 @@ def _known_targets(component: str, roots: ArchivePaths) -> set[Path]:
     if component == "history":
         targets = {
             roots.data_dir / "print-history.sqlite3",
+            roots.data_dir / "telemetry-timeline.sqlite3",
             roots.data_dir / "print-history.json",
             roots.data_dir / "material-usage-imports.json",
         }

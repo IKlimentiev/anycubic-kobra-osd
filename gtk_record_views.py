@@ -6,7 +6,7 @@ import logging
 import math
 import re
 import webbrowser
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,6 +25,7 @@ from spool_catalog import (
     write_labels_html,
 )
 from spool_inventory import spool_summary
+from telemetry_timeline import split_series, timeline_statistics
 
 LOGGER = logging.getLogger(__name__)
 
@@ -126,6 +127,285 @@ class GtkTelemetryDetails:
         self.thermal_chart.queue_draw()
         self.progress_chart.queue_draw()
         return True
+
+
+class GtkTelemetryTimeline:
+    """Localized, read-only print timeline with explicit gaps and missing data."""
+
+    def __init__(self, owner: Any, record: PrintRecord):
+        self.owner = owner
+        self.record_id = record.record_id
+        self.Gtk = owner.Gtk
+        self.timeline = owner.telemetry_store.for_record(record.record_id)
+        self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
+        self.window.set_name("kobra-telemetry-timeline")
+        self.window.get_style_context().add_class("kobra-window")
+        self.window.set_title(owner.labels["timeline_title"])
+        self.window.set_default_size(760, 650)
+        self.window.set_size_request(640, 420)
+        self.window.set_resizable(True)
+        self.window.set_transient_for(owner.window)
+        self.window.set_position(self.Gtk.WindowPosition.CENTER)
+        owner._set_keep_above(self.window, True)
+        self.window.connect("destroy", self._destroyed)
+        self.window.connect("key-press-event", self._key_press)
+        owner.timeline_window = self
+
+        root = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=10)
+        root.set_border_width(16)
+        header = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        title = self.Gtk.Label(label=record.job, xalign=0)
+        title.set_ellipsize(owner.Pango.EllipsizeMode.END)
+        title.set_hexpand(True)
+        title.get_style_context().add_class("kobra-title")
+        header.pack_start(title, True, True, 0)
+        close = self.Gtk.Button(label=owner.labels["timeline_close"])
+        close.get_style_context().add_class("kobra-link")
+        close.connect("clicked", lambda *_args: self.window.destroy())
+        header.pack_end(close, False, False, 0)
+        root.pack_start(header, False, False, 0)
+
+        body = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=10)
+        self.summary = self.Gtk.Label(xalign=0, yalign=0)
+        self.summary.set_line_wrap(True)
+        self.summary.set_line_wrap_mode(owner.Pango.WrapMode.WORD_CHAR)
+        self.summary.set_selectable(True)
+        self.summary.get_style_context().add_class("kobra-detail-text")
+        body.pack_start(self.summary, False, False, 0)
+        temperature_title = self.Gtk.Label(label=owner.labels["timeline_temperature_chart"], xalign=0)
+        temperature_title.get_style_context().add_class("kobra-section")
+        body.pack_start(temperature_title, False, False, 0)
+        self.temperature_chart = self._chart("timeline_temperature_chart", 230)
+        progress_title = self.Gtk.Label(label=owner.labels["timeline_progress_chart"], xalign=0)
+        progress_title.get_style_context().add_class("kobra-section")
+        body.pack_start(progress_title, False, False, 0)
+        self.progress_chart = self._chart("timeline_progress_chart", 145)
+        body.pack_start(self.temperature_chart, False, False, 0)
+        body.pack_start(self.progress_chart, False, False, 0)
+        scrolled = self.Gtk.ScrolledWindow()
+        scrolled.set_policy(self.Gtk.PolicyType.NEVER, self.Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_shadow_type(self.Gtk.ShadowType.NONE)
+        scrolled.set_propagate_natural_height(False)
+        scrolled.add(body)
+        root.pack_start(scrolled, True, True, 0)
+        self.window.add(root)
+        self._refresh_summary(record)
+        self.window.show_all()
+
+    def _chart(self, accessible_key: str, height: int) -> Any:
+        area = self.Gtk.DrawingArea()
+        area.set_size_request(-1, height)
+        area.set_name(f"kobra-{accessible_key.replace('_', '-')}")
+        area.get_accessible().set_name(self.owner.labels[accessible_key])
+        area.connect("draw", self._draw_chart, accessible_key)
+        area.get_accessible().set_description(self.summary.get_text() if hasattr(self, "summary") else "")
+        return area
+
+    def _refresh_summary(self, record: PrintRecord) -> None:
+        labels = self.owner.labels
+        if self.timeline is None or not self.timeline.samples:
+            self.summary.set_text(labels["timeline_no_data"])
+            for area in (self.temperature_chart, self.progress_chart):
+                area.get_accessible().set_description(labels["timeline_no_data"])
+            return
+        stats = timeline_statistics(self.timeline)
+        job = self.timeline.job
+        started = self._format_time(job.started_at)
+        ended = self._format_time(job.ended_at or record.completed_at)
+        outcome = labels[f"history_{record.outcome}"]
+        coverage = stats["coverage"]
+        peaks = stats["peaks"]
+        lines = [
+            f"{labels['history_result']}: {outcome} · {labels['timeline_started']}: {started} · "
+            f"{labels['timeline_ended']}: {ended}",
+            labels["timeline_summary"].format(samples=stats["sample_count"], gaps=stats["gap_count"]),
+        ]
+        if stats["paused_samples"]:
+            lines.append(labels["timeline_pauses"].format(count=stats["paused_samples"]))
+        lines.extend(
+            (
+                labels["timeline_coverage"].format(
+                    nozzle=coverage["nozzle"],
+                    bed=coverage["bed"],
+                    chamber=coverage["chamber"],
+                    progress=coverage["progress"],
+                ),
+                labels["timeline_peaks"].format(
+                    nozzle=self._format_number(peaks["nozzle"]),
+                    bed=self._format_number(peaks["bed"]),
+                    chamber=self._format_number(peaks["chamber"]),
+                ),
+            )
+        )
+        if stats["ace_temperature_peak"] is not None or stats["ace_humidity_peak"] is not None:
+            lines.append(
+                labels["timeline_conditions"].format(
+                    temperature=self._format_number(stats["ace_temperature_peak"]),
+                    humidity=self._format_number(stats["ace_humidity_peak"]),
+                )
+            )
+        if stats["last_material_usage"] is not None:
+            lines.append(
+                labels["timeline_usage"].format(
+                    value=self._format_number(stats["last_material_usage"]),
+                    unit=stats["last_material_usage_unit"] or "—",
+                )
+            )
+        self.summary.set_text("\n".join(lines))
+        for area in (self.temperature_chart, self.progress_chart):
+            area.get_accessible().set_description("\n".join(lines))
+
+    @staticmethod
+    def _format_number(value: float | None) -> str:
+        return "—" if value is None else f"{value:.1f}".rstrip("0").rstrip(".")
+
+    @staticmethod
+    def _format_time(value: str | None) -> str:
+        if not value:
+            return "—"
+        try:
+            return datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M")
+        except ValueError:
+            return value
+
+    def _draw_chart(self, area: Any, cr: Any, chart_key: str) -> bool:
+        width, height = area.get_allocated_width(), area.get_allocated_height()
+        self.owner._set_source(cr, self.owner.PANEL)
+        cr.rectangle(0, 0, width, height)
+        cr.fill()
+        if self.timeline is None or not self.timeline.samples:
+            self._draw_text(cr, self.owner.labels["timeline_no_data"], 10, max(18, height / 2))
+            return False
+        temperature = chart_key == "timeline_temperature_chart"
+        fields = (
+            (
+                ("nozzle", "ACCENT", False),
+                ("nozzle_target", "ACCENT_LABEL", True),
+                ("bed", "GREEN", False),
+                ("bed_target", "GREEN", True),
+                ("chamber", "AMBER", False),
+                ("chamber_target", "AMBER", True),
+            )
+            if temperature
+            else (("progress", "GREEN", False),)
+        )
+        available = [
+            (field, token, dashed, split_series(self.timeline.samples, field)) for field, token, dashed in fields
+        ]
+        values = [
+            value for _field, _token, _dashed, segments in available for segment in segments for _, value in segment
+        ]
+        if not values:
+            self._draw_text(cr, self.owner.labels["timeline_no_data"], 10, max(18, height / 2))
+            return False
+        timestamps = [
+            datetime.fromisoformat(sample.observed_at).astimezone(UTC)
+            for sample in self.timeline.samples
+            if sample.observed_at
+        ]
+        start = min(timestamps)
+        finish = max(timestamps)
+        span = max(1.0, (finish - start).total_seconds())
+        left, right, top, bottom = 48.0, max(60.0, width - 18.0), 32.0, height - 32.0
+        value_min, value_max = (0.0, 100.0) if not temperature else (min(values), max(values))
+        if temperature:
+            padding = max(5.0, (value_max - value_min) * 0.12)
+            value_min, value_max = max(0.0, value_min - padding), value_max + padding
+        if value_max <= value_min:
+            value_max = value_min + 1.0
+        self.owner._set_source(cr, self.owner.BORDER)
+        cr.set_line_width(1)
+        for index in range(5):
+            fraction = index / 4
+            y = bottom - fraction * (bottom - top)
+            cr.move_to(left, y)
+            cr.line_to(right, y)
+            cr.stroke()
+            value = value_min + fraction * (value_max - value_min)
+            self._draw_text(cr, f"{value:.0f}", 4, y - 7, size=8, muted=True)
+        self.owner._set_source(cr, self.owner.MUTED)
+        for index in range(3):
+            fraction = index / 2
+            x = left + fraction * (right - left)
+            timestamp = start + timedelta(seconds=span * fraction)
+            self._draw_text(
+                cr,
+                timestamp.astimezone().strftime("%m-%d %H:%M"),
+                min(right - 40, max(left + 40, x)),
+                height - 23,
+                size=8,
+                muted=True,
+                centered=True,
+            )
+        for field, token, dashed, segments in available:
+            self.owner._set_source(cr, getattr(self.owner, token))
+            cr.set_line_width(1.8 if not dashed else 1.2)
+            cr.set_dash([4, 3] if dashed else [])
+            for segment in segments:
+                if not segment:
+                    continue
+                if len(segment) == 1:
+                    timestamp, value = segment[0]
+                    x = left + (timestamp - start).total_seconds() / span * (right - left)
+                    y = bottom - (value - value_min) / (value_max - value_min) * (bottom - top)
+                    cr.arc(x, y, 2.4, 0, 2 * math.pi)
+                    cr.fill()
+                    continue
+                for index, (timestamp, value) in enumerate(segment):
+                    x = left + (timestamp - start).total_seconds() / span * (right - left)
+                    y = bottom - (value - value_min) / (value_max - value_min) * (bottom - top)
+                    if index == 0:
+                        cr.move_to(x, y)
+                    else:
+                        cr.line_to(x, y)
+                cr.stroke()
+            cr.set_dash([])
+        legend_x = left
+        for field, token, dashed in fields:
+            self.owner._set_source(cr, getattr(self.owner, token))
+            cr.set_line_width(1.6)
+            cr.set_dash([3, 2] if dashed else [])
+            cr.move_to(legend_x, 10)
+            cr.line_to(legend_x + 12, 10)
+            cr.stroke()
+            cr.set_dash([])
+            label = self.owner.labels[f"timeline_{field}"]
+            self._draw_text(cr, label, legend_x + 17, 4, size=8, muted=True)
+            layout = self.window.create_pango_layout(label)
+            layout.set_font_description(self.owner.Pango.FontDescription("Sans 8"))
+            label_width, _label_height = layout.get_pixel_size()
+            legend_x += 25 + label_width
+        return False
+
+    def _draw_text(
+        self,
+        cr: Any,
+        text: str,
+        x: float,
+        y: float,
+        *,
+        size: int = 9,
+        muted: bool = False,
+        centered: bool = False,
+    ) -> None:
+        layout = self.window.create_pango_layout(str(text))
+        layout.set_font_description(self.owner.Pango.FontDescription(f"Sans {size}"))
+        if centered:
+            text_width, _text_height = layout.get_pixel_size()
+            x -= text_width / 2
+        self.owner._set_source(cr, self.owner.MUTED if muted else self.owner.TEXT)
+        cr.move_to(x, y)
+        self.owner.PangoCairo.show_layout(cr, layout)
+
+    def _key_press(self, _widget: Any, event: Any) -> bool:
+        if event.keyval == self.owner.Gdk.KEY_Escape:
+            self.window.destroy()
+            return True
+        return False
+
+    def _destroyed(self, *_args: Any) -> None:
+        if self.owner.timeline_window is self:
+            self.owner.timeline_window = None
 
 
 class GtkPrintHistory:
@@ -624,6 +904,7 @@ class GtkPrintHistory:
         selected = self._selected_records(all_records)
         records = selected or ()
         self._filtered_records = records
+        timeline_record_ids = self.owner.telemetry_store.sampled_record_ids(record.record_id for record in records)
         if selected is not None:
             self.filter_count.set_text(
                 self.owner.labels["history_filter_count"].format(count=len(records), total=len(all_records))
@@ -740,6 +1021,12 @@ class GtkPrintHistory:
             label.set_hexpand(True)
             label.get_style_context().add_class("kobra-detail-text")
             card.pack_start(label, False, False, 0)
+            if record.record_id in timeline_record_ids:
+                timeline_button = self.Gtk.Button(label=self.owner.labels["history_timeline_open"])
+                timeline_button.set_halign(self.Gtk.Align.START)
+                timeline_button.get_style_context().add_class("kobra-secondary")
+                timeline_button.connect("clicked", self._open_timeline, record)
+                card.pack_start(timeline_button, False, False, 0)
             row.add(card)
             self.listbox.add(row)
         if all_records and selected is not None and not records:
@@ -752,6 +1039,15 @@ class GtkPrintHistory:
             self.listbox.add(row)
         self.listbox.show_all()
         return True
+
+    def _open_timeline(self, _button: Any, record: PrintRecord) -> None:
+        existing = self.owner.timeline_window
+        if existing is not None and existing.record_id == record.record_id:
+            existing.window.present()
+            return
+        if existing is not None:
+            existing.window.destroy()
+        GtkTelemetryTimeline(self.owner, record)
 
     def _draw_history_spools(self, area: Any, cr: Any) -> bool:
         width = area.get_allocated_width()
@@ -974,6 +1270,7 @@ class GtkPrintHistory:
         if response == self.Gtk.ResponseType.ACCEPT:
             try:
                 self.owner.history_store.clear()
+                self.owner.telemetry_store.clear()
             except OSError as exc:
                 LOGGER.warning("Cannot clear print history: %s", exc)
             self.refresh()

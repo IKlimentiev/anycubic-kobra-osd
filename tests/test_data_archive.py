@@ -21,6 +21,7 @@ from data_archive import (
 )
 from local_store import read_document, write_document
 from print_history import PrintHistoryStore, PrintRecord
+from telemetry_timeline import TelemetrySample, TelemetryTimelineStore, TimelineFinish, TimelineUpdate
 
 
 def _roots(tmp_path: Path) -> ArchivePaths:
@@ -80,6 +81,37 @@ def _write_current_data(roots: ArchivePaths) -> None:
     )
     history = PrintHistoryStore(path=roots.data_dir / "print-history.sqlite3")
     history.add(_record("record-one", "benchy.gcode"))
+    timeline = TelemetryTimelineStore(path=roots.data_dir / "telemetry-timeline.sqlite3", max_mb=8)
+    timeline.save(
+        TimelineUpdate(
+            sample=TelemetrySample(
+                job_key="a" * 64,
+                job_name="benchy.gcode",
+                observed_at="2026-12-19T10:00:00+00:00",
+                phase="printing",
+                progress=50.0,
+                nozzle=210.0,
+                nozzle_target=220.0,
+                bed=60.0,
+                bed_target=60.0,
+                chamber=None,
+                chamber_target=None,
+                material_usage=12.5,
+                material_usage_unit="g",
+                ace_conditions=(),
+            )
+        )
+    )
+    timeline.save(
+        TimelineUpdate(
+            finish=TimelineFinish(
+                job_key="a" * 64,
+                ended_at="2026-12-19T11:00:00+00:00",
+                outcome="completed",
+                record_id="record-one",
+            )
+        )
+    )
     _write_json(
         roots.data_dir / "material-usage-imports.json",
         {"version": 1, "records": [_usage_import()]},
@@ -135,6 +167,8 @@ def test_archive_round_trip_is_private_and_excludes_secrets(tmp_path: Path) -> N
     assert restored_settings["mode"] == "lan"
     assert "cloud_token" not in restored_settings
     assert PrintHistoryStore(path=roots.data_dir / "print-history.sqlite3").records[0].job == "benchy.gcode"
+    restored_timeline = TelemetryTimelineStore(path=roots.data_dir / "telemetry-timeline.sqlite3", max_mb=8)
+    assert restored_timeline.for_record("record-one") is not None
     restored_usage = json.loads((roots.data_dir / "material-usage-imports.json").read_text(encoding="utf-8"))
     assert restored_usage["records"][0]["source"] == "legacy CSV"
     assert restored_usage["records"][0]["printer"] == "Kobra S1"

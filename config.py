@@ -41,6 +41,8 @@ class AppConfig:
     camera: bool = False
     notifications: bool = True
     history_retention_days: int = 180
+    telemetry_retention_days: int = 30
+    telemetry_max_mb: int = 32
     spool_low_threshold_grams: float = 50.0
     language: str = "ru"
     log_level: str = "INFO"
@@ -66,6 +68,8 @@ ENVIRONMENT_KEYS = {
     "fullscreen": "KOBRA_FULLSCREEN",
     "camera": "KOBRA_CAMERA",
     "notifications": "KOBRA_NOTIFICATIONS",
+    "telemetry_retention_days": "KOBRA_TELEMETRY_RETENTION_DAYS",
+    "telemetry_max_mb": "KOBRA_TELEMETRY_MAX_MB",
     "spool_low_threshold_grams": "KOBRA_SPOOL_LOW_THRESHOLD_GRAMS",
     "language": "KOBRA_LANGUAGE",
     "log_level": "KOBRA_LOG_LEVEL",
@@ -150,6 +154,16 @@ def coerce_setting(key: str, value: Any) -> Any:
         result = _int_value(value, minimum=0, maximum=3650)
         if result not in {0, 30, 90, 180, 365}:
             raise ValueError("history retention must be 0, 30, 90, 180, or 365 days")
+        return result
+    if key == "telemetry_retention_days":
+        result = _int_value(value, minimum=0, maximum=3650)
+        if result not in {0, 7, 30, 90, 365}:
+            raise ValueError("telemetry retention must be 0, 7, 30, 90, or 365 days")
+        return result
+    if key == "telemetry_max_mb":
+        result = _int_value(value, minimum=8, maximum=64)
+        if result not in {8, 16, 32, 64}:
+            raise ValueError("telemetry storage limit must be 8, 16, 32, or 64 MB")
         return result
     if key == "spool_low_threshold_grams":
         return _float_value(value, minimum=0.0, maximum=10_000.0)

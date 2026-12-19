@@ -122,6 +122,11 @@ from spool_catalog import (
 )
 from spool_inventory import set_spool_baseline, spool_summary
 from telemetry import CloudMonitor, Monitor, ReconnectBackoff, configure_runtime  # noqa: F401 - compatibility re-export
+from telemetry_timeline import (
+    TelemetryTimelineStore,
+    TelemetryTimelineTracker,
+    timeline_path as default_timeline_path,
+)
 from ui_tokens import GridRect, OSD, ThemePalette
 from window_platform import is_wayland_session, move_window, request_keep_above
 from worker_runtime import WorkerController
@@ -516,6 +521,8 @@ class GtkSettingsDialog:
             "save_window_position": bool(getattr(owner.args, "save_window_position", True)),
             "camera_quality": getattr(owner.args, "camera_quality", "high"),
             "history_retention_days": str(getattr(owner.args, "history_retention_days", 180)),
+            "telemetry_retention_days": str(getattr(owner.args, "telemetry_retention_days", 30)),
+            "telemetry_max_mb": str(getattr(owner.args, "telemetry_max_mb", 32)),
         }
         self._entries: dict[str, Any] = {}
         self._combos: dict[str, Any] = {}
@@ -782,6 +789,19 @@ class GtkSettingsDialog:
             ),
         )
         row = self._row(body, row, self.text["history_retention"], retention_combo, self._advanced_visibility)
+        telemetry_retention = self._combo(
+            "telemetry_retention_days",
+            tuple(
+                (str(days), self.text["retention_forever"] if days == 0 else self.text[f"retention_{days}"])
+                for days in (7, 30, 90, 365, 0)
+            ),
+        )
+        row = self._row(body, row, self.text["telemetry_retention"], telemetry_retention, self._advanced_visibility)
+        telemetry_limit = self._combo(
+            "telemetry_max_mb",
+            tuple((str(size), self.text[f"telemetry_limit_{size}_mb"]) for size in (8, 16, 32, 64)),
+        )
+        row = self._row(body, row, self.text["telemetry_limit"], telemetry_limit, self._advanced_visibility)
         low_spool_threshold = self._entry("spool_low_threshold_grams", self.owner.args.spool_low_threshold_grams)
         row = self._row(body, row, self.text["spool_low_threshold"], low_spool_threshold, self._advanced_visibility)
 
@@ -1231,6 +1251,8 @@ class GtkSettingsDialog:
             "language": self._combos["language"].get_active_id() or "ru",
             "log_level": self._combos["log_level"].get_active_id() or "INFO",
             "history_retention_days": int(self._combos["history_retention_days"].get_active_id() or "180"),
+            "telemetry_retention_days": int(self._combos["telemetry_retention_days"].get_active_id() or "30"),
+            "telemetry_max_mb": int(self._combos["telemetry_max_mb"].get_active_id() or "32"),
             "spool_low_threshold_grams": spool_low_threshold_grams,
         }
         try:
@@ -1303,6 +1325,7 @@ class GtkOSD:
         args: argparse.Namespace,
         *,
         history_path: Path | None = None,
+        telemetry_path: Path | None = None,
         launcher_progress: Any = _AUTO_LAUNCHER_PROGRESS,
     ):
         self.Gtk, self.Gdk, self.GdkPixbuf, self.GLib, self.Pango, self.PangoCairo = load_gtk_modules()
@@ -1353,6 +1376,7 @@ class GtkOSD:
         self.settings_window: Any = None
         self.details_window: Any = None
         self.history_window: Any = None
+        self.timeline_window: Any = None
         self.spools_window: Any = None
         self._closing = False
         self._window_position_tracking = False
@@ -1360,6 +1384,7 @@ class GtkOSD:
         self._pending_window_position: tuple[int, int] | None = None
         self._updates: queue.Queue[Snapshot] = queue.Queue(maxsize=1)
         self._history_updates: queue.SimpleQueue[PrintRecord] = queue.SimpleQueue()
+        self._timeline_updates: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._notification_updates: queue.SimpleQueue[tuple[str, str, str]] = queue.SimpleQueue()
         self._low_spool_notified: set[str] = set()
         self._last_low_spool_check_at: float | None = None
@@ -1393,9 +1418,20 @@ class GtkOSD:
         self.history_store = PrintHistoryStore(
             path=history_path, retention_days=getattr(args, "history_retention_days", 180)
         )
+        self.telemetry_store = TelemetryTimelineStore(
+            path=telemetry_path
+            or (
+                history_path.parent / "telemetry-timeline.sqlite3"
+                if history_path is not None
+                else default_timeline_path()
+            ),
+            retention_days=getattr(args, "telemetry_retention_days", 30),
+            max_mb=getattr(args, "telemetry_max_mb", 32),
+        )
         self.history_tracker = PrintHistoryTracker(
             assignment_provider=lambda: spool_assignment_snapshot(printer_key=self.args.ip)
         )
+        self.timeline_tracker = TelemetryTimelineTracker()
         self.area = self.Gtk.DrawingArea()
         self.area.set_size_request(self.WIDTH, self._area_height)
         self.area.set_can_focus(True)
@@ -1987,6 +2023,16 @@ class GtkOSD:
         event = snapshot.last_event
         with self._history_lock:
             completed_print = self.history_tracker.observe(snapshot, usage_source=self.args.mode)
+            timeline_tracker = getattr(self, "timeline_tracker", None)
+            timeline_update = (
+                timeline_tracker.observe(
+                    snapshot,
+                    printer_scope=self._timeline_printer_scope(snapshot),
+                    completed_record=completed_print,
+                )
+                if timeline_tracker is not None
+                else None
+            )
             connected = bool(snapshot.connected)
             previous_connection_state = getattr(self, "_notification_connection_state", None)
             self._notification_connection_state = connected
@@ -2027,7 +2073,19 @@ class GtkOSD:
                     )
         if completed_print is not None:
             self._history_updates.put(completed_print)
+        if timeline_update is not None:
+            self._timeline_updates.put(timeline_update)
         put_latest(self._updates, snapshot)
+
+    def _timeline_printer_scope(self, snapshot: Snapshot) -> str:
+        mode = str(getattr(self.args, "mode", "lan"))
+        if mode == "cloud":
+            identity = getattr(self.args, "cloud_printer_id", None)
+            identity = identity or getattr(snapshot, "printer_name", "") or getattr(snapshot, "model", "")
+        else:
+            identity = getattr(self.args, "ip", "") or getattr(snapshot, "ip", "")
+            identity = identity or getattr(snapshot, "printer_name", "") or getattr(snapshot, "model", "")
+        return f"{mode}:{identity}"
 
     def update_camera(self, frame: bytes) -> None:
         try:
@@ -2068,6 +2126,12 @@ class GtkOSD:
                 observe_print(completed_print, printer_key=self.args.ip)
             except (OSError, ValueError, TypeError) as exc:
                 LOGGER.warning("Cannot update maintenance counters: %s", type(exc).__name__)
+        while True:
+            try:
+                timeline_update = self._timeline_updates.get_nowait()
+            except queue.Empty:
+                break
+            self.telemetry_store.save(timeline_update)
         if history_changed:
             self._check_maintenance_notifications(force=True)
         latest = None
@@ -4061,6 +4125,10 @@ class GtkOSD:
         logging.getLogger().setLevel(getattr(logging, self.args.log_level))
         save_settings({key: getattr(self.args, key, None) for key in CONFIG_KEYS})
         self.history_store.set_retention(self.args.history_retention_days)
+        self.telemetry_store.set_limits(
+            retention_days=self.args.telemetry_retention_days,
+            max_mb=self.args.telemetry_max_mb,
+        )
         self.window.set_property("opacity", self.args.opacity)
         self._area_height = -1
         self._sync_display_size()
@@ -4102,6 +4170,9 @@ class GtkOSD:
         if self.history_window is not None:
             self.history_window.destroy()
             self.history_window = None
+        if self.timeline_window is not None:
+            self.timeline_window.destroy()
+            self.timeline_window = None
         if self.spools_window is not None:
             self.spools_window.destroy()
             self.spools_window = None
@@ -4395,6 +4466,8 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     notifications.add_argument("--no-notifications", dest="notifications", action="store_false")
     parser.set_defaults(notifications=bool(default("notifications", True)))
     parser.set_defaults(history_retention_days=default("history_retention_days", 180))
+    parser.set_defaults(telemetry_retention_days=default("telemetry_retention_days", 30))
+    parser.set_defaults(telemetry_max_mb=default("telemetry_max_mb", 32))
     parser.add_argument(
         "--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default=default("log_level", "INFO")
     )
