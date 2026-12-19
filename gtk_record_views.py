@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from domain import format_telemetry_details
-from print_history import PrintRecord, summarize_history
+from print_history import PrintRecord, export_history_csv, filter_history_records, summarize_history
 from spool_catalog import (
     add_spool,
     adjust_spool_weight,
@@ -209,6 +209,81 @@ class GtkPrintHistory:
         self._layout_has_records: bool | None = None
         root.pack_start(summary, False, False, 0)
 
+        self._chart_day: datetime.date | None = None
+        self._updating_filters = False
+        self._filtered_records: tuple[PrintRecord, ...] = ()
+        filters = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
+        self.filters_expander = self.Gtk.Expander(label=owner.labels["history_filters"])
+        self.filters_expander.set_expanded(False)
+        filter_grid = self.Gtk.Grid(column_spacing=8, row_spacing=6)
+        period_label = self.Gtk.Label(label=owner.labels["history_period"], xalign=0)
+        self.since_entry = self.Gtk.Entry()
+        self.since_entry.set_placeholder_text(owner.labels["history_date_format"])
+        self.since_entry.set_width_chars(12)
+        self.since_entry.get_accessible().set_name(owner.labels["history_since"])
+        until_label = self.Gtk.Label(label=owner.labels["history_to"], xalign=0)
+        self.until_entry = self.Gtk.Entry()
+        self.until_entry.set_placeholder_text(owner.labels["history_date_format"])
+        self.until_entry.set_width_chars(12)
+        self.until_entry.get_accessible().set_name(owner.labels["history_until"])
+        filter_grid.attach(period_label, 0, 0, 1, 1)
+        filter_grid.attach(self.since_entry, 1, 0, 1, 1)
+        filter_grid.attach(until_label, 2, 0, 1, 1)
+        filter_grid.attach(self.until_entry, 3, 0, 1, 1)
+
+        outcome_label = self.Gtk.Label(label=owner.labels["history_result"], xalign=0)
+        self.outcome_combo = self.Gtk.ComboBoxText()
+        self.outcome_combo.append("", owner.labels["history_any_outcome"])
+        for outcome in ("completed", "cancelled", "failed"):
+            self.outcome_combo.append(outcome, owner.labels[f"history_{outcome}"])
+        self.outcome_combo.set_active(0)
+        self.outcome_combo.get_accessible().set_name(owner.labels["history_result"])
+        material_label = self.Gtk.Label(label=owner.labels["history_material"], xalign=0)
+        self.material_combo = self.Gtk.ComboBoxText()
+        self.material_combo.append("", owner.labels["history_any_material"])
+        self.material_combo.set_active(0)
+        self.material_combo.get_accessible().set_name(owner.labels["history_material"])
+        filter_grid.attach(outcome_label, 0, 1, 1, 1)
+        filter_grid.attach(self.outcome_combo, 1, 1, 1, 1)
+        filter_grid.attach(material_label, 2, 1, 1, 1)
+        filter_grid.attach(self.material_combo, 3, 1, 1, 1)
+
+        search_label = self.Gtk.Label(label=owner.labels["history_job"], xalign=0)
+        self.job_entry = self.Gtk.SearchEntry()
+        self.job_entry.set_placeholder_text(owner.labels["history_job_search"])
+        self.job_entry.set_hexpand(True)
+        self.job_entry.get_accessible().set_name(owner.labels["history_job_search"])
+        filter_grid.attach(search_label, 0, 2, 1, 1)
+        filter_grid.attach(self.job_entry, 1, 2, 3, 1)
+        self.filters_expander.add(filter_grid)
+        filters.pack_start(self.filters_expander, False, False, 0)
+
+        self.chart_day_combo = self.Gtk.ComboBoxText()
+        self.chart_day_combo.get_accessible().set_name(owner.labels["history_chart_pick_day"])
+        self.chart_day_combo.set_tooltip_text(owner.labels["history_chart_pick_day"])
+        day_row = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        day_label = self.Gtk.Label(label=owner.labels["history_chart_pick_day"], xalign=0)
+        day_row.pack_start(day_label, False, False, 0)
+        day_row.pack_start(self.chart_day_combo, False, False, 0)
+        chart_content.pack_start(day_row, False, False, 0)
+        self.chart.add_events(self.owner.Gdk.EventMask.BUTTON_PRESS_MASK)
+        self.chart.connect("button-press-event", self._history_chart_button_press)
+
+        self.filter_count = self.Gtk.Label(xalign=0)
+        self.filter_count.get_style_context().add_class("kobra-muted")
+        filters.pack_start(self.filter_count, False, False, 0)
+        root.pack_start(filters, False, False, 0)
+
+        for widget, signal in (
+            (self.since_entry, "changed"),
+            (self.until_entry, "changed"),
+            (self.outcome_combo, "changed"),
+            (self.material_combo, "changed"),
+            (self.job_entry, "search-changed"),
+        ):
+            widget.connect(signal, self._filter_changed)
+        self.chart_day_combo.connect("changed", self._chart_day_changed)
+
         self.listbox = self.Gtk.ListBox()
         self.listbox.set_name("kobra-history-list")
         self.listbox.set_selection_mode(self.Gtk.SelectionMode.NONE)
@@ -227,6 +302,14 @@ class GtkPrintHistory:
         self.manage_spools_button.get_style_context().add_class("kobra-secondary")
         self.manage_spools_button.connect("clicked", owner.open_spools)
         actions.pack_start(self.manage_spools_button, False, False, 0)
+        self.export_button = self.Gtk.Button(label=owner.labels["history_export_selected"])
+        self.export_button.get_style_context().add_class("kobra-secondary")
+        self.export_button.connect("clicked", self._export_filtered)
+        actions.pack_start(self.export_button, False, False, 0)
+        self.reset_filters_button = self.Gtk.Button(label=owner.labels["history_reset_filters"])
+        self.reset_filters_button.get_style_context().add_class("kobra-secondary")
+        self.reset_filters_button.connect("clicked", self._reset_filters)
+        actions.pack_start(self.reset_filters_button, False, False, 0)
         self.clear_button = self.Gtk.Button(label=owner.labels["history_clear"])
         self.clear_button.get_style_context().add_class("kobra-secondary")
         self.clear_button.set_no_show_all(True)
@@ -247,6 +330,130 @@ class GtkPrintHistory:
     def _destroyed(self, *_args: Any) -> None:
         self.owner.history_window = None
         self._timer = None
+
+    def _filter_changed(self, widget: Any, *_args: Any) -> None:
+        if not self._updating_filters:
+            if widget in (self.since_entry, self.until_entry):
+                self._chart_day = None
+                self._updating_filters = True
+                self.chart_day_combo.set_active(0)
+                self._updating_filters = False
+            self.refresh()
+
+    def _chart_day_changed(self, combo: Any) -> None:
+        if self._updating_filters:
+            return
+        day_text = combo.get_active_id()
+        if not day_text:
+            self._chart_day = None
+            self._updating_filters = True
+            self.since_entry.set_text("")
+            self.until_entry.set_text("")
+            self._updating_filters = False
+            self.refresh()
+            return
+        try:
+            selected = datetime.fromisoformat(day_text).date()
+        except ValueError:
+            return
+        self._chart_day = selected
+        day_start = datetime.combine(selected, datetime.min.time()).astimezone()
+        day_end = datetime.combine(selected, datetime.max.time()).astimezone()
+        self._updating_filters = True
+        self.since_entry.set_text(day_start.date().isoformat())
+        self.until_entry.set_text(day_end.date().isoformat())
+        self._updating_filters = False
+        self.filters_expander.set_expanded(True)
+        self.refresh()
+
+    def _history_chart_button_press(self, area: Any, event: Any) -> bool:
+        if event.button != 1:
+            return False
+        width = area.get_allocated_width()
+        plot_left, plot_right = 122, width - 18
+        if not plot_left <= event.x < plot_right:
+            return False
+        parsed = self._parse_chart_records(self.owner.history_store.records)
+        dated = [item[1] for item in parsed if item[1] is not None]
+        if not dated:
+            return False
+        days = self._chart_days(max(dated))
+        step = (plot_right - plot_left) / len(days)
+        index = int((event.x - plot_left) / step)
+        if not 0 <= index < len(days):
+            return False
+        day = days[index]
+        self.chart_day_combo.set_active_id(day.isoformat())
+        return True
+
+    @staticmethod
+    def _local_date_boundary(value: str, *, end: bool) -> datetime | None:
+        if not value.strip():
+            return None
+        day = datetime.strptime(value.strip(), "%Y-%m-%d").date()
+        boundary = datetime.combine(day, datetime.max.time() if end else datetime.min.time()).astimezone()
+        return boundary.astimezone(datetime.now().astimezone().tzinfo)
+
+    def _selected_records(self, records: tuple[PrintRecord, ...]) -> tuple[PrintRecord, ...] | None:
+        try:
+            since = self._local_date_boundary(self.since_entry.get_text(), end=False)
+            until = self._local_date_boundary(self.until_entry.get_text(), end=True)
+        except ValueError:
+            self.filter_count.set_text(self.owner.labels["history_filter_invalid_date"])
+            return None
+        if since is not None and until is not None and since > until:
+            self.filter_count.set_text(self.owner.labels["history_filter_invalid_range"])
+            return None
+        selected = filter_history_records(
+            records,
+            since=since,
+            until=until,
+            outcome=self.outcome_combo.get_active_id() or "",
+            material=self.material_combo.get_active_id() or "",
+            job=self.job_entry.get_text().strip(),
+        )
+        return selected
+
+    def _reset_filters(self, *_args: Any) -> None:
+        self._chart_day = None
+        self._updating_filters = True
+        self.since_entry.set_text("")
+        self.until_entry.set_text("")
+        self.outcome_combo.set_active(0)
+        self.material_combo.set_active(0)
+        self.job_entry.set_text("")
+        self.chart_day_combo.set_active(0)
+        self._updating_filters = False
+        self.refresh()
+
+    def _export_filtered(self, *_args: Any) -> None:
+        records = self._selected_records(self.owner.history_store.records)
+        if records is None:
+            return
+        dialog = self.Gtk.FileChooserDialog(
+            title=self.owner.labels["history_export_title"],
+            transient_for=self.window,
+            action=self.Gtk.FileChooserAction.SAVE,
+        )
+        dialog.add_buttons(
+            self.owner.labels["history_close"],
+            self.Gtk.ResponseType.CANCEL,
+            self.owner.labels["history_export_selected"],
+            self.Gtk.ResponseType.ACCEPT,
+        )
+        dialog.set_do_overwrite_confirmation(True)
+        dialog.set_current_name(f"print-history-{datetime.now().astimezone():%Y-%m-%d}.csv")
+        try:
+            if dialog.run() == self.Gtk.ResponseType.ACCEPT:
+                filename = dialog.get_filename()
+                if filename:
+                    export_history_csv(Path(filename), records)
+                    self.filter_count.set_text(self.owner.labels["history_export_complete"].format(count=len(records)))
+        except (OSError, ValueError) as exc:
+            LOGGER.warning("Cannot export filtered print history: %s", type(exc).__name__)
+            self.filter_count.set_text(self.owner.labels["history_export_failed"])
+        finally:
+            dialog.destroy()
 
     def _key_press(self, _widget: Any, event: Any) -> bool:
         if event.keyval == self.owner.Gdk.KEY_Escape:
@@ -391,23 +598,71 @@ class GtkPrintHistory:
     def refresh(self) -> bool:
         if self.owner._closing or self.owner.history_window is not self:
             return False
-        records = self.owner.history_store.records
-        self.clear_button.set_sensitive(bool(records))
-        self.clear_button.set_visible(bool(records))
-        self.history_scrolled.set_visible(bool(records))
+        all_records = tuple(self.owner.history_store.records)
+        current_material = self.material_combo.get_active_id() or ""
+        parsed_all = self._parse_chart_records(list(all_records))
+        dated_chart = sorted({item[1] for item in parsed_all if item[1] is not None})
+        chart_days = self._chart_days(dated_chart[-1]) if dated_chart else []
+        self._updating_filters = True
+        self.material_combo.remove_all()
+        self.material_combo.append("", self.owner.labels["history_any_material"])
+        for material in sorted(
+            {record.material for record in all_records if record.material.strip()}, key=str.casefold
+        ):
+            self.material_combo.append(material, material)
+        self.material_combo.set_active_id(
+            current_material if current_material in {r.material for r in all_records} else ""
+        )
+        self.chart_day_combo.remove_all()
+        self.chart_day_combo.append("", self.owner.labels["history_chart_all_days"])
+        for day in chart_days:
+            self.chart_day_combo.append(day.isoformat(), day.strftime("%Y-%m-%d"))
+        selected_chart_day = self._chart_day.isoformat() if self._chart_day in chart_days else ""
+        self.chart_day_combo.set_active_id(selected_chart_day)
+        self._updating_filters = False
+
+        selected = self._selected_records(all_records)
+        records = selected or ()
+        self._filtered_records = records
+        if selected is not None:
+            self.filter_count.set_text(
+                self.owner.labels["history_filter_count"].format(count=len(records), total=len(all_records))
+            )
+        self.clear_button.set_sensitive(bool(all_records))
+        self.clear_button.set_visible(bool(all_records))
+        self.export_button.set_sensitive(bool(records))
+        self.reset_filters_button.set_sensitive(
+            bool(
+                self.since_entry.get_text().strip()
+                or self.until_entry.get_text().strip()
+                or self.outcome_combo.get_active_id()
+                or self.material_combo.get_active_id()
+                or self.job_entry.get_text().strip()
+                or self._chart_day
+            )
+        )
+        self.history_scrolled.set_visible(bool(all_records))
         dated_records = 0
-        for record in records:
+        for record in all_records:
             try:
                 datetime.fromisoformat(record.completed_at)
             except ValueError:
                 continue
             dated_records += 1
-        self._sync_window_height(bool(records))
+        self._sync_window_height(bool(all_records))
         self.chart.set_size_request(-1, 232 if dated_records else 72)
-        chart_summary = self._format_chart_accessible_summary(records)
+        chart_summary = self._format_chart_accessible_summary(list(all_records))
         self.chart_text_summary.set_text(chart_summary)
         self.chart.get_accessible().set_description(chart_summary.splitlines()[0])
-        self.summary_text.set_text(self._format_summary(records[0]) if records else self.owner.labels["history_empty"])
+        self.summary_text.set_text(
+            self._format_summary(records[0])
+            if records
+            else self.filter_count.get_text()
+            if selected is None
+            else self.owner.labels["history_filter_no_matches"]
+            if all_records
+            else self.owner.labels["history_empty"]
+        )
         statistics = summarize_history(records)
         top_materials = sorted(
             statistics["materials"].items(), key=lambda item: (-item[1]["records"], item[0].casefold())
@@ -423,7 +678,7 @@ class GtkPrintHistory:
             count=statistics["record_count"], materials=material_summary
         )
         spools = spool_summary(
-            records,
+            all_records,
             printer_key=self.owner.args.ip,
             low_threshold_grams=self.owner.args.spool_low_threshold_grams,
         )
@@ -436,7 +691,7 @@ class GtkPrintHistory:
             ]
             summary_text += "\n" + " · ".join(spool_lines)
         catalogue = list_spools(
-            records=records,
+            records=all_records,
             printer_key=self.owner.args.ip,
             low_threshold_grams=self.owner.args.spool_low_threshold_grams,
         )
@@ -486,6 +741,14 @@ class GtkPrintHistory:
             label.get_style_context().add_class("kobra-detail-text")
             card.pack_start(label, False, False, 0)
             row.add(card)
+            self.listbox.add(row)
+        if all_records and selected is not None and not records:
+            row = self.Gtk.ListBoxRow()
+            label = self.Gtk.Label(label=self.owner.labels["history_filter_no_matches"], xalign=0)
+            label.set_line_wrap(True)
+            label.set_line_wrap_mode(self.owner.Pango.WrapMode.WORD_CHAR)
+            label.get_style_context().add_class("kobra-muted")
+            row.add(label)
             self.listbox.add(row)
         self.listbox.show_all()
         return True
@@ -585,6 +848,11 @@ class GtkPrintHistory:
             bar_width = max(2, step * 0.62)
             for index, day in enumerate(days):
                 x = plot_left + (index + 0.5) * step
+                if day == self._chart_day:
+                    red, green, blue, _alpha = self.owner._hex_rgba(self.owner.ACCENT)
+                    cr.set_source_rgba(red, green, blue, 0.12)
+                    cr.rectangle(x - step / 2, y0, step, row_height)
+                    cr.fill()
                 if section == 0:
                     base = chart_bottom
                     for color, outcome in zip(colors, ("completed", "cancelled", "failed")):
