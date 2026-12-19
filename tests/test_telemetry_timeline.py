@@ -136,6 +136,50 @@ def test_completion_links_samples_by_hashed_printer_and_task_identity(tmp_path: 
     validate_timeline_database(tmp_path / "timeline.sqlite3")
 
 
+def test_restart_resumes_existing_timeline_and_links_interrupted_record(tmp_path: Path):
+    scope = "lan:192.168.10.23"
+    start = datetime(2026, 12, 19, 12, tzinfo=UTC)
+    original = TelemetryTimelineTracker()
+    store = TelemetryTimelineStore(tmp_path / "timeline.sqlite3", retention_days=0, max_mb=8)
+    first = original.observe(_snapshot(), printer_scope=scope, now=start)
+    assert first is not None and first.sample is not None
+    store.save(first)
+
+    restored = TelemetryTimelineTracker()
+    assert restored.restore_active(
+        _snapshot(progress=45),
+        printer_scope=scope,
+        job_key=original.job_key,
+        started_at=start.isoformat(),
+    )
+    resumed_sample = restored.observe(
+        _snapshot(progress=45),
+        printer_scope=scope,
+        now=start + timedelta(seconds=30),
+    )
+    assert resumed_sample is not None and resumed_sample.sample is not None
+    assert resumed_sample.sample.job_key == original.job_key
+    store.save(resumed_sample)
+
+    interrupted = PrintRecord(
+        record_id="session-" + "d" * 32,
+        job="benchy.gcode",
+        outcome="interrupted",
+        completed_at=(start + timedelta(minutes=5)).isoformat(),
+        started_at=start.isoformat(),
+        printer="Kobra S1",
+        material_usage="—",
+    )
+    finish = restored.finish_record(interrupted)
+    assert finish is not None and finish.finish is not None
+    store.save(finish)
+    timeline = store.for_record(interrupted.record_id)
+    assert timeline is not None
+    assert timeline.job.outcome == "interrupted"
+    assert timeline.job.record_id == interrupted.record_id
+    assert len(timeline.samples) == 2
+
+
 def test_series_normalizes_offsets_and_breaks_on_missing_values_and_long_gaps():
     key = "a" * 64
     origin = datetime.fromisoformat("2026-12-19T15:00:00+03:00")

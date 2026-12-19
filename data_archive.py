@@ -41,7 +41,15 @@ from material_drying import (
     reminder_path,
 )
 from material_usage_import import IMPORT_VERSION, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS
-from print_history import HISTORY_DB_SCHEMA_VERSION, HISTORY_VERSION, MAX_RECORDS, PrintRecord, history_path
+from print_history import (
+    HISTORY_DB_SCHEMA_VERSION,
+    HISTORY_VERSION,
+    MAX_RECORDS,
+    SESSION_CHECKPOINT_KEY,
+    PrintRecord,
+    history_path,
+    normalize_session_checkpoint,
+)
 from spool_inventory import INVENTORY_VERSION
 from telemetry_timeline import TelemetryTimelineStore, validate_timeline_database
 
@@ -335,6 +343,13 @@ def _validate_history_sqlite(path: Path) -> None:
                     "print_history_source",
                 }.issubset(indexes):
                     raise ArchiveError("print history database is missing required indexes")
+            if (raw_checkpoint := meta.get(SESSION_CHECKPOINT_KEY)) is not None:
+                checkpoint = normalize_session_checkpoint(json.loads(raw_checkpoint))
+                if (
+                    checkpoint is None
+                    or json.dumps(checkpoint, ensure_ascii=False, separators=(",", ":")) != raw_checkpoint
+                ):
+                    raise ArchiveError("print history database contains an invalid active-session checkpoint")
             rows = connection.execute("SELECT record_id, completed_at, payload FROM print_history").fetchall()
             if len(rows) > MAX_RECORDS:
                 raise ArchiveError("print history database contains too many records")

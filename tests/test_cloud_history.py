@@ -166,6 +166,7 @@ class CloudHistoryTests(unittest.IsolatedAsyncioTestCase):
             path = Path(directory) / "history.sqlite3"
             store = PrintHistoryStore(path=path, retention_days=0)
             store.add(record)
+            store.add(record)
             reloaded = PrintHistoryStore(path=path, retention_days=0).records
 
         self.assertEqual(len(reloaded), 1)

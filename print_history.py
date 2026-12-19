@@ -14,6 +14,7 @@ import re
 import sys
 import sqlite3
 import tempfile
+import time
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
@@ -27,6 +28,8 @@ LOGGER = logging.getLogger(__name__)
 HISTORY_VERSION = 1
 HISTORY_DB_SCHEMA_VERSION = 2
 MAX_RECORDS = 500
+SESSION_CHECKPOINT_KEY = "active_print_session_v1"
+SESSION_CHECKPOINT_INTERVAL_SECONDS = 30
 ACTIVE_PHASES = {
     "printing",
     "paused",
@@ -57,6 +60,74 @@ DURATION_PATTERN = re.compile(r"(?:(\d+)\s+(?:days?|д)\s*,?\s*)?(\d+):([0-5]\d)
 GRAMS_PATTERN = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*(?:g|grams?|г|гр)\s*$", re.IGNORECASE)
 MILLIMETERS_PATTERN = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*(?:mm|мм)\s*$", re.IGNORECASE)
 NUMBER_PATTERN = re.compile(r"^\s*(\d+(?:[.,]\d+)?)\s*$")
+
+
+def normalize_session_checkpoint(value: Any) -> dict[str, Any] | None:
+    """Validate the minimal private checkpoint without retaining transport identifiers."""
+    if not isinstance(value, dict) or set(value) != {
+        "version",
+        "session_id",
+        "identity_hash",
+        "timeline_job_key",
+        "job",
+        "printer",
+        "started_at",
+        "last_seen_at",
+        "start_observed",
+        "phase",
+        "progress",
+        "print_time",
+        "material",
+        "feed_locations",
+    }:
+        return None
+    session_id = value.get("session_id")
+    identity_hash = value.get("identity_hash")
+    timeline_job_key = value.get("timeline_job_key")
+    if (
+        value.get("version") != 1
+        or not isinstance(session_id, str)
+        or not re.fullmatch(r"[0-9a-f]{32}", session_id)
+        or not isinstance(identity_hash, str)
+        or (identity_hash and not re.fullmatch(r"[0-9a-f]{64}", identity_hash))
+        or not isinstance(timeline_job_key, str)
+        or (timeline_job_key and not re.fullmatch(r"[0-9a-f]{64}", timeline_job_key))
+        or not isinstance(value.get("start_observed"), bool)
+    ):
+        return None
+    started_at = _clean(value.get("started_at"), 40)
+    last_seen_at = _clean(value.get("last_seen_at"), 40)
+    try:
+        started = datetime.fromisoformat(started_at)
+        seen = datetime.fromisoformat(last_seen_at)
+    except ValueError:
+        return None
+    if started.tzinfo is None or seen.tzinfo is None:
+        return None
+    raw_progress = value.get("progress")
+    try:
+        progress = float(raw_progress) if raw_progress is not None else None
+    except (TypeError, ValueError, OverflowError):
+        progress = None
+    if progress is not None and (not math.isfinite(progress) or not 0 <= progress <= 100):
+        progress = None
+    feed_locations = _feed_locations(value.get("feed_locations"))
+    return {
+        "version": 1,
+        "session_id": session_id,
+        "identity_hash": identity_hash,
+        "timeline_job_key": timeline_job_key,
+        "job": _clean(value.get("job"), 240) or "—",
+        "printer": _clean(value.get("printer"), 100) or "—",
+        "started_at": started_at,
+        "last_seen_at": last_seen_at,
+        "start_observed": value["start_observed"],
+        "phase": _clean(value.get("phase"), 48),
+        "progress": progress,
+        "print_time": _clean(value.get("print_time"), 48) or "—",
+        "material": _clean(value.get("material"), 80) or "—",
+        "feed_locations": list(feed_locations),
+    }
 
 
 def usage_grams(
@@ -324,7 +395,7 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
 
 def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
     """Return deterministic aggregate counts and only parseable duration totals."""
-    outcomes = {name: 0 for name in ("completed", "cancelled", "failed")}
+    outcomes = {name: 0 for name in ("completed", "cancelled", "failed", "interrupted")}
     durations: list[int] = []
     timestamps: list[datetime] = []
     materials: dict[str, dict[str, Any]] = {}
@@ -408,7 +479,7 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
             else:
                 spool_total["unattributed_records"] += 1
         match = DURATION_PATTERN.fullmatch(record.print_time.strip())
-        if match:
+        if match and record.outcome != "interrupted":
             days, hours, minutes, seconds = match.groups()
             durations.append(int(days or 0) * 86400 + int(hours) * 3600 + int(minutes) * 60 + int(seconds))
         try:
@@ -744,7 +815,7 @@ class PrintRecord:
             datetime.fromisoformat(record.completed_at)
             if record.started_at:
                 datetime.fromisoformat(record.started_at)
-            if not record.record_id or record.outcome not in {"completed", "cancelled", "failed"}:
+            if not record.record_id or record.outcome not in {"completed", "cancelled", "failed", "interrupted"}:
                 return None
             if record.progress is not None:
                 object.__setattr__(record, "progress", max(0.0, min(100.0, record.progress)))
@@ -775,6 +846,55 @@ class PrintHistoryStore:
     @property
     def records(self) -> tuple[PrintRecord, ...]:
         return tuple(self._records)
+
+    def active_session_checkpoint(self) -> dict[str, Any] | None:
+        """Load a validated active-job checkpoint from the SQLite history store."""
+        if not self._is_database() or not self.path.exists():
+            return None
+        try:
+            with closing(connect(self.path)) as connection, connection:
+                _ensure_history_schema(connection)
+                row = connection.execute(
+                    "SELECT value FROM store_meta WHERE key = ?", (SESSION_CHECKPOINT_KEY,)
+                ).fetchone()
+            value = json.loads(row[0]) if row is not None else None
+        except (OSError, sqlite3.DatabaseError, json.JSONDecodeError) as exc:
+            LOGGER.warning("Cannot read active print checkpoint: %s", type(exc).__name__)
+            return None
+        return normalize_session_checkpoint(value)
+
+    def save_session_update(self, record: PrintRecord | None, checkpoint: dict[str, Any] | None) -> None:
+        """Commit one observed record and its replacement checkpoint atomically."""
+        normalized = normalize_session_checkpoint(checkpoint) if checkpoint is not None else None
+        if checkpoint is not None and normalized is None:
+            raise ValueError("active print checkpoint is invalid")
+        if not self._is_database():
+            if record is not None:
+                self.add(record)
+            return
+        with closing(connect(self.path)) as connection, connection:
+            _ensure_history_schema(connection)
+            if record is not None:
+                _insert_history_record(connection, record)
+            if normalized is None:
+                connection.execute("DELETE FROM store_meta WHERE key = ?", (SESSION_CHECKPOINT_KEY,))
+            else:
+                connection.execute(
+                    "INSERT INTO store_meta(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (
+                        SESSION_CHECKPOINT_KEY,
+                        json.dumps(normalized, ensure_ascii=False, separators=(",", ":")),
+                    ),
+                )
+            if record is not None:
+                _prune_history_connection(connection, retention_days=self.retention_days)
+        if record is not None:
+            self._records = self._read()
+        try:
+            self.path.chmod(0o600)
+        except OSError:
+            pass
 
     def add(self, record: PrintRecord) -> None:
         if self._is_database():
@@ -879,16 +999,55 @@ class PrintHistoryStore:
 class PrintHistoryTracker:
     """Turn observed active-to-terminal Snapshot transitions into one record."""
 
-    def __init__(self, assignment_provider: Callable[[], dict[str, tuple[str, str]]] | None = None):
+    def __init__(
+        self,
+        assignment_provider: Callable[[], dict[str, tuple[str, str]]] | None = None,
+        *,
+        checkpoint: dict[str, Any] | None = None,
+    ):
         self._active_key: tuple[str, str, str] | None = None
         self._active_snapshot: Any = None
         self._active_feed_locations: set[str] = set()
         self._active_started_at = ""
         self._active_start_observed = False
+        self._active_session_id = ""
+        self._active_identity_hash = ""
+        self._active_timeline_job_key = ""
+        self._active_last_seen_at = ""
         self._last_observed_active: bool | None = None
         self._assignment_provider = assignment_provider
         self._active_assignment_snapshot: dict[str, tuple[str, str]] = {}
         self._seen_events: set[tuple[Any, ...]] = set()
+        self._pending_checkpoint = normalize_session_checkpoint(checkpoint)
+        self._checkpoint_force = False
+        self._checkpoint_written_at: float | None = None
+        self._timeline_recovery: tuple[str, str, bool] | None = None
+
+    @property
+    def active_session_id(self) -> str:
+        return self._active_session_id
+
+    def set_timeline_job_key(self, job_key: str) -> None:
+        self._active_timeline_job_key = job_key if re.fullmatch(r"[0-9a-f]{64}", job_key or "") else ""
+
+    def take_timeline_recovery(self) -> tuple[str, str, bool] | None:
+        recovery, self._timeline_recovery = self._timeline_recovery, None
+        return recovery
+
+    def take_checkpoint_update(self, *, monotonic_now: float | None = None) -> tuple[bool, dict[str, Any] | None]:
+        """Return a checkpoint write at session start, transition, or at most every 30 seconds."""
+        now = time.monotonic() if monotonic_now is None else monotonic_now
+        if self._checkpoint_force:
+            self._checkpoint_force = False
+            self._checkpoint_written_at = now
+            return True, self._make_active_checkpoint() if self._active_snapshot is not None else None
+        if self._active_snapshot is not None and (
+            self._checkpoint_written_at is None
+            or now - self._checkpoint_written_at >= SESSION_CHECKPOINT_INTERVAL_SECONDS
+        ):
+            self._checkpoint_written_at = now
+            return True, self._make_active_checkpoint()
+        return False, None
 
     @staticmethod
     def _value(value: Any) -> str:
@@ -905,6 +1064,27 @@ class PrintHistoryTracker:
             or cls._value(getattr(snapshot, "model", ""))
         )
         return (printer, task_id if task_id else job, job)
+
+    @classmethod
+    def _identity_hash(cls, snapshot: Any, identity_scope: str) -> str:
+        task_id = cls._value(getattr(snapshot, "task_id", ""))
+        if not task_id:
+            return ""
+        payload = json.dumps(
+            [identity_scope, *cls._identity(snapshot)], ensure_ascii=False, separators=(",", ":")
+        ).encode("utf-8")
+        return hashlib.sha256(payload).hexdigest()
+
+    @classmethod
+    def _fresh_reconciliation_state(cls, snapshot: Any) -> bool:
+        if not bool(getattr(snapshot, "connected", False)):
+            return False
+        return bool(
+            cls._value(getattr(snapshot, "raw_status", ""))
+            or cls._value(getattr(snapshot, "raw_phase", ""))
+            or cls._value(getattr(snapshot, "phase", ""))
+            or getattr(snapshot, "status_code", None) is not None
+        )
 
     @classmethod
     def _is_active(cls, snapshot: Any) -> bool:
@@ -990,36 +1170,250 @@ class PrintHistoryTracker:
             return f"ace:{unit}:{slot}"
         return None
 
-    def observe(self, snapshot: Any, *, now: datetime | None = None, usage_source: str = "") -> PrintRecord | None:
+    def _start_active(
+        self,
+        snapshot: Any,
+        *,
+        now: datetime,
+        identity_scope: str,
+        start_observed: bool | None = None,
+    ) -> None:
+        self._active_key = self._identity(snapshot)
+        self._active_feed_locations.clear()
+        self._active_started_at = now.astimezone(UTC).isoformat(timespec="seconds")
+        self._active_start_observed = self._last_observed_active is False if start_observed is None else start_observed
+        self._active_session_id = uuid.uuid4().hex
+        self._active_identity_hash = self._identity_hash(snapshot, identity_scope)
+        self._active_timeline_job_key = ""
+        self._active_last_seen_at = self._active_started_at
+        self._active_assignment_snapshot = self._current_assignments()
+        self._active_snapshot = snapshot
+        self._last_observed_active = True
+        self._checkpoint_force = True
+
+    def _make_active_checkpoint(self) -> dict[str, Any] | None:
+        snapshot = self._active_snapshot
+        if snapshot is None or not self._active_session_id:
+            return None
+        raw_progress = getattr(snapshot, "progress", None)
+        try:
+            progress = float(raw_progress) if raw_progress is not None else None
+            if progress is not None and (not math.isfinite(progress) or not 0 <= progress <= 100):
+                progress = None
+        except (TypeError, ValueError, OverflowError):
+            progress = None
+        value = {
+            "version": 1,
+            "session_id": self._active_session_id,
+            "identity_hash": self._active_identity_hash,
+            "timeline_job_key": self._active_timeline_job_key,
+            "job": self._value(getattr(snapshot, "job", "")) or "—",
+            "printer": self._value(getattr(snapshot, "printer_name", ""))
+            or self._value(getattr(snapshot, "model", ""))
+            or "—",
+            "started_at": self._active_started_at,
+            "last_seen_at": self._active_last_seen_at or self._active_started_at,
+            "start_observed": self._active_start_observed,
+            "phase": self._value(getattr(snapshot, "phase", "")),
+            "progress": progress,
+            "print_time": self._value(getattr(snapshot, "print_time", "")) or "—",
+            "material": self._value(getattr(snapshot, "filament_material", "")) or "—",
+            "feed_locations": sorted(self._active_feed_locations),
+        }
+        return normalize_session_checkpoint(value)
+
+    def _reset_active(self) -> None:
+        self._active_key = None
+        self._active_snapshot = None
+        self._active_feed_locations.clear()
+        self._active_started_at = ""
+        self._active_start_observed = False
+        self._active_session_id = ""
+        self._active_identity_hash = ""
+        self._active_timeline_job_key = ""
+        self._active_last_seen_at = ""
+        self._active_assignment_snapshot.clear()
+        self._last_observed_active = False
+
+    @classmethod
+    def _record_from_checkpoint(
+        cls,
+        checkpoint: dict[str, Any],
+        *,
+        outcome: str,
+        now: datetime,
+        snapshot: Any = None,
+        usage_source: str = "",
+    ) -> PrintRecord:
+        incomplete = outcome == "interrupted"
+
+        def latest(field: str, fallback: str) -> str:
+            if snapshot is None:
+                return fallback
+            return cls._value(getattr(snapshot, field, "")) or fallback
+
+        raw_progress = getattr(snapshot, "progress", None) if snapshot is not None else checkpoint["progress"]
+        try:
+            progress = float(raw_progress) if raw_progress is not None else None
+            if progress is not None and (not math.isfinite(progress) or not 0 <= progress <= 100):
+                progress = None
+            if progress is None:
+                progress = checkpoint["progress"]
+        except (TypeError, ValueError, OverflowError):
+            progress = checkpoint["progress"]
+        feed_locations = tuple(checkpoint["feed_locations"])
+        feed_unit = feed_slot = None
+        if len(feed_locations) == 1 and feed_locations[0].startswith("ace:"):
+            _, unit_text, slot_text = feed_locations[0].split(":", maxsplit=2)
+            feed_unit, feed_slot = int(unit_text), int(slot_text)
+        return PrintRecord(
+            record_id=f"session-{checkpoint['session_id']}",
+            job=checkpoint["job"],
+            outcome=outcome,
+            completed_at=(
+                checkpoint["last_seen_at"] if incomplete else now.astimezone(UTC).isoformat(timespec="seconds")
+            ),
+            started_at=checkpoint["started_at"],
+            start_observed=checkpoint["start_observed"],
+            print_time="—" if incomplete else latest("print_time", checkpoint["print_time"]),
+            material=latest("filament_material", checkpoint["material"]),
+            material_usage="—" if incomplete else latest("supplies_usage", "—"),
+            material_usage_unit="" if incomplete else latest("supplies_usage_unit", ""),
+            material_usage_source="" if incomplete else usage_source,
+            printer=checkpoint["printer"],
+            progress=progress,
+            feed_unit=feed_unit,
+            feed_slot=feed_slot,
+            feed_locations=feed_locations,
+            feed_spool_ids=(),
+        )
+
+    def _checkpoint_record(self, now: datetime, *, outcome: str = "interrupted") -> PrintRecord | None:
+        checkpoint = self._make_active_checkpoint()
+        if checkpoint is None:
+            return None
+        return self._record_from_checkpoint(checkpoint, outcome=outcome, now=now)
+
+    def _terminal_matches_active(self, snapshot: Any) -> bool:
+        if self._active_key is None:
+            return False
+        job = self._value(getattr(snapshot, "job", ""))
+        if not job or job != self._active_key[2]:
+            return False
+        active_task_id = self._value(getattr(self._active_snapshot, "task_id", ""))
+        task_id = self._value(getattr(snapshot, "task_id", ""))
+        if active_task_id:
+            return task_id == active_task_id
+        return not task_id and job == self._active_key[1]
+
+    def observe(
+        self,
+        snapshot: Any,
+        *,
+        now: datetime | None = None,
+        usage_source: str = "",
+        identity_scope: str = "",
+    ) -> PrintRecord | None:
+        stamp = now or datetime.now(UTC)
+        if self._pending_checkpoint is not None:
+            if not self._fresh_reconciliation_state(snapshot):
+                return None
+            checkpoint = self._pending_checkpoint
+            self._pending_checkpoint = None
+            is_active = self._is_active(snapshot)
+            identity_hash = self._identity_hash(snapshot, identity_scope)
+            if is_active and checkpoint["identity_hash"] and identity_hash == checkpoint["identity_hash"]:
+                self._active_key = self._identity(snapshot)
+                self._active_snapshot = snapshot
+                self._active_feed_locations.update(checkpoint["feed_locations"])
+                self._active_started_at = checkpoint["started_at"]
+                self._active_start_observed = checkpoint["start_observed"]
+                self._active_session_id = checkpoint["session_id"]
+                self._active_identity_hash = checkpoint["identity_hash"]
+                self._active_timeline_job_key = checkpoint["timeline_job_key"]
+                self._active_last_seen_at = stamp.astimezone(UTC).isoformat(timespec="seconds")
+                self._active_assignment_snapshot = {}
+                self._last_observed_active = True
+                self._checkpoint_force = True
+                self._timeline_recovery = (
+                    checkpoint["timeline_job_key"],
+                    checkpoint["started_at"],
+                    True,
+                )
+                new_events = self._new_events(snapshot, self._seen_events)
+                self._active_feed_locations.update(
+                    location for event in new_events if (location := self._feed_location(event)) is not None
+                )
+                return None
+
+            terminal_outcome = self._outcome(snapshot)
+            same_terminal_job = (
+                terminal_outcome and checkpoint["identity_hash"] and identity_hash == checkpoint["identity_hash"]
+            )
+            outcome = terminal_outcome if same_terminal_job else "interrupted"
+            record = self._record_from_checkpoint(
+                checkpoint,
+                outcome=outcome,
+                now=stamp,
+                snapshot=snapshot if same_terminal_job else None,
+                usage_source=usage_source,
+            )
+            self._timeline_recovery = (checkpoint["timeline_job_key"], checkpoint["started_at"], False)
+            self._checkpoint_force = True
+            self._reset_active()
+            self._new_events(snapshot, self._seen_events)
+            if is_active:
+                self._start_active(snapshot, now=stamp, identity_scope=identity_scope, start_observed=False)
+                self._active_feed_locations.update(
+                    location
+                    for event in self._new_events(snapshot, self._seen_events)
+                    if (location := self._feed_location(event)) is not None
+                )
+            return record
+
         new_events = self._new_events(snapshot, self._seen_events)
-        is_active = self._is_active(snapshot)
-        if is_active:
+        if self._is_active(snapshot):
             identity = self._identity(snapshot)
             if self._active_key != identity:
-                self._active_key = identity
-                self._active_feed_locations.clear()
-                self._active_started_at = (now or datetime.now(UTC)).astimezone(UTC).isoformat(timespec="seconds")
-                self._active_start_observed = self._last_observed_active is False
-                self._active_assignment_snapshot = self._current_assignments()
+                interrupted = self._checkpoint_record(stamp) if self._active_snapshot is not None else None
+                self._reset_active()
+                self._start_active(
+                    snapshot,
+                    now=stamp,
+                    identity_scope=identity_scope,
+                    start_observed=False if interrupted is not None else None,
+                )
+                if interrupted is not None:
+                    self._active_feed_locations.update(
+                        location for event in new_events if (location := self._feed_location(event)) is not None
+                    )
+                    return interrupted
             self._active_feed_locations.update(
                 location for event in new_events if (location := self._feed_location(event)) is not None
             )
             self._active_snapshot = snapshot
+            self._active_last_seen_at = stamp.astimezone(UTC).isoformat(timespec="seconds")
             self._last_observed_active = True
             return None
 
-        self._last_observed_active = False
-
-        outcome = self._outcome(snapshot)
-        if not outcome or self._active_snapshot is None:
+        if self._active_snapshot is None:
             return None
 
-        self._active_feed_locations.update(
-            location for event in new_events if (location := self._feed_location(event)) is not None
-        )
+        outcome = self._outcome(snapshot)
+        matches_active = self._terminal_matches_active(snapshot)
+        if outcome and matches_active:
+            self._active_feed_locations.update(
+                location for event in new_events if (location := self._feed_location(event)) is not None
+            )
+            source = snapshot
+        elif outcome or (bool(getattr(snapshot, "connected", False)) and self._fresh_reconciliation_state(snapshot)):
+            record = self._checkpoint_record(stamp)
+            self._reset_active()
+            self._checkpoint_force = True
+            return record
+        else:
+            return None
 
-        source = snapshot if self._value(getattr(snapshot, "job", "")) else self._active_snapshot
-        stamp = now or datetime.now(UTC)
         raw_progress = getattr(source, "progress", None)
         try:
             progress = float(raw_progress) if raw_progress is not None else None
@@ -1071,12 +1465,8 @@ class PrintHistoryTracker:
             feed_locations=sorted_feed_locations,
             feed_spool_ids=stable_spool_ids,
         )
-        self._active_key = None
-        self._active_snapshot = None
-        self._active_feed_locations.clear()
-        self._active_started_at = ""
-        self._active_start_observed = False
-        self._active_assignment_snapshot.clear()
+        self._reset_active()
+        self._checkpoint_force = True
         return record
 
     def _current_assignments(self) -> dict[str, tuple[str, str]]:

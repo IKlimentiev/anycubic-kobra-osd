@@ -213,11 +213,12 @@ class GtkTelemetryTimeline:
         started = self._format_time(job.started_at)
         ended = self._format_time(job.ended_at or record.completed_at)
         outcome = labels[f"history_{record.outcome}"]
+        timestamp_label = labels["timeline_last_seen"] if record.outcome == "interrupted" else labels["timeline_ended"]
         coverage = stats["coverage"]
         peaks = stats["peaks"]
         lines = [
             f"{labels['history_result']}: {outcome} · {labels['timeline_started']}: {started} · "
-            f"{labels['timeline_ended']}: {ended}",
+            f"{timestamp_label}: {ended}",
             labels["timeline_summary"].format(samples=stats["sample_count"], gaps=stats["gap_count"]),
         ]
         if stats["paused_samples"]:
@@ -514,7 +515,7 @@ class GtkPrintHistory:
         outcome_label = self.Gtk.Label(label=owner.labels["history_result"], xalign=0)
         self.outcome_combo = self.Gtk.ComboBoxText()
         self.outcome_combo.append("", owner.labels["history_any_outcome"])
-        for outcome in ("completed", "cancelled", "failed"):
+        for outcome in ("completed", "cancelled", "failed", "interrupted"):
             self.outcome_combo.append(outcome, owner.labels[f"history_{outcome}"])
         self.outcome_combo.set_active(0)
         self.outcome_combo.get_accessible().set_name(owner.labels["history_result"])
@@ -744,6 +745,9 @@ class GtkPrintHistory:
     def _format_record(self, record: PrintRecord) -> str:
         labels = self.owner.labels
         result = labels[f"history_{record.outcome}"]
+        timestamp_label = (
+            labels["history_interrupted_at"] if record.outcome == "interrupted" else labels["history_completed_at"]
+        )
         try:
             completed = datetime.fromisoformat(record.completed_at).astimezone().strftime("%Y-%m-%d %H:%M")
         except ValueError:
@@ -773,7 +777,7 @@ class GtkPrintHistory:
         return "\n".join(
             (
                 f"{labels['history_job']}: {record.job}",
-                f"{labels['history_result']}: {result} · {completed} · {progress} · "
+                f"{labels['history_result']}: {result} · {timestamp_label}: {completed} · {progress} · "
                 f"{labels['history_source']}: {source}",
                 f"{labels['history_duration']}: {self.owner._display_duration(record.print_time)}",
                 f"{labels['history_material']}: {record.material} · {labels['history_usage']}: {usage}",
@@ -785,11 +789,14 @@ class GtkPrintHistory:
     def _format_summary(self, record: PrintRecord) -> str:
         labels = self.owner.labels
         outcome = labels[f"history_{record.outcome}"]
+        timestamp_label = (
+            labels["history_interrupted_at"] if record.outcome == "interrupted" else labels["history_completed_at"]
+        )
         try:
             completed = datetime.fromisoformat(record.completed_at).astimezone().strftime("%Y-%m-%d %H:%M")
         except ValueError:
             completed = record.completed_at
-        return f"{record.job}\n{labels['history_result']}: {outcome} · {completed}"
+        return f"{record.job}\n{labels['history_result']}: {outcome} · {timestamp_label}: {completed}"
 
     @staticmethod
     def _duration_seconds(value: str) -> int | None:

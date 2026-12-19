@@ -68,8 +68,10 @@ portal-backend, если он предоставляет соответству�
 Статус технического аудита — в [TECHNICAL_BACKLOG.md](TECHNICAL_BACKLOG.md),
 проверки переноса и релиза — в [RELEASE_CHECKLIST.md](RELEASE_CHECKLIST.md).
 
-> История появляется только для задания, активное состояние которого OSD успел
-> увидеть. Задания, прошедшие целиком при закрытом приложении, не записываются.
+> История печати не сканирует принтер задним числом. Для активного задания OSD
+> сохраняет минимальный checkpoint и после запуска сверяет стабильный task ID;
+> без совпадающего ID запись остаётся неполной. Завершённые Cloud-задания
+> добавляются только явной командой импорта.
 
 ## Требования
 
@@ -226,11 +228,16 @@ D-Bus. В обычной оболочке GNOME без расширения пр
 ### История печати
 
 Нажмите значок часов в шапке OSD или клавишу `H`, чтобы открыть последние
-завершённые задания и сводку последней печати. Для каждой записи сохраняются
+наблюдавшиеся задания и сводку последней печати. Для каждой записи сохраняются
 имя задания, результат, дата завершения, длительность, материал, сообщённый
-принтером расход с единицами, LAN/Cloud-источник и модель принтера. Запись появляется, если OSD наблюдал
-активное задание и его завершение; задания, целиком прошедшие при закрытом
-приложении, в историю не попадут.
+принтером расход с единицами, LAN/Cloud-источник и модель принтера. Если OSD
+закрывается во время печати, он сохраняет минимальный checkpoint в приватной
+SQLite-истории и сверяет его со свежим LAN-состоянием при следующем запуске.
+Стабильный task ID продолжает ту же сессию; подтверждённое терминальное состояние
+может восстановить её исход. Если принтер уже idle или задание сменилось, история
+показывает «Наблюдение прервано» с последним временем наблюдения. Без стабильного
+ID одного имени файла недостаточно для возобновления. Неполная запись не получает
+финальный расход материала или привязку катушки.
 Вверху окна также отображаются дневные графики за последние 14 дней: исходы
 заданий, средняя длительность и расход. Граммы и миллиметры показаны раздельно;
 подписи указывают количество известных и отсутствующих значений. Задания без
@@ -253,6 +260,10 @@ D-Bus. В обычной оболочке GNOME без расширения пр
 не сохраняются.
 Локальный ID физической катушки добавляется только если OSD наблюдал начало
 печати и назначение катушки не менялось до её завершения.
+Активный checkpoint хранит только хэш идентичности и последнее нужное состояние,
+обновляется не чаще раза в 30 секунд и не содержит IP или task ID. Явный импорт
+Cloud-истории остаётся отдельным источником: стабильные printer/project IDs
+обеспечивают дедупликацию, а имя файла само по себе не считается совпадением.
 
 После наблюдаемого завершения в карточке задания доступна «Хронология
 телеметрии»: точки температур, целей, прогресса и сообщённого расхода
@@ -975,9 +986,18 @@ Spool records and ACE baselines share `spool-ledger.sqlite3` as separate slot,
 spool, assignment, and event rows; the event log is capped at 1,000 entries.
 Previous document-table databases and former `spool-catalog.json` and
 `spool-inventory.json` files migrate on access and their source files remain.
-It records a job only when the OSD observes both an active print and its
-terminal state, so jobs completed while the app is closed are not added. The
-history window also shows daily charts for the latest 14 days: job outcomes,
+If the OSD closes during a print, it stores a minimal checkpoint in the private
+SQLite history and reconciles it against fresh LAN state on the next launch.
+A stable task ID resumes the same session, and a matching confirmed terminal
+state can recover its outcome. If the printer is idle or a different job is
+active, history records “Observation interrupted” at the last observed time.
+Without a stable ID, a filename alone is not enough to resume. Incomplete
+observations do not receive final material usage or a physical spool link. The
+checkpoint contains a hashed identity and minimum state, is updated at most
+every 30 seconds, and stores neither IP addresses nor task IDs. Explicit Cloud
+history import remains separate and deduplicates by stable printer and project
+IDs.
+The history window also shows daily charts for the latest 14 days: job outcomes,
 average duration, and material usage. Grams and millimeters use separate charts;
 each chart shows known and missing record counts with missing percentages.
 Undated jobs are excluded from daily bars. The history window can clear saved

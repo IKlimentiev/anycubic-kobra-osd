@@ -14,6 +14,7 @@ import math
 import os
 import queue
 import re
+import sqlite3
 import sys
 import sysconfig
 import threading
@@ -1383,7 +1384,7 @@ class GtkOSD:
         self._window_position_save_source: int | None = None
         self._pending_window_position: tuple[int, int] | None = None
         self._updates: queue.Queue[Snapshot] = queue.Queue(maxsize=1)
-        self._history_updates: queue.SimpleQueue[PrintRecord] = queue.SimpleQueue()
+        self._history_updates: queue.SimpleQueue[tuple[PrintRecord | None, dict[str, Any] | None]] = queue.SimpleQueue()
         self._timeline_updates: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._notification_updates: queue.SimpleQueue[tuple[str, str, str]] = queue.SimpleQueue()
         self._low_spool_notified: set[str] = set()
@@ -1429,7 +1430,8 @@ class GtkOSD:
             max_mb=getattr(args, "telemetry_max_mb", 32),
         )
         self.history_tracker = PrintHistoryTracker(
-            assignment_provider=lambda: spool_assignment_snapshot(printer_key=self.args.ip)
+            assignment_provider=lambda: spool_assignment_snapshot(printer_key=self.args.ip),
+            checkpoint=self.history_store.active_session_checkpoint(),
         )
         self.timeline_tracker = TelemetryTimelineTracker()
         self.area = self.Gtk.DrawingArea()
@@ -2022,17 +2024,48 @@ class GtkOSD:
     def update(self, snapshot: Snapshot) -> None:
         event = snapshot.last_event
         with self._history_lock:
-            completed_print = self.history_tracker.observe(snapshot, usage_source=self.args.mode)
+            printer_scope = self._timeline_printer_scope(snapshot)
+            completed_print = self.history_tracker.observe(
+                snapshot,
+                usage_source=self.args.mode,
+                identity_scope=printer_scope,
+            )
             timeline_tracker = getattr(self, "timeline_tracker", None)
-            timeline_update = (
-                timeline_tracker.observe(
+            timeline_updates: list[Any] = []
+            timeline_recovery = self.history_tracker.take_timeline_recovery()
+            if timeline_tracker is not None and timeline_recovery is not None:
+                timeline_key, started_at, resumed = timeline_recovery
+                if resumed:
+                    timeline_tracker.restore_active(
+                        snapshot,
+                        printer_scope=printer_scope,
+                        job_key=timeline_key,
+                        started_at=started_at,
+                    )
+                elif completed_print is not None:
+                    recovered_finish = timeline_tracker.finish_recovered_record(timeline_key, completed_print)
+                    if recovered_finish is not None:
+                        timeline_updates.append(recovered_finish)
+            if (
+                timeline_tracker is not None
+                and completed_print is not None
+                and completed_print.outcome == "interrupted"
+                and timeline_recovery is None
+                and timeline_tracker.job_key
+            ):
+                live_finish = timeline_tracker.finish_record(completed_print)
+                if live_finish is not None:
+                    timeline_updates.append(live_finish)
+            if timeline_tracker is not None:
+                timeline_update = timeline_tracker.observe(
                     snapshot,
-                    printer_scope=self._timeline_printer_scope(snapshot),
+                    printer_scope=printer_scope,
                     completed_record=completed_print,
                 )
-                if timeline_tracker is not None
-                else None
-            )
+                if timeline_update is not None:
+                    timeline_updates.append(timeline_update)
+                self.history_tracker.set_timeline_job_key(timeline_tracker.job_key)
+            checkpoint_update, checkpoint = self.history_tracker.take_checkpoint_update()
             connected = bool(snapshot.connected)
             previous_connection_state = getattr(self, "_notification_connection_state", None)
             self._notification_connection_state = connected
@@ -2071,9 +2104,10 @@ class GtkOSD:
                     self._notification_updates.put(
                         (notification_phase, snapshot.job, event.message or snapshot.error_message)
                     )
-        if completed_print is not None:
-            self._history_updates.put(completed_print)
-        if timeline_update is not None:
+        history_updates = getattr(self, "_history_updates", None)
+        if history_updates is not None and (completed_print is not None or checkpoint_update):
+            history_updates.put((completed_print, checkpoint))
+        for timeline_update in timeline_updates:
             self._timeline_updates.put(timeline_update)
         put_latest(self._updates, snapshot)
 
@@ -2113,19 +2147,20 @@ class GtkOSD:
             self._show_print_notification(phase, job, message)
         while True:
             try:
-                completed_print = self._history_updates.get_nowait()
+                completed_print, checkpoint = self._history_updates.get_nowait()
             except queue.Empty:
                 break
             try:
-                self.history_store.add(completed_print)
-                history_changed = True
-            except OSError as exc:
-                LOGGER.warning("Cannot save print history: %s", exc)
+                self.history_store.save_session_update(completed_print, checkpoint)
+                history_changed = history_changed or completed_print is not None
+            except (OSError, sqlite3.DatabaseError, ValueError) as exc:
+                LOGGER.warning("Cannot save print session state: %s", type(exc).__name__)
                 continue
-            try:
-                observe_print(completed_print, printer_key=self.args.ip)
-            except (OSError, ValueError, TypeError) as exc:
-                LOGGER.warning("Cannot update maintenance counters: %s", type(exc).__name__)
+            if completed_print is not None and completed_print.outcome != "interrupted":
+                try:
+                    observe_print(completed_print, printer_key=self.args.ip)
+                except (OSError, ValueError, TypeError) as exc:
+                    LOGGER.warning("Cannot update maintenance counters: %s", type(exc).__name__)
         while True:
             try:
                 timeline_update = self._timeline_updates.get_nowait()

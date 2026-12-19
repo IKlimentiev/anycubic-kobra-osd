@@ -148,6 +148,42 @@ class TelemetryTimelineTracker:
         self._started_at = ""
         self._last_sample_at: datetime | None = None
 
+    @property
+    def job_key(self) -> str:
+        return self._job_key
+
+    def restore_active(self, snapshot: Any, *, printer_scope: str, job_key: str, started_at: str) -> bool:
+        """Reconnect the in-memory sampler to a previously persisted timeline row."""
+        if not re.fullmatch(r"[0-9a-f]{64}", job_key or ""):
+            return False
+        _printer, identity, job_name = PrintHistoryTracker._identity(snapshot)
+        if not identity:
+            return False
+        self._job_key = job_key
+        self._identity = identity
+        self._job_name = job_name[:MAX_JOB_NAME]
+        self._started_at = started_at
+        self._last_sample_at = None
+        return True
+
+    def finish_record(self, record: PrintRecord) -> TimelineUpdate | None:
+        """Link the current timeline to an observed completion or interruption."""
+        if not self._job_key or not record.record_id:
+            return None
+        update = self.finish_recovered_record(self._job_key, record)
+        self._reset()
+        return update
+
+    @staticmethod
+    def finish_recovered_record(job_key: str, record: PrintRecord) -> TimelineUpdate | None:
+        if not re.fullmatch(r"[0-9a-f]{64}", job_key or "") or not record.record_id:
+            return None
+        try:
+            ended_at = _stamp(_utc(datetime.fromisoformat(record.completed_at)))
+        except ValueError:
+            return None
+        return TimelineUpdate(finish=TimelineFinish(job_key, ended_at, record.outcome, record.record_id))
+
     def observe(
         self,
         snapshot: Any,
@@ -315,7 +351,7 @@ class TelemetryTimelineStore:
 
     @staticmethod
     def _finish(connection: sqlite3.Connection, finish: TimelineFinish) -> None:
-        if finish.outcome not in {"completed", "cancelled", "failed"} or not finish.record_id:
+        if finish.outcome not in {"completed", "cancelled", "failed", "interrupted"} or not finish.record_id:
             return
         connection.execute(
             "UPDATE telemetry_jobs SET ended_at = ?, outcome = ?, record_id = ? WHERE job_key = ?",

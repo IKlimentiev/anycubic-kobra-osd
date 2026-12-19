@@ -81,6 +81,25 @@ def _write_current_data(roots: ArchivePaths) -> None:
     )
     history = PrintHistoryStore(path=roots.data_dir / "print-history.sqlite3")
     history.add(_record("record-one", "benchy.gcode"))
+    history.save_session_update(
+        None,
+        {
+            "version": 1,
+            "session_id": "a" * 32,
+            "identity_hash": "b" * 64,
+            "timeline_job_key": "c" * 64,
+            "job": "active-job.gcode",
+            "printer": "Kobra S1",
+            "started_at": "2026-12-19T10:00:00+00:00",
+            "last_seen_at": "2026-12-19T10:00:30+00:00",
+            "start_observed": True,
+            "phase": "printing",
+            "progress": 12.0,
+            "print_time": "00:02:00",
+            "material": "PLA",
+            "feed_locations": [],
+        },
+    )
     timeline = TelemetryTimelineStore(path=roots.data_dir / "telemetry-timeline.sqlite3", max_mb=8)
     timeline.save(
         TimelineUpdate(
@@ -167,6 +186,8 @@ def test_archive_round_trip_is_private_and_excludes_secrets(tmp_path: Path) -> N
     assert restored_settings["mode"] == "lan"
     assert "cloud_token" not in restored_settings
     assert PrintHistoryStore(path=roots.data_dir / "print-history.sqlite3").records[0].job == "benchy.gcode"
+    restored_history = PrintHistoryStore(path=roots.data_dir / "print-history.sqlite3")
+    assert restored_history.active_session_checkpoint()["session_id"] == "a" * 32
     restored_timeline = TelemetryTimelineStore(path=roots.data_dir / "telemetry-timeline.sqlite3", max_mb=8)
     assert restored_timeline.for_record("record-one") is not None
     restored_usage = json.loads((roots.data_dir / "material-usage-imports.json").read_text(encoding="utf-8"))
