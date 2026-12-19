@@ -40,6 +40,7 @@ def _catalog(remaining: float, events: list[dict[str, object]]) -> dict[str, obj
         "spools": {"spool-one": {"id": "spool-one", "remaining_grams": remaining}},
         "assignments": {"default:1:1": {"spool_id": "spool-one", "assigned_at": "2026-12-19T10:00:00+00:00"}},
         "events": events,
+        "minimums": [],
     }
 
 
@@ -186,13 +187,15 @@ class SpoolLedgerStorageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "spool-ledger.sqlite3"
             first_event = {"at": "2026-12-19T10:00:00+00:00", "spool_id": "spool-one", "action": "assigned"}
+            legacy_catalog = _catalog(850, [first_event])
+            legacy_catalog.pop("minimums")
             with sqlite3.connect(path) as connection:
                 connection.execute("CREATE TABLE documents (key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 connection.executemany(
                     "INSERT INTO documents(key, payload) VALUES(?, ?)",
                     (
                         ("inventory", json.dumps(_inventory(850))),
-                        ("catalog", json.dumps(_catalog(850, [first_event]))),
+                        ("catalog", json.dumps(legacy_catalog)),
                     ),
                 )
 

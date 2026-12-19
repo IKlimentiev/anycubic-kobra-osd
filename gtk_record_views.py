@@ -15,6 +15,7 @@ from typing import Any, Callable
 from domain import format_telemetry_details
 from print_annotations import MAX_PHOTO_BYTES, MAX_PHOTOS_PER_RECORD, validate_photo_data
 from print_history import PrintRecord, export_history_csv, filter_history_records, summarize_history
+from printer_files import inspect_3mf_statistics
 from spool_catalog import (
     add_spool,
     adjust_spool_weight,
@@ -23,11 +24,14 @@ from spool_catalog import (
     change_spool_stock,
     find_spool,
     list_spools,
+    list_material_minimums,
+    set_material_minimum,
     unassign_external_spool,
     unassign_spool,
     write_labels_html,
 )
 from spool_inventory import spool_summary
+from spool_shopping import build_shopping_list, export_shopping_csv, project_estimate_rows
 from spoolman_import import apply_spoolman_import, fetch_spoolman_spools
 from telemetry_timeline import split_series, timeline_statistics
 
@@ -1527,6 +1531,7 @@ class GtkSpoolCatalog:
     def __init__(self, owner: Any):
         self.owner = owner
         self.Gtk = owner.Gtk
+        self.shopping_window: GtkSpoolShopping | None = None
         self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
         self.window.set_name("kobra-spool-catalog")
         self.window.get_style_context().add_class("kobra-window")
@@ -1587,6 +1592,10 @@ class GtkSpoolCatalog:
         self.spoolman_button = self._button(catalogue_actions, "spoolman_action", self._spoolman_dialog)
         root.pack_start(catalogue_actions, False, False, 0)
 
+        shopping_actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.shopping_button = self._button(shopping_actions, "spool_shopping", self._open_shopping)
+        root.pack_start(shopping_actions, False, False, 0)
+
         self.listbox = self.Gtk.ListBox()
         self.listbox.set_name("kobra-spool-list")
         self.listbox.set_selection_mode(self.Gtk.SelectionMode.NONE)
@@ -1616,6 +1625,9 @@ class GtkSpoolCatalog:
         return button
 
     def _destroyed(self, *_args: Any) -> None:
+        if self.shopping_window is not None:
+            self.shopping_window.destroy()
+            self.shopping_window = None
         self.owner.spools_window = None
         self._timer = None
 
@@ -1624,6 +1636,12 @@ class GtkSpoolCatalog:
             self.window.destroy()
             return True
         return False
+
+    def _open_shopping(self, *_args: Any) -> None:
+        if self.shopping_window is not None:
+            self.shopping_window.present()
+        else:
+            GtkSpoolShopping(self)
 
     def present(self) -> None:
         self.window.present()
@@ -2153,4 +2171,353 @@ class GtkSpoolCatalog:
         self.listbox.show_all()
         if has_spools:
             self.scrolled.show_all()
+
+
+class GtkSpoolShopping:
+    """Editable material minima with conservative inventory and slicer estimates."""
+
+    def __init__(self, catalogue: GtkSpoolCatalog):
+        self.catalogue = catalogue
+        self.owner = catalogue.owner
+        self.Gtk = self.owner.Gtk
+        self.project_statistics: dict[str, Any] | None = None
+        self.window = self.Gtk.Window(type=self.Gtk.WindowType.TOPLEVEL)
+        self.window.set_name("kobra-spool-shopping-list")
+        self.window.get_style_context().add_class("kobra-window")
+        self.window.set_title(self.owner.labels["spool_shopping_title"])
+        self.window.set_default_size(780, 700)
+        self.window.set_size_request(600, 440)
+        self.window.set_resizable(True)
+        self.window.set_transient_for(catalogue.window)
+        self.owner._set_keep_above(self.window, True)
+        self.window.connect("destroy", self._destroyed)
+        self.window.connect("key-press-event", self._key_press)
+        catalogue.shopping_window = self
+
+        root = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=8)
+        root.set_border_width(16)
+        header = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        title = self.Gtk.Label(label=self.owner.labels["spool_shopping_title"], xalign=0)
+        title.get_style_context().add_class("kobra-title")
+        header.pack_start(title, True, True, 0)
+        close = self.Gtk.Button(label=self.owner.labels["history_close"])
+        close.get_style_context().add_class("kobra-link")
+        close.connect("clicked", lambda *_args: self.window.destroy())
+        header.pack_end(close, False, False, 0)
+        root.pack_start(header, False, False, 0)
+
+        intro = self.Gtk.Label(label=self.owner.labels["spool_shopping_intro"], xalign=0)
+        intro.set_line_wrap(True)
+        intro.get_style_context().add_class("kobra-muted")
+        root.pack_start(intro, False, False, 0)
+
+        editor = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
+        editor.get_style_context().add_class("kobra-panel")
+        grid = self.Gtk.Grid(column_spacing=8, row_spacing=6)
+        self.material_entry = self.Gtk.Entry()
+        self.material_entry.set_width_chars(16)
+        self.color_entry = self.Gtk.Entry()
+        self.color_entry.set_width_chars(16)
+        self.minimum_entry = self.Gtk.Entry()
+        self.minimum_entry.set_width_chars(12)
+        for column, key in enumerate(("spool_material", "spool_color", "spool_shopping_minimum")):
+            field_label = self.Gtk.Label(label=self.owner.labels[key], xalign=0)
+            field_label.get_style_context().add_class("kobra-muted")
+            grid.attach(field_label, column, 0, 1, 1)
+        grid.attach(self.material_entry, 0, 1, 1, 1)
+        grid.attach(self.color_entry, 1, 1, 1, 1)
+        grid.attach(self.minimum_entry, 2, 1, 1, 1)
+        save = self.Gtk.Button(label=self.owner.labels["spool_shopping_minimum_save"])
+        save.get_style_context().add_class("kobra-secondary")
+        save.connect("clicked", self._save_minimum)
+        self.minimum_save_button = save
+        grid.attach(save, 3, 1, 1, 1)
+        editor.pack_start(grid, False, False, 0)
+        hint = self.Gtk.Label(label=self.owner.labels["spool_shopping_minimum_hint"], xalign=0)
+        hint.set_line_wrap(True)
+        hint.get_style_context().add_class("kobra-muted")
+        editor.pack_start(hint, False, False, 0)
+        self.status = self.Gtk.Label(xalign=0)
+        self.status.set_line_wrap(True)
+        self.status.get_style_context().add_class("kobra-muted")
+        editor.pack_start(self.status, False, False, 0)
+        root.pack_start(editor, False, False, 0)
+
+        project_box = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
+        project_actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        choose_project = self.Gtk.Button(label=self.owner.labels["spool_shopping_choose_3mf"])
+        choose_project.get_style_context().add_class("kobra-secondary")
+        choose_project.connect("clicked", self._choose_project)
+        project_actions.pack_start(choose_project, False, False, 0)
+        clear_project = self.Gtk.Button(label=self.owner.labels["spool_shopping_clear_3mf"])
+        clear_project.get_style_context().add_class("kobra-link")
+        clear_project.connect("clicked", self._clear_project)
+        project_actions.pack_start(clear_project, False, False, 0)
+        self.plate_combo = self.Gtk.ComboBoxText()
+        self.plate_combo.set_name("kobra-shopping-plate")
+        self.plate_combo.append("", self.owner.labels["spool_shopping_no_plate"])
+        self.plate_combo.set_active_id("")
+        self.plate_combo.set_sensitive(False)
+        self.plate_combo.connect("changed", self._refresh_estimate)
+        project_actions.pack_end(self.plate_combo, False, False, 0)
+        project_box.pack_start(project_actions, False, False, 0)
+        self.project_summary = self.Gtk.Label(xalign=0)
+        self.project_summary.set_line_wrap(True)
+        self.project_summary.get_style_context().add_class("kobra-muted")
+        project_box.pack_start(self.project_summary, False, False, 0)
+        self.estimate_list = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=2)
+        project_box.pack_start(self.estimate_list, False, False, 0)
+        root.pack_start(project_box, False, False, 0)
+
+        self.listbox = self.Gtk.ListBox()
+        self.listbox.set_selection_mode(self.Gtk.SelectionMode.NONE)
+        self.empty_state = self.Gtk.Label(label=self.owner.labels["spool_shopping_empty"], xalign=0)
+        self.empty_state.set_line_wrap(True)
+        self.empty_state.get_style_context().add_class("kobra-empty-state")
+        root.pack_start(self.empty_state, False, False, 0)
+        scrolled = self.Gtk.ScrolledWindow()
+        scrolled.set_policy(self.Gtk.PolicyType.NEVER, self.Gtk.PolicyType.AUTOMATIC)
+        scrolled.set_shadow_type(self.Gtk.ShadowType.NONE)
+        scrolled.add(self.listbox)
+        root.pack_start(scrolled, True, True, 0)
+
+        actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        export_button = self.Gtk.Button(label=self.owner.labels["spool_shopping_export"])
+        export_button.get_style_context().add_class("kobra-primary")
+        export_button.connect("clicked", self._export)
+        actions.pack_end(export_button, False, False, 0)
+        root.pack_end(actions, False, False, 0)
+
+        self.window.add(root)
+        self._shopping_rows: tuple[dict[str, Any], ...] = ()
+        self._estimate_rows: tuple[dict[str, Any], ...] = ()
+        self.refresh()
+        self.window.show_all()
+        self._timer = self.owner.GLib.timeout_add(3000, self.refresh)
+
+    def _destroyed(self, *_args: Any) -> None:
+        if self.catalogue.shopping_window is self:
+            self.catalogue.shopping_window = None
+        timer = getattr(self, "_timer", None)
+        if timer is not None:
+            self.owner.GLib.source_remove(timer)
+            self._timer = None
+
+    def _key_press(self, _widget: Any, event: Any) -> bool:
+        if event.keyval == self.owner.Gdk.KEY_Escape:
+            self.window.destroy()
+            return True
+        return False
+
+    def present(self) -> None:
+        self.window.present()
+
+    def destroy(self) -> None:
+        self.window.destroy()
+
+    def _save_minimum(self, *_args: Any) -> None:
+        labels = self.owner.labels
+        try:
+            material = self.material_entry.get_text().strip()
+            color = self.color_entry.get_text().strip()
+            amount = float(self.minimum_entry.get_text().strip().replace(",", "."))
+            set_material_minimum(material, color, amount)
+        except (ValueError, TypeError, OverflowError) as exc:
+            LOGGER.info("Cannot save spool minimum (%s)", type(exc).__name__)
+            self.status.set_text(labels["spool_shopping_save_error"])
+            return
+        self.status.set_text(labels["spool_shopping_minimum_saved"])
+        self.refresh()
+        self.catalogue.refresh()
+
+    def _choose_project(self, *_args: Any) -> None:
+        dialog = self.Gtk.FileChooserDialog(
+            title=self.owner.labels["spool_shopping_choose_3mf"],
+            transient_for=self.window,
+            action=self.Gtk.FileChooserAction.OPEN,
+        )
+        dialog.add_buttons(
+            self.owner.labels["history_close"],
+            self.Gtk.ResponseType.CANCEL,
+            self.owner.labels["spool_shopping_choose_3mf"],
+            self.Gtk.ResponseType.ACCEPT,
+        )
+        file_filter = self.Gtk.FileFilter()
+        file_filter.set_name("3MF")
+        file_filter.add_pattern("*.3mf")
+        file_filter.add_pattern("*.3MF")
+        dialog.add_filter(file_filter)
+        response = dialog.run()
+        filename = dialog.get_filename() if response == self.Gtk.ResponseType.ACCEPT else None
+        dialog.destroy()
+        if not filename:
+            return
+        statistics = inspect_3mf_statistics(Path(filename))
+        plates = statistics.get("plates", ())
+        if not plates:
+            self.project_statistics = None
+            self._set_plate_options(())
+            self._estimate_rows = ()
+            for child in self.estimate_list.get_children():
+                self.estimate_list.remove(child)
+            self.project_summary.set_text(self.owner.labels["spool_shopping_project_missing"])
+            return
+        self.project_statistics = statistics
+        self._set_plate_options(plates)
+        self.project_summary.set_text(self.owner.labels["spool_shopping_project_none"])
+        self._refresh_estimate()
+
+    def _set_plate_options(self, plates: Any) -> None:
+        self.plate_combo.remove_all()
+        self.plate_combo.append("", self.owner.labels["spool_shopping_no_plate"])
+        for plate in plates:
+            number = plate.get("plate")
+            if isinstance(number, int):
+                self.plate_combo.append(str(number), f"{self.owner.labels['spool_shopping_plate']} {number}")
+        self.plate_combo.set_active_id("")
+        self.plate_combo.set_sensitive(bool(plates))
+
+    def _clear_project(self, *_args: Any) -> None:
+        self.project_statistics = None
+        self._set_plate_options(())
+        self._refresh_estimate()
+
+    def _refresh_estimate(self, *_args: Any) -> None:
+        for child in self.estimate_list.get_children():
+            self.estimate_list.remove(child)
+        active_plate = self.plate_combo.get_active_id()
+        plate_number = int(active_plate) if active_plate else None
+        self._estimate_rows = (
+            project_estimate_rows(self.project_statistics, plate_number)
+            if self.project_statistics is not None and plate_number is not None
+            else ()
+        )
+        if self.project_statistics is None:
+            self.project_summary.set_text(self.owner.labels["spool_shopping_project_none"])
+        elif plate_number is None:
+            self.project_summary.set_text(self.owner.labels["spool_shopping_project_none"])
+        elif not self._estimate_rows:
+            self.project_summary.set_text(self.owner.labels["spool_shopping_project_missing"])
+        else:
+            self.project_summary.set_text(
+                self.owner.labels["spool_shopping_project_ready"].format(
+                    file=self.project_statistics.get("file", ""), plate=plate_number
+                )
+            )
+            for estimate in self._estimate_rows:
+                estimate_label = (
+                    self.owner.labels["spool_shopping_plate_total"]
+                    if estimate.get("scope") == "plate_total"
+                    else self.owner.labels["spool_shopping_filament"]
+                )
+                label = self.Gtk.Label(
+                    label=estimate_label.format(
+                        id=estimate.get("filament_id"),
+                        quantity=estimate["quantity"],
+                        unit=estimate["unit"],
+                    ),
+                    xalign=0,
+                )
+                label.set_line_wrap(True)
+                label.get_style_context().add_class("kobra-detail-text")
+                self.estimate_list.pack_start(label, False, False, 0)
+            self.estimate_list.show_all()
+
+    def _format_shopping_row(self, item: dict[str, Any]) -> str:
+        labels = self.owner.labels
+        lines = [
+            f"{item['material']} · {item['color']}",
+            labels["spool_shopping_stock_line"].format(known=item["known_stock_grams"], minimum=item["minimum_grams"]),
+        ]
+        if item["remaining_sources"]:
+            source_labels = {
+                "estimate": labels["spool_estimated"],
+                "last_saved": labels["spool_last_saved"],
+                "manual": labels["spool_manual"],
+                "external_untracked": labels["spool_shopping_source_external"],
+            }
+            sources = [
+                source_labels.get(source, labels["spool_shopping_source_unknown"])
+                for source in item["remaining_sources"]
+            ]
+            lines.append(labels["spool_shopping_sources"].format(sources=", ".join(sources)))
+        if item["status"] == "met":
+            lines.append(labels["spool_shopping_met"])
+        elif item["status"] == "short":
+            lines.append(labels["spool_shopping_short"].format(grams=item["shortage_grams"]))
+        else:
+            lines.append(
+                labels["spool_shopping_unknown"].format(
+                    grams=item["known_gap_grams"], count=item["unknown_spool_count"]
+                )
+            )
+        for reference in item["price_references"]:
+            lines.append(
+                labels["spool_shopping_price"].format(
+                    currency=reference["currency"],
+                    total=reference["estimated_total"],
+                    packs=reference["package_count"],
+                    package=reference["package_grams"],
+                )
+            )
+        if item["price_references"]:
+            lines.append(labels["spool_shopping_price_note"])
+        return "\n".join(lines)
+
+    def refresh(self) -> bool:
+        if self.owner._closing or self.catalogue.shopping_window is not self:
+            return False
+        spools = list_spools(
+            records=self.owner.history_store.records,
+            printer_key=self.owner._printer_storage_scope(),
+            low_threshold_grams=self.owner.args.spool_low_threshold_grams,
+        )
+        self._shopping_rows = build_shopping_list(spools, list_material_minimums())
+        for child in self.listbox.get_children():
+            self.listbox.remove(child)
+        for item in self._shopping_rows:
+            row = self.Gtk.ListBoxRow()
+            card = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=4)
+            card.get_style_context().add_class("kobra-panel")
+            card.get_style_context().add_class("kobra-spool-card")
+            label = self.Gtk.Label(label=self._format_shopping_row(item), xalign=0, yalign=0)
+            label.set_line_wrap(True)
+            label.set_line_wrap_mode(self.owner.Pango.WrapMode.WORD_CHAR)
+            label.set_selectable(True)
+            label.get_style_context().add_class("kobra-detail-text")
+            card.pack_start(label, False, False, 0)
+            row.add(card)
+            self.listbox.add(row)
+        self.empty_state.set_visible(not self._shopping_rows)
+        self.empty_state.set_no_show_all(bool(self._shopping_rows))
+        self.listbox.set_visible(bool(self._shopping_rows))
+        self.listbox.set_no_show_all(not bool(self._shopping_rows))
+        self.listbox.show_all()
+        return True
+
+    def _export(self, *_args: Any) -> None:
+        dialog = self.Gtk.FileChooserDialog(
+            title=self.owner.labels["spool_shopping_export_title"],
+            transient_for=self.window,
+            action=self.Gtk.FileChooserAction.SAVE,
+        )
+        dialog.add_buttons(
+            self.owner.labels["history_close"],
+            self.Gtk.ResponseType.CANCEL,
+            self.owner.labels["spool_shopping_export"],
+            self.Gtk.ResponseType.ACCEPT,
+        )
+        dialog.set_do_overwrite_confirmation(True)
+        dialog.set_current_name("filament-shopping-list.csv")
+        response = dialog.run()
+        filename = dialog.get_filename() if response == self.Gtk.ResponseType.ACCEPT else None
+        dialog.destroy()
+        if not filename:
+            return
+        try:
+            export_shopping_csv(Path(filename), self._shopping_rows, self._estimate_rows)
+            self.status.set_text(self.owner.labels["spool_shopping_export_done"])
+        except (OSError, ValueError, TypeError) as exc:
+            LOGGER.warning("Cannot export filament shopping list (%s)", type(exc).__name__)
+            self.status.set_text(self.owner.labels["spool_shopping_export_failed"])
         return True

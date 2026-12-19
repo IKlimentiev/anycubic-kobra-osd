@@ -30,6 +30,7 @@ from spool_inventory import (
 
 
 CATALOG_VERSION = 1
+MAX_MINIMUMS = 500
 SPOOL_NAMESPACE = uuid.UUID("dd3a83c9-4c12-4e16-b8e8-2959524a5a8e")
 QR_PREFIX = "KOBRA-SPOOL:1:"
 
@@ -58,26 +59,99 @@ def _read_payload(path: Path | None = None) -> dict[str, Any]:
             try:
                 payload = json.loads(legacy.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
-                return {"version": CATALOG_VERSION, "spools": {}, "assignments": {}, "events": []}
+                return {"version": CATALOG_VERSION, "spools": {}, "assignments": {}, "events": [], "minimums": []}
     else:
         try:
             payload = json.loads(source.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            return {"version": CATALOG_VERSION, "spools": {}, "assignments": {}, "events": []}
+            return {"version": CATALOG_VERSION, "spools": {}, "assignments": {}, "events": [], "minimums": []}
     if not isinstance(payload, dict) or payload.get("version") != CATALOG_VERSION:
-        return {"version": CATALOG_VERSION, "spools": {}, "assignments": {}, "events": []}
+        return {"version": CATALOG_VERSION, "spools": {}, "assignments": {}, "events": [], "minimums": []}
     spools = payload.get("spools")
     assignments = payload.get("assignments")
     events = payload.get("events")
+    minimums = payload.get("minimums")
     normalized = {
         "version": CATALOG_VERSION,
         "spools": spools if isinstance(spools, dict) else {},
         "assignments": assignments if isinstance(assignments, dict) else {},
         "events": events if isinstance(events, list) else [],
+        "minimums": minimums if isinstance(minimums, list) else [],
     }
     if source.suffix.lower() in {".sqlite3", ".db"} and read_document(source, "catalog") is None:
         write_document(source, "catalog", normalized)
     return normalized
+
+
+def _category_text(value: str, *, label: str) -> str:
+    result = " ".join(str(value).split())
+    if not result or len(result) > 80 or any(ord(char) < 32 or ord(char) == 127 for char in result):
+        raise ValueError(f"{label} must contain 1–80 printable characters")
+    return result
+
+
+def _category_key(material: str, color: str) -> tuple[str, str]:
+    return (" ".join(material.split()).casefold(), " ".join(color.split()).casefold())
+
+
+def list_material_minimums(*, path: Path | None = None) -> tuple[dict[str, Any], ...]:
+    """Return canonical user-defined minimum stock levels in grams."""
+    payload = _read_payload(path)
+    values: dict[tuple[str, str], dict[str, Any]] = {}
+    for item in payload["minimums"][:MAX_MINIMUMS]:
+        if not isinstance(item, dict):
+            continue
+        try:
+            material = _category_text(item.get("material", ""), label="material")
+            color = _category_text(item.get("color", ""), label="color")
+            amount = Decimal(str(item.get("minimum_grams", "")))
+        except (ValueError, InvalidOperation):
+            continue
+        if (
+            not amount.is_finite()
+            or amount < 0
+            or amount > Decimal("100000")
+            or amount != amount.quantize(Decimal("0.1"))
+        ):
+            continue
+        values[_category_key(material, color)] = {
+            "material": material,
+            "color": color,
+            "minimum_grams": float(amount),
+        }
+    return tuple(values[key] for key in sorted(values))
+
+
+def set_material_minimum(
+    material: str,
+    color: str,
+    minimum_grams: float,
+    *,
+    path: Path | None = None,
+) -> tuple[dict[str, Any], ...]:
+    """Set a category minimum; zero removes the threshold."""
+    material = _category_text(material, label="material")
+    color = _category_text(color, label="color")
+    try:
+        amount = Decimal(str(minimum_grams))
+    except InvalidOperation as exc:
+        raise ValueError("minimum stock must be between 0 and 100000 grams") from exc
+    if not amount.is_finite() or amount < 0 or amount > Decimal("100000"):
+        raise ValueError("minimum stock must be between 0 and 100000 grams")
+    if amount != amount.quantize(Decimal("0.1")):
+        raise ValueError("minimum stock supports at most one decimal place")
+    payload = _read_payload(path)
+    key = _category_key(material, color)
+    minimums = {_category_key(item["material"], item["color"]): item for item in list_material_minimums(path=path)}
+    if amount == 0:
+        minimums.pop(key, None)
+    else:
+        minimums[key] = {"material": material, "color": color, "minimum_grams": float(amount)}
+    payload["minimums"] = [minimums[item] for item in sorted(minimums)]
+    if len(payload["minimums"]) > MAX_MINIMUMS:
+        raise ValueError(f"at most {MAX_MINIMUMS} material/color minimums are supported")
+    _write_payload(payload, path)
+    return list_material_minimums(path=path)
 
 
 def _write_payload(payload: dict[str, Any], path: Path | None = None) -> None:

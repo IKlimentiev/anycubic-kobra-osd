@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from contextlib import closing
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -192,6 +194,7 @@ def _validate_spool_document(key: str, payload: Any) -> dict[str, Any]:
             raise ValueError("inventory document contains an invalid slot")
         return {"version": payload["version"], "slots": slots}
     spools, assignments, events = payload.get("spools"), payload.get("assignments"), payload.get("events")
+    minimums = payload.get("minimums", [])
     if (
         not isinstance(spools, dict)
         or not isinstance(assignments, dict)
@@ -199,12 +202,37 @@ def _validate_spool_document(key: str, payload: Any) -> dict[str, Any]:
         or len(spools) > MAX_CATALOG_SPOOLS
         or len(assignments) > MAX_CATALOG_ASSIGNMENTS
         or len(events) > MAX_SPOOL_EVENTS
+        or not isinstance(minimums, list)
+        or len(minimums) > 500
         or any(not isinstance(item, dict) for item in spools.values())
         or any(not isinstance(item, dict) for item in assignments.values())
         or any(not isinstance(item, dict) for item in events)
+        or any(
+            not isinstance(item, dict)
+            or set(item) != {"material", "color", "minimum_grams"}
+            or not isinstance(item.get("material"), str)
+            or not isinstance(item.get("color"), str)
+            or not item["material"].strip()
+            or not item["color"].strip()
+            or len(item["material"]) > 80
+            or len(item["color"]) > 80
+            or any(ord(char) < 32 or ord(char) == 127 for char in item["material"] + item["color"])
+            or not isinstance(item.get("minimum_grams"), (int, float))
+            or isinstance(item.get("minimum_grams"), bool)
+            or not 0 < item["minimum_grams"] <= 100000
+            or (isinstance(item["minimum_grams"], float) and not math.isfinite(item["minimum_grams"]))
+            or Decimal(str(item["minimum_grams"])) != Decimal(str(item["minimum_grams"])).quantize(Decimal("0.1"))
+            for item in minimums
+        )
     ):
         raise ValueError("catalog document exceeds its supported limits or has invalid rows")
-    return {"version": payload["version"], "spools": spools, "assignments": assignments, "events": events}
+    return {
+        "version": payload["version"],
+        "spools": spools,
+        "assignments": assignments,
+        "events": events,
+        "minimums": minimums,
+    }
 
 
 def _write_spool_document(connection: sqlite3.Connection, key: str, payload: Any) -> None:
@@ -222,6 +250,7 @@ def _write_spool_document(connection: sqlite3.Connection, key: str, payload: Any
     _replace_keyed_rows(connection, "spool_catalog_spools", "spool_id", spools)
     _replace_keyed_rows(connection, "spool_assignments", "assignment_key", assignments)
     _write_spool_events(connection, normalized["events"])
+    _set_meta(connection, "catalog_minimums", _encoded(normalized["minimums"]))
     _set_meta(connection, "catalog_version", str(normalized["version"]))
 
 
@@ -259,7 +288,24 @@ def _read_spool_document(connection: sqlite3.Connection, key: str) -> dict[str, 
             ]
         except json.JSONDecodeError as exc:
             raise sqlite3.DatabaseError("normalized spool event contains invalid JSON") from exc
-        return {"version": document_version, "spools": spools, "assignments": assignments, "events": events}
+        minimums_row = connection.execute("SELECT value FROM store_meta WHERE key = 'catalog_minimums'").fetchone()
+        try:
+            minimums = json.loads(minimums_row[0]) if minimums_row else []
+        except json.JSONDecodeError as exc:
+            raise sqlite3.DatabaseError("normalized spool minimums contain invalid JSON") from exc
+        try:
+            return _validate_spool_document(
+                "catalog",
+                {
+                    "version": document_version,
+                    "spools": spools,
+                    "assignments": assignments,
+                    "events": events,
+                    "minimums": minimums,
+                },
+            )
+        except ValueError as exc:
+            raise sqlite3.DatabaseError("normalized spool catalogue has an invalid schema") from exc
     return None
 
 

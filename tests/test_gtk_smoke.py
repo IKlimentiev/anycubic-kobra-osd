@@ -255,6 +255,92 @@ class GtkSmokeTests(unittest.TestCase):
                     self.assertEqual(app._camera_pixbuf_offset, (0, 0))
                     app.close()
 
+    def test_spool_shopping_window_renders_separate_stock_and_project_estimates(self):
+        if not os.environ.get("DISPLAY"):
+            self.skipTest("GTK smoke requires a display or Xvfb")
+        try:
+            from gtk_record_views import GtkSpoolCatalog
+            from kobra_osd import GtkOSD, load_gtk_modules
+
+            Gtk, *_ = load_gtk_modules()
+            initialized, _argv = Gtk.init_check()
+            if not initialized:
+                self.skipTest("GTK could not initialize the configured display")
+        except (ImportError, ModuleNotFoundError, RuntimeError) as exc:
+            self.skipTest(f"GTK runtime is unavailable: {exc}")
+
+        spool = {
+            "id": "fixture-spool",
+            "label_code": "S-FIXTURE",
+            "material": "PLA",
+            "color": "Blue",
+            "remaining_grams": 400.0,
+            "remaining_source": "estimate",
+            "full_filament_grams": 1000.0,
+            "purchase_price": "20.00",
+            "currency": "EUR",
+        }
+        for language in ("ru", "en"):
+            with (
+                TemporaryDirectory() as directory,
+                patch.object(GtkOSD, "_start_workers", lambda _self: None),
+                patch("kobra_osd.list_spools", return_value=()),
+                patch("gtk_record_views.list_spools", return_value=(spool,)),
+                patch("spool_catalog.catalog_path", return_value=Path(directory) / "spool-ledger.sqlite3"),
+            ):
+                app = GtkOSD(self._args(language), history_path=Path(directory) / "history.sqlite3")
+                catalogue = GtkSpoolCatalog(app)
+                self.assertIsNone(catalogue.shopping_window)
+                catalogue.shopping_button.clicked()
+                shopping = catalogue.shopping_window
+                self.assertIsNotNone(shopping)
+                self.assertTrue(shopping.empty_state.get_visible())
+                shopping.material_entry.set_text("PLA")
+                shopping.color_entry.set_text("Blue")
+                shopping.minimum_entry.set_text("1000")
+                shopping.minimum_save_button.clicked()
+                self.assertEqual(shopping.status.get_text(), UI_TEXT[language]["spool_shopping_minimum_saved"])
+                self.assertEqual(len(shopping._shopping_rows), 1)
+                self.assertFalse(shopping.empty_state.get_visible())
+                formatted = shopping._format_shopping_row(shopping._shopping_rows[0])
+                self.assertIn(UI_TEXT[language]["spool_shopping_short"].format(grams=600.0), formatted)
+                self.assertIn(UI_TEXT[language]["spool_shopping_price_note"], formatted)
+                self.assertIn(UI_TEXT[language]["spool_estimated"], formatted)
+                self.assertTrue(shopping.window.get_visible())
+                self.assertFalse(shopping.empty_state.get_visible())
+                self.assertEqual(shopping.plate_combo.get_active_id(), "")
+                shopping.project_statistics = {
+                    "file": "fixture.gcode.3mf",
+                    "plates": [
+                        {
+                            "plate": 1,
+                            "estimate_source": "slicer statistics metadata",
+                            "estimates": {
+                                "filaments": [{"id": 1, "weight_grams": 12.5, "length_mm": 3456}],
+                            },
+                        }
+                    ],
+                }
+                shopping._set_plate_options(shopping.project_statistics["plates"])
+                shopping.plate_combo.set_active_id("1")
+                self.assertEqual(len(shopping._estimate_rows), 2)
+                self.assertEqual(
+                    [row["unit"] for row in shopping._estimate_rows],
+                    ["g", "mm"],
+                )
+                rendered_estimates = "\n".join(child.get_text() for child in shopping.estimate_list.get_children())
+                self.assertIn("12.5 g", rendered_estimates)
+                self.assertIn("3456.0 mm", rendered_estimates)
+                self.assertEqual(
+                    shopping.project_summary.get_text(),
+                    UI_TEXT[language]["spool_shopping_project_ready"].format(file="fixture.gcode.3mf", plate=1),
+                )
+                with patch("gtk_record_views.list_material_minimums", return_value=()):
+                    shopping.refresh()
+                self.assertTrue(shopping.empty_state.get_visible())
+                self.assertFalse(shopping.listbox.get_visible())
+                app.close()
+
     def test_saved_profile_overview_builds_localized_cards_without_exposing_worker_windows(self):
         if not os.environ.get("DISPLAY"):
             self.skipTest("GTK smoke requires a display or Xvfb")

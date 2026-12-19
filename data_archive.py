@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 import hashlib
+import math
 from importlib.metadata import PackageNotFoundError, version as package_version
 import json
 import os
@@ -509,7 +510,11 @@ def _validate_spool_json(data: bytes, *, kind: str) -> dict[str, Any]:
         ):
             raise ArchiveError("spool-inventory.json has invalid slots")
     elif (
-        set(value) != {"version", "spools", "assignments", "events"}
+        set(value)
+        not in (
+            {"version", "spools", "assignments", "events"},
+            {"version", "spools", "assignments", "events", "minimums"},
+        )
         or not isinstance(value.get("spools"), dict)
         or not isinstance(value.get("assignments"), dict)
         or not isinstance(value.get("events"), list)
@@ -522,6 +527,25 @@ def _validate_spool_json(data: bytes, *, kind: str) -> dict[str, Any]:
             for key, assignment in value["assignments"].items()
         )
         or any(not isinstance(event, dict) for event in value["events"])
+        or not isinstance(value.get("minimums", []), list)
+        or len(value.get("minimums", [])) > 500
+        or any(
+            not isinstance(item, dict)
+            or set(item) != {"material", "color", "minimum_grams"}
+            or not isinstance(item.get("material"), str)
+            or not isinstance(item.get("color"), str)
+            or not item["material"].strip()
+            or not item["color"].strip()
+            or len(item["material"]) > 80
+            or len(item["color"]) > 80
+            or any(ord(char) < 32 or ord(char) == 127 for char in item["material"] + item["color"])
+            or not isinstance(item.get("minimum_grams"), (int, float))
+            or isinstance(item.get("minimum_grams"), bool)
+            or not 0 < item["minimum_grams"] <= 100000
+            or (isinstance(item["minimum_grams"], float) and not math.isfinite(item["minimum_grams"]))
+            or Decimal(str(item["minimum_grams"])) != Decimal(str(item["minimum_grams"])).quantize(Decimal("0.1"))
+            for item in value.get("minimums", [])
+        )
     ):
         raise ArchiveError("spool-catalog.json has invalid catalogue data")
     return value
@@ -588,6 +612,10 @@ def _validate_spool_sqlite(path: Path) -> None:
             elif slots:
                 raise ArchiveError("spool ledger contains slots without a version")
             if "catalog_version" in meta:
+                try:
+                    minimums = json.loads(meta.get("catalog_minimums", "[]"))
+                except json.JSONDecodeError as exc:
+                    raise ArchiveError("spool ledger contains invalid material minimums") from exc
                 _validate_spool_json(
                     _json_bytes(
                         {
@@ -595,6 +623,7 @@ def _validate_spool_sqlite(path: Path) -> None:
                             "spools": spools,
                             "assignments": assignments,
                             "events": events,
+                            "minimums": minimums,
                         }
                     ),
                     kind="catalog",
