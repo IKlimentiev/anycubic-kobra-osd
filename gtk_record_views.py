@@ -6,6 +6,7 @@ import logging
 import math
 import re
 import sqlite3
+import threading
 import webbrowser
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -27,6 +28,7 @@ from spool_catalog import (
     write_labels_html,
 )
 from spool_inventory import spool_summary
+from spoolman_import import apply_spoolman_import, fetch_spoolman_spools
 from telemetry_timeline import split_series, timeline_statistics
 
 LOGGER = logging.getLogger(__name__)
@@ -1561,6 +1563,7 @@ class GtkSpoolCatalog:
         self._button(catalogue_actions, "spool_stock_in", lambda *_args: self._stock_dialog(receive=True))
         self._button(catalogue_actions, "spool_stock_out", lambda *_args: self._stock_dialog(receive=False))
         self._button(catalogue_actions, "spool_label", self._print_label)
+        self.spoolman_button = self._button(catalogue_actions, "spoolman_action", self._spoolman_dialog)
         root.pack_start(catalogue_actions, False, False, 0)
 
         self.listbox = self.Gtk.ListBox()
@@ -1759,6 +1762,105 @@ class GtkSpoolCatalog:
             self._notify(self.owner.labels["spool_saved_label"])
 
         self._run_action(action)
+
+    def _spoolman_dialog(self, *_args: Any) -> None:
+        labels = self.owner.labels
+        dialog = self.Gtk.Dialog(title=labels["spoolman_dialog_title"], transient_for=self.window, modal=True)
+        dialog.add_button(labels["history_close"], self.Gtk.ResponseType.CANCEL)
+        dialog.add_button(labels["spoolman_action"], self.Gtk.ResponseType.ACCEPT)
+        dialog.set_default_size(560, 360)
+        content = dialog.get_content_area()
+        content.set_spacing(10)
+        content.set_border_width(16)
+        hint = self.Gtk.Label(label=labels["spoolman_hint"], xalign=0)
+        hint.set_line_wrap(True)
+        content.pack_start(hint, False, False, 0)
+        grid = self.Gtk.Grid(column_spacing=10, row_spacing=8)
+        fields = (
+            ("spoolman_server", "http://spoolman.local:7912"),
+            ("spoolman_remote_id", ""),
+            ("spoolman_local_id", ""),
+            ("spoolman_currency", ""),
+        )
+        entries: dict[str, Any] = {}
+        for row, (key, placeholder) in enumerate(fields):
+            label = self.Gtk.Label(label=labels[key], xalign=0)
+            entry = self.Gtk.Entry()
+            entry.set_placeholder_text(placeholder)
+            entry.set_hexpand(True)
+            grid.attach(label, 0, row, 1, 1)
+            grid.attach(entry, 1, row, 1, 1)
+            entries[key] = entry
+        content.pack_start(grid, False, False, 0)
+        dialog.show_all()
+        response = dialog.run()
+        values = {key: entry.get_text().strip() for key, entry in entries.items()}
+        dialog.destroy()
+        if response != self.Gtk.ResponseType.ACCEPT:
+            return
+        if values["spoolman_local_id"] and not values["spoolman_remote_id"]:
+            self._notify(labels["spoolman_mapping_requires_id"], error=True)
+            return
+        progress = self.Gtk.MessageDialog(
+            transient_for=self.window,
+            modal=False,
+            message_type=self.Gtk.MessageType.INFO,
+            buttons=self.Gtk.ButtonsType.NONE,
+            text=labels["spoolman_busy"],
+        )
+        progress.show_all()
+        self.spoolman_button.set_sensitive(False)
+
+        def worker() -> None:
+            try:
+                remote = fetch_spoolman_spools(values["spoolman_server"])
+                result = apply_spoolman_import(
+                    remote,
+                    values["spoolman_server"],
+                    currency=values["spoolman_currency"],
+                    remote_id=values["spoolman_remote_id"],
+                    local_spool_id=values["spoolman_local_id"],
+                )
+                error = ""
+            except Exception as exc:
+                LOGGER.info("Spoolman import failed (%s)", type(exc).__name__)
+                result = None
+                error = str(exc)
+            self.owner.GLib.idle_add(self._spoolman_finished, progress, result, error)
+
+        threading.Thread(target=worker, name="kobra-spoolman-import", daemon=True).start()
+
+    def _spoolman_finished(self, progress: Any, result: dict[str, Any] | None, error: str) -> bool:
+        if self.owner._closing or self.owner.spools_window is not self:
+            return False
+        progress.destroy()
+        self.spoolman_button.set_sensitive(True)
+        if error or result is None:
+            self._notify(f"{self.owner.labels['spoolman_failed']}: {error}", error=True)
+            return False
+        labels = self.owner.labels
+        message = labels["spoolman_result"].format(
+            created=result["created"],
+            refreshed=result["refreshed"],
+            archived=result["skipped_archived"],
+            conflicts=len(result["conflicts"]),
+            discrepancies=len(result["discrepancies"]),
+        )
+        for item in result["discrepancies"]:
+            if item["kind"] == "price":
+                message += "\n" + labels["spoolman_price_discrepancy"].format(
+                    local=item["local_price"], external=item["external_price"], currency=item["currency"]
+                )
+            else:
+                message += "\n" + labels["spoolman_discrepancy"].format(
+                    local=item["local_remaining_grams"], external=item["external_remaining_grams"]
+                )
+        for conflict in result["conflicts"]:
+            message += f"\n{conflict}"
+        self._notify(message)
+        self.owner._check_low_spool_notifications(force=True)
+        self.refresh()
+        return False
 
     def _stock_dialog(self, *, receive: bool) -> None:
         identifier = self.id_entry.get_text().strip()
@@ -1977,6 +2079,32 @@ class GtkSpoolCatalog:
                     f"\n{self.owner.labels['spool_consumption_cost']}: "
                     f"{item['estimated_consumption_cost']} {item['consumption_cost_currency']} ({coverage})"
                 )
+            external_snapshot = item.get("external_snapshot")
+            if isinstance(external_snapshot, dict):
+                external_remaining = external_snapshot.get("remaining_grams")
+                try:
+                    external_value = float(external_remaining) if external_remaining is not None else None
+                except (TypeError, ValueError, OverflowError):
+                    external_value = None
+                external_display = f"{external_value:.1f} g" if external_value is not None else "—"
+                external_initial = external_snapshot.get("initial_grams")
+                try:
+                    initial_value = float(external_initial) if external_initial is not None else None
+                except (TypeError, ValueError, OverflowError):
+                    initial_value = None
+                initial_display = f"{initial_value:.1f} g" if initial_value is not None else "—"
+                text += "\n" + self.owner.labels["spoolman_snapshot"].format(
+                    spool_id=external_snapshot.get("external_id", "?"),
+                    remaining=external_display,
+                    initial=initial_display,
+                    observed=external_snapshot.get("observed_at", ""),
+                )
+                external_price = external_snapshot.get("price_amount")
+                if external_price is not None:
+                    external_currency = (
+                        external_snapshot.get("price_currency") or self.owner.labels["spoolman_currency_unknown"]
+                    )
+                    text += f"\n{self.owner.labels['spoolman_price']}: {external_price} {external_currency}"
             label.set_text(text)
             label.set_line_wrap(True)
             label.set_hexpand(True)

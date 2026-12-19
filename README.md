@@ -40,7 +40,7 @@
 - явный read-only импорт завершённых заданий и список файлов Anycubic Cloud;
 - управление через Cloud API по свежему статусу принтера;
 - каталог физических катушек с уникальными ID, привязкой к ACE/внешней подаче и
-  печатными QR-этикетками;
+  печатными QR-этикетками и read-only снимками из Spoolman;
 - локальное превью камеры по LAN через `ffmpeg`;
 - русский и английский интерфейс, прозрачное окно; положение и stacking
   зависят от display protocol и композитора;
@@ -542,6 +542,18 @@ OSD, не списывается автоматически: начало так
 расход не оценивается, а внешний держатель остаётся ручным; валюта покупки
 сохраняется без конвертации. Оценка расхода видна в GTK-каталоге и `--spool-list`.
 
+В GTK-каталоге катушек нажмите **Spoolman**, чтобы прочитать `GET
+/api/v1/spool` на своём сервере. Пустой ID импортирует новые катушки и
+обновляет уже связанные; с ID можно связать одну внешнюю катушку с указанным
+локальным ID. Цена Spoolman использует валюту, настроенную на сервере; импортёр
+не читает эту настройку, поэтому укажите её код или оставьте поле пустым.
+Внешний остаток и цена показываются как отдельный снимок с источником и
+временем; они не заменяют локальный остаток или цену покупки.
+Повторный импорт использует отпечаток экземпляра сервера и внешний ID, сообщает
+о расхождении остатков и цен в совпадающей валюте, пропускает архивные катушки
+и не отправляет API-запросы на запись. Для выбранного пользователем
+self-hosted сервера допускаются HTTP или HTTPS.
+
 Порог уведомления о малом остатке настраивается в «Настройки → Расширенные
 настройки»; по умолчанию это 50 г. Уведомление с пометкой «расчётный остаток»
 показывается один раз при переходе ниже порога и повторяется только после
@@ -936,7 +948,7 @@ history entries are demonstration data.
   explicit read-only Cloud history import;
 - Cloud account file listing and guarded Cloud printer controls;
 - a physical spool catalogue with unique IDs, ACE/external-feed assignments,
-  and printable QR labels;
+  printable QR labels, and read-only Spoolman snapshots;
 - LAN camera preview through `ffmpeg`;
 - Russian and English UI with a transparent window; placement and stacking
   depend on the display protocol and compositor;
@@ -1338,6 +1350,17 @@ completion. Millimeter usage is converted only with entered density. Unknown
 and multi-feeder usage is not priced, and external-holder usage remains manual.
 The estimated cost appears in the GTK catalogue and `--spool-list`; purchase
 currency is preserved and never converted.
+
+Choose **Spoolman** in the GTK spool catalogue to read `GET
+/api/v1/spool` from a self-hosted server. Leave the remote ID blank to import
+new spools and refresh linked ones, or enter one Spoolman ID to map it to an existing
+local spool ID. Spoolman prices use the server-configured currency; this importer
+does not read that setting, so enter its code or leave the field blank. External
+remaining weight and price are shown as timestamped source snapshots; they never
+replace local inventory or purchase price. Re-imports use the server-instance
+fingerprint and remote ID, report weight and same-currency price differences,
+skip archived spools, and make no API writes. HTTP is supported for a
+user-selected self-hosted LAN service; HTTPS is also accepted.
 
 Set the low-remainder alert threshold in Settings → Advanced settings; it
 defaults to 50 g. The notification says the remainder is estimated, appears

@@ -112,6 +112,7 @@ py-modules = [
     "redaction",
     "spool_inventory",
     "spool_catalog",
+    "spoolman_import",
     "support_bundle",
     "telemetry",
     "telemetry_timeline",
