@@ -84,6 +84,7 @@ py-modules = [
     "acepro",
     "camera",
     "config",
+    "data_archive",
     "cloud_history",
     "cloud_camera",
     "desktop_notifications",

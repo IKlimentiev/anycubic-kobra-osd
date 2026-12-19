@@ -34,6 +34,7 @@ from config import (
     save_settings,
     setting_default,
 )
+from data_archive import ArchiveError, create_archive, inspect_archive, restore_archive
 from desktop_notifications import DesktopNotifier
 from desktop_integration import (
     UnityLauncherProgress,
@@ -808,6 +809,32 @@ class GtkSettingsDialog:
         self._check_save_window_position = save_position_check
         self._advanced_visibility.append(checks)
         body.attach(checks, 0, row, 2, 1)
+        row += 1
+
+        data_heading = self.Gtk.Label(label=self.text["data_section"], xalign=0)
+        data_heading.get_style_context().add_class("kobra-section")
+        self._advanced_visibility.append(data_heading)
+        body.attach(data_heading, 0, row, 2, 1)
+        row += 1
+        data_separator = self.Gtk.Separator(orientation=self.Gtk.Orientation.HORIZONTAL)
+        self._advanced_visibility.append(data_separator)
+        body.attach(data_separator, 0, row, 2, 1)
+        row += 1
+        data_actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
+        backup_button = self.Gtk.Button(label=self.text["data_backup"])
+        backup_button.get_style_context().add_class("kobra-secondary")
+        backup_button.connect("clicked", self._create_data_backup)
+        restore_button = self.Gtk.Button(label=self.text["data_restore"])
+        restore_button.get_style_context().add_class("kobra-secondary")
+        restore_button.connect("clicked", self._restore_data_backup)
+        data_actions.pack_start(backup_button, True, True, 0)
+        data_actions.pack_start(restore_button, True, True, 0)
+        self._advanced_visibility.extend((data_actions, backup_button, restore_button))
+        body.attach(data_actions, 0, row, 2, 1)
+        row += 1
+        data_hint = self._label(self.text["data_hint"], muted=True)
+        self._advanced_visibility.append(data_hint)
+        body.attach(data_hint, 0, row, 2, 1)
 
         actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
         actions.set_margin_start(self.G.SETTINGS_MARGIN)
@@ -823,6 +850,174 @@ class GtkSettingsDialog:
         actions.pack_end(save, False, False, 0)
         actions.pack_end(cancel, False, False, 0)
         surface.pack_end(actions, False, False, 0)
+
+    def _create_data_backup(self, *_args: Any) -> None:
+        dialog = self.Gtk.FileChooserDialog(
+            title=self.text["data_save_title"],
+            transient_for=self.window,
+            action=self.Gtk.FileChooserAction.SAVE,
+        )
+        dialog.add_buttons(
+            self.text["cancel"],
+            self.Gtk.ResponseType.CANCEL,
+            self.text["data_backup"],
+            self.Gtk.ResponseType.ACCEPT,
+        )
+        file_filter = self.Gtk.FileFilter()
+        file_filter.set_name(self.text["data_zip_filter"])
+        file_filter.add_mime_type("application/zip")
+        file_filter.add_pattern("*.zip")
+        dialog.add_filter(file_filter)
+        dialog.set_do_overwrite_confirmation(True)
+        dialog.set_current_name(f"kobra-osd-backup-{datetime.now().astimezone():%Y-%m-%d}.zip")
+        destination = None
+        error_message = None
+        try:
+            if dialog.run() == self.Gtk.ResponseType.ACCEPT:
+                filename = dialog.get_filename()
+                if filename:
+                    destination = create_archive(Path(filename))
+        except (ArchiveError, OSError) as exc:
+            error_message = str(exc)
+        finally:
+            dialog.destroy()
+        if error_message is not None:
+            self._notice(self.text["data_error_title"], error_message, "warning")
+            return
+        if destination is not None:
+            self._notice(
+                self.text["data_saved_title"],
+                self.text["data_saved_body"].format(path=destination),
+                "info",
+            )
+
+    def _restore_data_backup(self, *_args: Any) -> None:
+        dialog = self.Gtk.FileChooserDialog(
+            title=self.text["data_restore_title"],
+            transient_for=self.window,
+            action=self.Gtk.FileChooserAction.OPEN,
+        )
+        dialog.add_buttons(
+            self.text["cancel"],
+            self.Gtk.ResponseType.CANCEL,
+            self.text["data_restore"],
+            self.Gtk.ResponseType.ACCEPT,
+        )
+        file_filter = self.Gtk.FileFilter()
+        file_filter.set_name(self.text["data_zip_filter"])
+        file_filter.add_mime_type("application/zip")
+        file_filter.add_pattern("*.zip")
+        dialog.add_filter(file_filter)
+        filename = None
+        try:
+            if dialog.run() == self.Gtk.ResponseType.ACCEPT:
+                filename = dialog.get_filename()
+        finally:
+            dialog.destroy()
+        if not filename:
+            return
+        archive_path = Path(filename)
+        try:
+            inspection = inspect_archive(archive_path)
+        except (ArchiveError, OSError) as exc:
+            self._notice(self.text["data_error_title"], str(exc), "warning")
+            return
+
+        review, selections = self._build_restore_review(inspection)
+        response = review.run()
+        selected = tuple(key for key, check in selections.items() if check.get_active())
+        review.destroy()
+        if response != self.Gtk.ResponseType.ACCEPT or not selected:
+            return
+
+        self.owner._stop_workers()
+        try:
+            result = restore_archive(archive_path, components=selected)
+        except (ArchiveError, OSError) as exc:
+            self.owner._start_workers()
+            self._notice(self.text["data_error_title"], str(exc), "warning")
+            return
+
+        completion = self.Gtk.MessageDialog(
+            transient_for=self.window,
+            flags=self.Gtk.DialogFlags.MODAL,
+            message_type=self.Gtk.MessageType.INFO,
+            buttons=self.Gtk.ButtonsType.CLOSE,
+            text=self.text["data_restore_complete_title"],
+        )
+        completion.set_name("kobra-data-restore-complete")
+        completion.get_style_context().add_class("kobra-window")
+        completion.get_widget_for_response(self.Gtk.ResponseType.CLOSE).get_style_context().add_class("kobra-secondary")
+        completion.format_secondary_text(self.text["data_restore_complete_body"].format(path=result.rollback_snapshot))
+        completion.run()
+        completion.destroy()
+        self.owner.close()
+
+    def _build_restore_review(self, inspection: Any) -> tuple[Any, dict[str, Any]]:
+        review = self.Gtk.Dialog(
+            title=self.text["data_restore_title"],
+            transient_for=self.window,
+            flags=self.Gtk.DialogFlags.MODAL,
+        )
+        review.set_name("kobra-data-restore")
+        review.get_style_context().add_class("kobra-window")
+        review.set_decorated(False)
+        review.set_resizable(True)
+        review.set_default_size(600, 440)
+        review.add_buttons(
+            self.text["cancel"],
+            self.Gtk.ResponseType.CANCEL,
+            self.text["data_restore_apply"],
+            self.Gtk.ResponseType.ACCEPT,
+        )
+        review.get_widget_for_response(self.Gtk.ResponseType.CANCEL).get_style_context().add_class("kobra-secondary")
+        review.get_widget_for_response(self.Gtk.ResponseType.ACCEPT).get_style_context().add_class("kobra-primary")
+        content = review.get_content_area()
+        content.set_border_width(16)
+        content.set_spacing(8)
+        content.get_style_context().add_class("kobra-panel")
+        title = self.Gtk.Label(label=self.text["data_restore_title"], xalign=0)
+        title.get_style_context().add_class("kobra-title")
+        content.pack_start(title, False, False, 0)
+        intro = self.Gtk.Label(label=self.text["data_restore_intro"], xalign=0)
+        intro.set_line_wrap(True)
+        intro.get_style_context().add_class("kobra-muted")
+        content.pack_start(intro, False, False, 0)
+        selections: dict[str, Any] = {}
+        for component in inspection.components:
+            name = self.text[f"data_component_{component.key}"]
+            file_count = component.file_count
+            files = (
+                f"{file_count} file" + ("" if file_count == 1 else "s")
+                if self.owner.language == "en"
+                else str(file_count)
+            )
+            label = self.text["data_restore_component"].format(
+                name=name,
+                files=files,
+                size=component.size_bytes,
+                replace=component.replace_count,
+                remove=component.remove_count,
+            )
+            check = self.Gtk.CheckButton(label=label)
+            check.set_active(True)
+            check.get_style_context().add_class("kobra-check")
+            check_label = check.get_child()
+            if check_label is not None and hasattr(check_label, "set_line_wrap"):
+                check_label.set_line_wrap(True)
+                check_label.set_max_width_chars(72)
+            check.get_accessible().set_name(name)
+            content.pack_start(check, False, False, 0)
+            selections[component.key] = check
+        content.show_all()
+        apply_button = review.get_widget_for_response(self.Gtk.ResponseType.ACCEPT)
+
+        def update_apply_button(*_ignored: Any) -> None:
+            apply_button.set_sensitive(any(check.get_active() for check in selections.values()))
+
+        for check in selections.values():
+            check.connect("toggled", update_apply_button)
+        return review, selections
 
     def _select_mode(self, mode: str) -> None:
         if self._updating_mode:
@@ -3946,6 +4141,9 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     history_actions.add_argument(
         "--history-summary", action="store_true", help="вывести JSON-сводку локальной истории и завершить работу"
     )
+    history_actions.add_argument("--backup-data", metavar="ZIP", help="создать ZIP-архив личных данных")
+    history_actions.add_argument("--inspect-backup", metavar="ZIP", help="проверить архив и показать изменения")
+    history_actions.add_argument("--restore-data", metavar="ZIP", help="восстановить выбранные данные из архива")
     history_actions.add_argument(
         "--import-material-usage",
         metavar="CSV",
@@ -3965,6 +4163,14 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     parser.add_argument("--history-material", metavar="NAME", help="фильтр по точному названию материала")
     parser.add_argument("--history-printer", metavar="MODEL", help="фильтр по записанной модели принтера")
     parser.add_argument("--history-job", metavar="TEXT", help="фильтр по части имени задания")
+    parser.add_argument(
+        "--restore-components",
+        metavar="LIST",
+        help="список разделов через запятую: settings,history,spool_ledger,drying_profiles,drying_reminders,maintenance",
+    )
+    parser.add_argument(
+        "--restore-confirm", action="store_true", help="подтвердить восстановление без вопроса в терминале"
+    )
     history_actions.add_argument(
         "--list-files", action="store_true", help="получить read-only список файлов локального хранилища принтера"
     )
@@ -4207,6 +4413,9 @@ def main() -> None:
         in {
             "--export-history",
             "--history-summary",
+            "--backup-data",
+            "--inspect-backup",
+            "--restore-data",
             "--import-material-usage",
             "--extract-preview",
             "--inspect-3mf",
@@ -4228,6 +4437,9 @@ def main() -> None:
         or argument.startswith(
             (
                 "--export-history=",
+                "--backup-data=",
+                "--inspect-backup=",
+                "--restore-data=",
                 "--extract-preview=",
                 "--inspect-3mf=",
                 "--validate-3mf=",
@@ -4298,6 +4510,85 @@ def main() -> None:
         )
     ) and not (args.export_history is not None or args.history_summary):
         parser.error("фильтры --history-* используются вместе с --export-history или --history-summary")
+    if (args.restore_components or args.restore_confirm) and not args.restore_data:
+        parser.error("--restore-components и --restore-confirm используются только вместе с --restore-data")
+
+    def archive_preview_json(inspection: Any) -> dict[str, Any]:
+        return {
+            "format_version": inspection.format_version,
+            "created_at": inspection.created_at,
+            "components": [
+                {
+                    "key": item.key,
+                    "files": item.file_count,
+                    "archive_bytes": item.size_bytes,
+                    "replace_existing": item.replace_count,
+                    "remove_existing": item.remove_count,
+                }
+                for item in inspection.components
+            ],
+        }
+
+    if args.backup_data:
+        try:
+            archive_path = create_archive(Path(args.backup_data).expanduser())
+            print(
+                json.dumps(
+                    {"archive": str(archive_path), "bytes": archive_path.stat().st_size, "mode": "0600"},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
+        except (ArchiveError, OSError) as exc:
+            parser.error(f"не удалось создать архив личных данных: {exc}")
+        return
+    if args.inspect_backup:
+        try:
+            inspection = inspect_archive(Path(args.inspect_backup).expanduser())
+        except (ArchiveError, OSError) as exc:
+            parser.error(f"архив личных данных не прошёл проверку: {exc}")
+        print(json.dumps(archive_preview_json(inspection), ensure_ascii=False, indent=2))
+        return
+    if args.restore_data:
+        try:
+            inspection = inspect_archive(Path(args.restore_data).expanduser())
+        except (ArchiveError, OSError) as exc:
+            parser.error(f"архив личных данных не прошёл проверку: {exc}")
+        components = None
+        if args.restore_components:
+            components = tuple(
+                dict.fromkeys(item.strip() for item in args.restore_components.split(",") if item.strip())
+            )
+            unknown = set(components) - set(inspection.component_keys)
+            if unknown:
+                parser.error("архив не содержит разделы: " + ", ".join(sorted(unknown)))
+        print(json.dumps(archive_preview_json(inspection), ensure_ascii=False, indent=2))
+        if not args.restore_confirm:
+            if not sys.stdin.isatty():
+                parser.error("для восстановления без интерактивного терминала укажите --restore-confirm")
+            confirmation = input("Для применения изменений введите RESTORE: ").strip()
+            if confirmation != "RESTORE":
+                print("Восстановление отменено")
+                return
+        try:
+            result = restore_archive(Path(args.restore_data).expanduser(), components=components)
+        except (ArchiveError, OSError) as exc:
+            parser.error(f"не удалось восстановить личные данные: {exc}")
+        print(
+            json.dumps(
+                {
+                    "restored_components": result.components,
+                    "replaced_files": result.replaced_files,
+                    "removed_files": result.removed_files,
+                    "rollback_snapshot": str(result.rollback_snapshot),
+                    "restart_required": True,
+                    "cloud_token_restored": False,
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+        )
+        return
 
     def history_date(value: str | None, *, end: bool = False) -> datetime | None:
         if value is None:
