@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.scripts]
-kobra-osd = "kobra_osd:main"
+kobra-osd = "cli:main"
 
 [project.optional-dependencies]
 dev = [
@@ -88,6 +88,7 @@ py-modules = [
     "data_archive",
     "cloud_history",
     "cloud_camera",
+    "cli",
     "desktop_notifications",
     "desktop_theme",
     "desktop_integration",
@@ -104,6 +105,9 @@ py-modules = [
     "print_history",
     "printer_files",
     "printer_discovery",
+    "printer_profiles",
+    "printer_session",
+    "redaction",
     "spool_inventory",
     "spool_catalog",
     "support_bundle",

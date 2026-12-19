@@ -3,18 +3,19 @@
 ## Текущий runtime
 
 ```text
-GtkOSD
-  └── WorkerController
-        ├── telemetry.Monitor / telemetry.CloudMonitor
-        │     └── domain.Snapshot → очередь GTK
-  └── CameraStream
-              └── PPM-кадр → очередь GTK
-  └── PrintHistoryTracker → PrintHistoryStore (локальная SQLite)
-  └── TelemetryTimelineTracker → telemetry-timeline.sqlite3
-  └── cloud_history.py (явная Cloud-история и Cloud-файлы, read-only API)
-  └── spool_catalog.py + spool_inventory.py → spool-ledger.sqlite3
-  └── printer_files.py (разовый read-only LAN-каталог и локальные 3MF превью)
-  └── CLI: support_bundle.py, printer_discovery.py, Lib3MF validator
+cli.py: parse arguments, run non-GUI actions, assemble runtime profiles
+  └── printer_profiles.py: one isolated Namespace per LAN/Cloud profile
+        └── GtkOSD (one frontend/window per profile)
+              ├── PrinterSession
+              │     └── WorkerController
+              │           ├── telemetry.Monitor / telemetry.CloudMonitor
+              │           │     └── domain.Snapshot → очередь GTK
+              │           └── CameraStream → PPM-кадр → очередь GTK
+              ├── PrintHistoryTracker → PrintHistoryStore (локальная SQLite)
+              └── TelemetryTimelineTracker → telemetry-timeline.sqlite3
+
+CLI actions: cloud_history.py, support_bundle.py, printer_discovery.py,
+             printer_files.py / Lib3MF validator, spool and maintenance tools
 ```
 
 GTK — единственный frontend приложения.
@@ -117,9 +118,18 @@ GTK — единственный frontend приложения.
   reconnect diagnostics;
 - `worker_runtime.py` владеет поколением worker’ов, их состояниями и
   инвалидизацией устаревших callback’ов;
-- `kobra_osd.py` содержит GTK frontend и application bootstrap, а также
-  публичные re-export-ы для интеграций. Domain normalizers находятся в
-  `domain.py` и `domain_models.py`.
+- `printer_session.py` владеет одним `WorkerController`, readiness локальной
+  камеры и метриками конкретного профиля; остановка сессии инвалидирует её
+  callback’и и не затрагивает соседние окна;
+- `printer_profiles.py` создаёт независимые runtime Namespace-ы, стабильные
+  локальные profile IDs и пути истории для дополнительных LAN-принтеров;
+- `cli.py` содержит parser, командные действия и bootstrap. Console entry point
+  запускает read-only CLI без импорта frontend; GTK-зависимости загружаются
+  лениво только для запуска окон;
+- `kobra_osd.py` содержит GTK frontend и сохраняет прежний script entry point и
+  совместимые импорты parser/helper-функций. Он не хранит глобальное состояние
+  флота. Domain normalizers находятся в `domain.py` и `domain_models.py`;
+- `redaction.py` централизует удаление credentials из диагностических ошибок.
 
 ## Lifecycle
 

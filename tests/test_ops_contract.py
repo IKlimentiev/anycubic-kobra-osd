@@ -28,10 +28,11 @@ class OperationsContractTests(unittest.TestCase):
     def test_packaging_declares_entrypoint_and_all_runtime_modules(self):
         with (ROOT / "pyproject.toml").open("rb") as stream:
             project = tomllib.load(stream)
-        self.assertEqual(project["project"]["scripts"]["kobra-osd"], "kobra_osd:main")
+        self.assertEqual(project["project"]["scripts"]["kobra-osd"], "cli:main")
         modules = set(project["tool"]["setuptools"]["py-modules"])
         for module in (
             "camera",
+            "cli",
             "cloud_camera",
             "config",
             "cloud_history",
@@ -44,6 +45,9 @@ class OperationsContractTests(unittest.TestCase):
             "gtk_record_views",
             "kobra_osd",
             "printer_files",
+            "printer_profiles",
+            "printer_session",
+            "redaction",
             "spool_inventory",
             "telemetry",
             "telemetry_timeline",
