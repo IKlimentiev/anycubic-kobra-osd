@@ -43,6 +43,7 @@ class OperationsContractTests(unittest.TestCase):
             "eta_estimator",
             "errors",
             "gtk_record_views",
+            "gtk_fleet_overview",
             "kobra_osd",
             "printer_files",
             "printer_profiles",

@@ -50,6 +50,7 @@ from print_history import (
     history_path,
     normalize_session_checkpoint,
 )
+from printer_profiles import PROFILE_VERSION as PRINTER_PROFILE_VERSION, normalize_saved_profiles
 from spool_inventory import INVENTORY_VERSION
 from telemetry_timeline import TelemetryTimelineStore, validate_timeline_database
 
@@ -191,6 +192,25 @@ def _settings_bytes(data: bytes, *, allow_legacy: bool) -> bytes:
     except (TypeError, ValueError) as exc:
         raise ArchiveError(f"settings.json has an unsupported schema: {exc}") from exc
     return _json_bytes({"version": SETTINGS_VERSION, **normalized})
+
+
+def _printer_profiles_bytes(data: bytes) -> bytes:
+    value = _decode_json(data, label="printer-profiles.json")
+    if not isinstance(value, dict) or set(value) != {"version", "profiles"}:
+        raise ArchiveError("printer-profiles.json has an unsupported schema")
+    if value.get("version") != PRINTER_PROFILE_VERSION:
+        raise ArchiveError("printer-profiles.json has an unsupported version")
+    try:
+        profiles = normalize_saved_profiles(value.get("profiles"))
+    except (TypeError, ValueError) as exc:
+        raise ArchiveError(f"printer-profiles.json has an invalid profile: {exc}") from exc
+    canonical = json.dumps(
+        {"version": PRINTER_PROFILE_VERSION, "profiles": [profile.as_dict() for profile in profiles]},
+        ensure_ascii=False,
+        indent=2,
+        sort_keys=True,
+    )
+    return (canonical + "\n").encode("utf-8")
 
 
 def _default_settings() -> bytes:
@@ -600,6 +620,10 @@ def _validate_path_payload(archive_path: str, data: bytes, *, legacy: bool = Fal
         normalized = _settings_bytes(data, allow_legacy=legacy)
         if not legacy and normalized != data:
             raise ArchiveError("settings.json is not in the safe canonical format")
+    elif archive_path == "settings/printer-profiles.json":
+        normalized = _printer_profiles_bytes(data)
+        if normalized != data:
+            raise ArchiveError("printer-profiles.json is not in the safe canonical format")
     elif archive_path == "history/telemetry-timeline.sqlite3":
         with tempfile.TemporaryDirectory(prefix="kobra-archive-check-") as directory:
             target = Path(directory) / "telemetry-timeline.sqlite3"
@@ -667,7 +691,7 @@ def _allowed_archive_path(value: str) -> bool:
     path = PurePosixPath(value)
     if path.is_absolute() or any(part in {"", ".", ".."} for part in path.parts):
         return False
-    if value == "settings/settings.json":
+    if value in {"settings/settings.json", "settings/printer-profiles.json"}:
         return True
     if value in {
         "history/print-history.sqlite3",
@@ -744,6 +768,12 @@ def _current_entries(paths: ArchivePaths) -> dict[str, tuple[str, bytes]]:
     data_dir = paths.data_dir
     settings_raw = _read_optional(paths.config_dir / "settings.json", _default_settings(), limit=MAX_JSON_BYTES)
     settings_data = _settings_bytes(settings_raw, allow_legacy=True)
+    profile_raw = _read_optional(
+        paths.config_dir / "printer-profiles.json",
+        _json_bytes({"version": PRINTER_PROFILE_VERSION, "profiles": []}),
+        limit=MAX_JSON_BYTES,
+    )
+    profile_data = _printer_profiles_bytes(profile_raw)
 
     history_db_path = history_path().with_name("print-history.sqlite3")
     if paths.data_dir != history_path().parent:
@@ -810,6 +840,7 @@ def _current_entries(paths: ArchivePaths) -> dict[str, tuple[str, bytes]]:
 
     entries: dict[str, tuple[str, bytes]] = {
         "settings/settings.json": ("settings", settings_data),
+        "settings/printer-profiles.json": ("settings", profile_data),
         "history/print-history.sqlite3": ("history", history_db),
         "history/telemetry-timeline.sqlite3": ("history", telemetry_db),
         "history/print-history.json": ("history", legacy_history),
@@ -1077,6 +1108,8 @@ def _target_for_archive_path(archive_path: str, roots: ArchivePaths) -> Path:
     name = PurePosixPath(archive_path).name
     if archive_path == "settings/settings.json":
         return roots.config_dir / "settings.json"
+    if archive_path == "settings/printer-profiles.json":
+        return roots.config_dir / "printer-profiles.json"
     if archive_path == "history/print-history.sqlite3" or archive_path == "history/print-history.json":
         return roots.data_dir / name
     if archive_path == "history/telemetry-timeline.sqlite3":
@@ -1094,7 +1127,7 @@ def _target_for_archive_path(archive_path: str, roots: ArchivePaths) -> Path:
 
 def _known_targets(component: str, roots: ArchivePaths) -> set[Path]:
     if component == "settings":
-        return {roots.config_dir / "settings.json"}
+        return {roots.config_dir / "settings.json", roots.config_dir / "printer-profiles.json"}
     if component == "history":
         targets = {
             roots.data_dir / "print-history.sqlite3",

@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import cli
+from printer_profiles import save_named_printer_profile
 
 
 def _gtk_loader():
@@ -39,15 +40,21 @@ def test_cli_builds_separate_profiles_and_frontends(monkeypatch):
         ],
     )
     monkeypatch.setattr(cli, "load_settings", lambda: {})
+    monkeypatch.setattr(cli, "load_saved_printer_profiles", lambda: ())
     windows = []
 
     class FakeGtk:
         def main(self):
             self.called = True
 
-    def frontend_factory(args, *, history_path, launcher_progress):
+    def frontend_factory(args, *, history_path, launcher_progress, start_hidden=False, fleet_managed=False):
         window = SimpleNamespace(
-            args=args, history_path=history_path, launcher_progress=launcher_progress, close=Mock()
+            args=args,
+            history_path=history_path,
+            launcher_progress=launcher_progress,
+            start_hidden=start_hidden,
+            fleet_managed=fleet_managed,
+            close=Mock(),
         )
         window.Gtk = FakeGtk()
         windows.append(window)
@@ -79,6 +86,7 @@ def test_read_only_cli_action_does_not_load_gtk_frontend(monkeypatch, capsys):
 def test_cli_closes_already_created_frontends_if_later_profile_fails(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["kobra-osd", "--ip", "192.0.2.10", "--additional-ip", "192.0.2.11"])
     monkeypatch.setattr(cli, "load_settings", lambda: {})
+    monkeypatch.setattr(cli, "load_saved_printer_profiles", lambda: ())
     close = Mock()
     created = SimpleNamespace(close=close)
 
@@ -99,3 +107,44 @@ def test_cli_closes_already_created_frontends_if_later_profile_fails(monkeypatch
         raise AssertionError("frontend construction failure was swallowed")
 
     close.assert_called_once_with()
+
+
+def test_saved_lan_and_cloud_profiles_start_as_isolated_hidden_frontends(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["kobra-osd"])
+    monkeypatch.setattr(cli, "load_settings", lambda: {"cloud_token": "private-token"})
+    lan_profiles = save_named_printer_profile((), "Workshop LAN", {"mode": "lan", "ip": "192.0.2.10", "poll": 5})
+    lan_profiles = save_named_printer_profile(
+        lan_profiles, "Office LAN", {"mode": "lan", "ip": "192.0.2.11", "poll": 10}
+    )
+    saved_profiles = save_named_printer_profile(
+        lan_profiles,
+        "Cloud printer",
+        {"mode": "cloud", "cloud_printer_id": 42, "cloud_printer_name": "Cloud workshop", "poll": 20},
+    )
+    monkeypatch.setattr(cli, "load_saved_printer_profiles", lambda: saved_profiles)
+    apps = []
+    dashboard_calls = []
+
+    class FakeGtk:
+        def main(self):
+            self.called = True
+
+    def frontend_factory(args, **kwargs):
+        app = SimpleNamespace(args=args, Gtk=FakeGtk(), close=Mock(), **kwargs)
+        apps.append(app)
+        return app
+
+    def overview_factory(profiles, frontends, **kwargs):
+        dashboard_calls.append((profiles, frontends, kwargs))
+        return SimpleNamespace(close=Mock())
+
+    cli.main(**_dependencies(frontend_factory), overview_factory=overview_factory)
+
+    profiles, frontends, options = dashboard_calls[0]
+    assert len(profiles) == len(frontends) == 3
+    assert [profile.args.mode for profile in profiles] == ["lan", "lan", "cloud"]
+    assert [profile.args.poll for profile in profiles] == [5, 10, 20]
+    assert all(app.start_hidden and app.fleet_managed for app in apps)
+    assert all(profile.args.cloud_token == "private-token" for profile in profiles)
+    assert options["language"] == "ru"
+    assert apps[0].Gtk.called

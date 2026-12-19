@@ -50,7 +50,12 @@ from printer_files import (
     list_printer_files,
     validate_3mf_structure,
 )
-from printer_profiles import build_runtime_profiles
+from printer_profiles import (
+    build_runtime_profiles,
+    load_saved_printer_profiles,
+    remove_saved_printer_profile,
+    save_saved_printer_profiles,
+)
 from redaction import redact_message
 from spool_catalog import (
     add_spool,
@@ -396,6 +401,7 @@ def main(
     setup_desktop_identity: Callable[..., None] | None = None,
     icon_profile: Callable[[str], Any] | None = None,
     launcher_connect: Callable[..., Any] | None = None,
+    overview_factory: Callable[..., Any] | None = None,
 ) -> None:
     local_history_requested = any(
         argument
@@ -1119,7 +1125,8 @@ def main(
         setup_desktop_identity = setup_desktop_identity or configure_desktop_identity
         icon_profile = icon_profile or desktop_icon_profile
         launcher_connect = launcher_connect or UnityLauncherProgress.connect
-    profiles = build_runtime_profiles(args, tuple(additional_ips))
+    saved_profiles = load_saved_printer_profiles()
+    profiles = build_runtime_profiles(args, tuple(additional_ips), saved_profiles)
     _, gdk, _, glib, _, _ = gtk_loader()
     app_profile = icon_profile(args.icon_model)
     setup_desktop_identity(glib, args.icon_model, gdk)
@@ -1132,12 +1139,38 @@ def main(
                     profile.args,
                     history_path=profile.history_path,
                     launcher_progress=launcher_progress,
+                    start_hidden=profile.is_saved,
+                    fleet_managed=bool(saved_profiles),
                 )
             )
     except Exception:
         for app in apps:
             app.close()
         raise
+    overview = None
+    if saved_profiles:
+        if overview_factory is None:
+            from gtk_fleet_overview import GtkFleetOverview
+
+            overview_factory = GtkFleetOverview
+
+        def remove_saved_profile(profile_id: str) -> None:
+            nonlocal saved_profiles
+            updated_profiles = remove_saved_printer_profile(saved_profiles, profile_id)
+            save_saved_printer_profiles(updated_profiles)
+            saved_profiles = updated_profiles
+
+        try:
+            overview = overview_factory(
+                profiles,
+                apps,
+                language=args.language,
+                remove_profile=remove_saved_profile,
+            )
+        except Exception:
+            for app in apps:
+                app.close()
+            raise
     try:
         apps[0].Gtk.main()
     except KeyboardInterrupt:
@@ -1145,6 +1178,8 @@ def main(
         # chance to stop their network and ffmpeg loops before exit.
         for app in apps:
             app.close()
+        if overview is not None:
+            overview.close()
 
 
 if __name__ == "__main__":

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import time
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -195,6 +196,61 @@ class GtkSmokeTests(unittest.TestCase):
                     self.assertEqual((app._camera_pixbuf.get_width(), app._camera_pixbuf.get_height()), (460, 259))
                     self.assertEqual(app._camera_pixbuf_offset, (0, 0))
                     app.close()
+
+    def test_saved_profile_overview_builds_localized_cards_without_exposing_worker_windows(self):
+        if not os.environ.get("DISPLAY"):
+            self.skipTest("GTK smoke requires a display or Xvfb")
+        try:
+            from gtk_fleet_overview import GtkFleetOverview
+            from kobra_osd import GtkOSD, load_gtk_modules
+            from printer_profiles import RuntimePrinterProfile
+
+            Gtk, *_ = load_gtk_modules()
+            initialized, _argv = Gtk.init_check()
+            if not initialized:
+                self.skipTest("GTK could not initialize the configured display")
+        except (ImportError, ModuleNotFoundError, RuntimeError) as exc:
+            self.skipTest(f"GTK runtime is unavailable: {exc}")
+
+        for language in ("ru", "en"):
+            with self.subTest(language=language), TemporaryDirectory() as directory:
+                args = self._args(language)
+                args.ip = "192.0.2.10"
+                args.profile_id = "profile-workshop"
+                args.profile_name = "Workshop"
+                args.profile_saved = True
+                args.fleet_primary = True
+                args.notifications = False
+                profile = RuntimePrinterProfile(args.profile_id, args.profile_name, args, is_saved=True)
+                with patch.object(GtkOSD, "_start_workers", lambda _self: None):
+                    app = GtkOSD(
+                        args,
+                        history_path=Path(directory) / "history.sqlite3",
+                        launcher_progress=None,
+                        start_hidden=True,
+                        fleet_managed=True,
+                    )
+                    app.snapshot = Snapshot(
+                        connected=True,
+                        status="PRINTING",
+                        job="Fleet fixture",
+                        progress=45.0,
+                    )
+                    app._last_snapshot_at = time.monotonic()
+                    overview = GtkFleetOverview((profile,), [app], language=language)
+                    self.assertTrue(overview.window.get_visible())
+                    self.assertFalse(app.window.get_visible())
+                    self.assertEqual(overview._cards[0]["profile"].name, "Workshop")
+                    self.assertEqual(overview._cards[0]["job"].get_text(), "Fleet fixture")
+                    self.assertEqual(overview._cards[0]["progress"].get_text(), "45%")
+                    self.assertTrue(overview._cards[0]["detail"].get_text())
+                    overview._open_osd(app)
+                    self.assertTrue(app.window.get_visible())
+                    app._request_close()
+                    self.assertFalse(app.window.get_visible())
+                    self.assertFalse(app._closing)
+                    overview.close()
+                    self.assertTrue(app._closing)
 
 
 if __name__ == "__main__":

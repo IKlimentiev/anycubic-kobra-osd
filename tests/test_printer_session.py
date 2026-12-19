@@ -108,3 +108,47 @@ def test_switching_profile_stops_only_its_workers_and_invalidates_old_callbacks(
     assert second.running
     assert second.stop(timeout=1)
     assert second_camera_stopped.is_set()
+
+
+def test_two_lan_profiles_and_one_cloud_profile_keep_events_and_workers_isolated():
+    specifications = (
+        SimpleNamespace(mode="lan", ip="192.0.2.10", cloud_token="", camera=False),
+        SimpleNamespace(mode="lan", ip="192.0.2.11", cloud_token="", camera=False),
+        SimpleNamespace(
+            mode="cloud",
+            ip="",
+            cloud_token="test-cloud-token",
+            cloud_printer_id=42,
+            cloud_printer_name="Workshop",
+            cloud_auth_mode="web",
+            cloud_region="international",
+            poll=5,
+            camera=False,
+        ),
+    )
+    updates: list[list[str]] = [[], [], []]
+    sessions = []
+    for args, target in zip(specifications, updates):
+        session = PrinterSession(
+            args,
+            target.append,
+            lambda _frame: None,
+            lambda error: error,
+            monitor_factory=lambda event, publish: _FakeMonitor(event, publish),
+        )
+        sessions.append(session)
+
+    assert all(session.start() for session in sessions)
+    monitors = [session.monitor for session in sessions]
+    for monitor, marker in zip(monitors, ("lan-one", "lan-two", "cloud")):
+        monitor.publish(marker)
+    assert updates == [["lan-one"], ["lan-two"], ["cloud"]]
+    assert sessions[0].stop(timeout=1)
+
+    monitors[0].publish("closed-lan")
+    monitors[1].publish("still-lan")
+    monitors[2].publish("still-cloud")
+    assert updates == [["lan-one"], ["lan-two", "still-lan"], ["cloud", "still-cloud"]]
+    assert sessions[1].running and sessions[2].running
+    assert sessions[1].stop(timeout=1)
+    assert sessions[2].stop(timeout=1)

@@ -200,6 +200,18 @@ D-Bus. В обычной оболочке GNOME без расширения пр
 текущего запуска и не перезаписывают сохранённый профиль. Автосохранение
 позиции окна обновляет только геометрию.
 
+Чтобы следить за несколькими устройствами, откройте настройки каждого
+подключения, нажмите «Сохранить как профиль» и задайте уникальное имя. После
+перезапуска появится общий экран «Принтеры»: он показывает статус, задание,
+прогресс и давность данных; кнопка карточки открывает отдельное окно OSD.
+Список ограничен 16 профилями. Для Cloud укажите явный ID принтера; все Cloud
+профили используют токен текущей учётной записи, который остаётся в общих
+настройках/Secret Service и не копируется в файл профилей. Профили хранятся в
+`~/.config/kobra-osd/printer-profiles.json`; у каждого принтера отдельная
+история, а назначения катушек и сигналы об остатке разделены по принтеру.
+Удаление профиля оставляет историю на диске. Общий экран только наблюдает и не
+отправляет групповые команды.
+
 В **Дополнительно → Личные данные** можно создать закрытый ZIP-архив или
 восстановить выбранные разделы. Перед записью приложение проверяет архив и
 показывает, какие файлы будут заменены или удалены; затем сохраняет локальный
@@ -1207,6 +1219,18 @@ each extra device; each printer gets a separate history file:
 ```bash
 .venv/bin/kobra-osd --ip 192.168.1.50 --additional-ip 192.168.1.51
 ```
+
+To keep named LAN or Cloud connections together, open Settings for each
+connection, choose **Save as profile**, and give it a unique name. Restart the
+app to load the **Printers** overview. Its cards show status, job, progress, and
+data freshness, and each card opens that printer's own OSD window. Up to 16
+profiles are supported. A Cloud profile needs an explicit printer ID; Cloud
+profiles use the token for the currently configured account, which stays in the
+shared settings/Secret Service and is not copied into the profile file. Profiles
+are stored in `~/.config/kobra-osd/printer-profiles.json`; each printer has its
+own history, while spool assignments and low-spool alerts are scoped per printer.
+Removing a profile keeps its history on disk. The overview is read-only and sends
+no group commands.
 
 Enter the remaining filament weight without the empty spool. For LAN prints,
 provide the material density from its packaging or data sheet; the OSD converts

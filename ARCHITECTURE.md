@@ -4,15 +4,16 @@
 
 ```text
 cli.py: parse arguments, run non-GUI actions, assemble runtime profiles
-  └── printer_profiles.py: one isolated Namespace per LAN/Cloud profile
-        └── GtkOSD (one frontend/window per profile)
-              ├── PrinterSession
-              │     └── WorkerController
-              │           ├── telemetry.Monitor / telemetry.CloudMonitor
-              │           │     └── domain.Snapshot → очередь GTK
-              │           └── CameraStream → PPM-кадр → очередь GTK
-              ├── PrintHistoryTracker → PrintHistoryStore (локальная SQLite)
-              └── TelemetryTimelineTracker → telemetry-timeline.sqlite3
+  ├── printer_profiles.py: owner-private saved profiles and one isolated Namespace per device
+  ├── GtkFleetOverview: read-only GTK status cards for saved connections
+  └── GtkOSD (one frontend/window per profile)
+        ├── PrinterSession
+        │     └── WorkerController
+        │           ├── telemetry.Monitor / telemetry.CloudMonitor
+        │           │     └── domain.Snapshot → очередь GTK
+        │           └── CameraStream → PPM-кадр → очередь GTK
+        ├── PrintHistoryTracker → PrintHistoryStore (локальная SQLite)
+        └── TelemetryTimelineTracker → telemetry-timeline.sqlite3
 
 CLI actions: cloud_history.py, support_bundle.py, printer_discovery.py,
              printer_files.py / Lib3MF validator, spool and maintenance tools
@@ -121,8 +122,16 @@ GTK — единственный frontend приложения.
 - `printer_session.py` владеет одним `WorkerController`, readiness локальной
   камеры и метриками конкретного профиля; остановка сессии инвалидирует её
   callback’и и не затрагивает соседние окна;
-- `printer_profiles.py` создаёт независимые runtime Namespace-ы, стабильные
-  локальные profile IDs и пути истории для дополнительных LAN-принтеров;
+- `printer_profiles.py` хранит именованные LAN/Cloud подключения в отдельном
+  owner-private JSON без Cloud-токенов, выдаёт стабильные локальные profile IDs,
+  независимые runtime Namespace-ы и пути истории для каждого устройства;
+- `gtk_fleet_overview.py` проецирует независимые снимки устройств в общий
+  read-only статусный экран. Карточка открывает только соответствующее окно
+  OSD; групповых команд нет. Каталог катушек и напоминания обслуживания
+  используют отдельную область хранения LAN IP или Cloud printer ID;
+- `data_archive.py` включает файл профилей в раздел настроек резервной копии и
+  проверяет его схему при восстановлении; токены остаются в общих настройках и
+  не попадают в архив как часть профиля;
 - `cli.py` содержит parser, командные действия и bootstrap. Console entry point
   запускает read-only CLI без импорта frontend; GTK-зависимости загружаются
   лениво только для запуска окон;

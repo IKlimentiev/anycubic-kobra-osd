@@ -21,6 +21,7 @@ from data_archive import (
 )
 from local_store import read_document, write_document
 from print_history import PrintHistoryStore, PrintRecord
+from printer_profiles import load_saved_printer_profiles, save_named_printer_profile, save_saved_printer_profiles
 from telemetry_timeline import TelemetrySample, TelemetryTimelineStore, TimelineFinish, TimelineUpdate
 
 
@@ -205,6 +206,35 @@ def test_archive_round_trip_is_private_and_excludes_secrets(tmp_path: Path) -> N
     assert all(
         stat.S_IMODE(path.stat().st_mode) == 0o600 for path in result.rollback_snapshot.rglob("*") if path.is_file()
     )
+
+
+def test_settings_backup_includes_private_token_free_named_printer_profiles(tmp_path: Path) -> None:
+    roots = _roots(tmp_path)
+    profiles = save_named_printer_profile(
+        (),
+        "Cloud workshop",
+        {"mode": "cloud", "cloud_printer_id": 42, "cloud_printer_name": "Workshop", "poll": 20},
+    )
+    save_saved_printer_profiles(profiles, roots.config_dir / "printer-profiles.json")
+    archive_path = create_archive(tmp_path / "profiles.zip", paths=roots)
+
+    with zipfile.ZipFile(archive_path) as archive:
+        payload = archive.read("settings/printer-profiles.json")
+        assert b"cloud_token" not in payload
+        assert b"private-token" not in payload
+
+    save_saved_printer_profiles(
+        save_named_printer_profile((), "Different printer", {"mode": "lan", "ip": "192.0.2.10"}),
+        roots.config_dir / "printer-profiles.json",
+    )
+    inspection = inspect_archive(archive_path, paths=roots)
+    settings_component = next(item for item in inspection.components if item.key == "settings")
+    assert settings_component.file_count == 2
+    assert b"private-token" not in inspection.files["settings/printer-profiles.json"]
+
+    restore_archive(archive_path, components=("settings",), paths=roots)
+
+    assert load_saved_printer_profiles(roots.config_dir / "printer-profiles.json") == profiles
 
 
 def test_legacy_json_archive_is_normalized_and_cloud_secrets_are_dropped(tmp_path: Path) -> None:

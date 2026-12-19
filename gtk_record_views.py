@@ -967,7 +967,7 @@ class GtkPrintHistory:
         )
         spools = spool_summary(
             all_records,
-            printer_key=self.owner.args.ip,
+            printer_key=self.owner._printer_storage_scope(),
             low_threshold_grams=self.owner.args.spool_low_threshold_grams,
         )
         if spools:
@@ -980,7 +980,7 @@ class GtkPrintHistory:
             summary_text += "\n" + " · ".join(spool_lines)
         catalogue = list_spools(
             records=all_records,
-            printer_key=self.owner.args.ip,
+            printer_key=self.owner._printer_storage_scope(),
             low_threshold_grams=self.owner.args.spool_low_threshold_grams,
         )
         self._history_spools = []
@@ -1429,7 +1429,7 @@ class GtkSpoolCatalog:
                 unit,
                 slot,
                 self._records(),
-                printer_key=self.owner.args.ip,
+                printer_key=self.owner._printer_storage_scope(),
             )
 
         self._run_action(action)
@@ -1437,17 +1437,19 @@ class GtkSpoolCatalog:
     def _unassign_ace(self, *_args: Any) -> None:
         def action() -> None:
             unit, slot = self._selected_location()
-            unassign_spool(unit, slot, self._records(), printer_key=self.owner.args.ip)
+            unassign_spool(unit, slot, self._records(), printer_key=self.owner._printer_storage_scope())
 
         self._run_action(action)
 
     def _assign_external(self, *_args: Any) -> None:
         self._run_action(
-            lambda: assign_external_spool(self.id_entry.get_text(), self._records(), printer_key=self.owner.args.ip)
+            lambda: assign_external_spool(
+                self.id_entry.get_text(), self._records(), printer_key=self.owner._printer_storage_scope()
+            )
         )
 
     def _unassign_external(self, *_args: Any) -> None:
-        self._run_action(lambda: unassign_external_spool(printer_key=self.owner.args.ip))
+        self._run_action(lambda: unassign_external_spool(printer_key=self.owner._printer_storage_scope()))
 
     def _add_dialog(self, *_args: Any) -> None:
         labels = self.owner.labels
@@ -1584,7 +1586,7 @@ class GtkSpoolCatalog:
                 float(amount.replace(",", ".")),
                 receive=receive,
                 reason=reason,
-                printer_key=self.owner.args.ip,
+                printer_key=self.owner._printer_storage_scope(),
             )
 
         self._run_action(action)
@@ -1600,7 +1602,7 @@ class GtkSpoolCatalog:
                 item
                 for item in list_spools(
                     records=self._records(),
-                    printer_key=self.owner.args.ip,
+                    printer_key=self.owner._printer_storage_scope(),
                     low_threshold_grams=self.owner.args.spool_low_threshold_grams,
                 )
                 if item["id"] == spool_id
@@ -1650,7 +1652,7 @@ class GtkSpoolCatalog:
                 identifier,
                 float(weight_text.replace(",", ".")),
                 reason=reason,
-                printer_key=self.owner.args.ip,
+                printer_key=self.owner._printer_storage_scope(),
             )
 
         self._run_action(action)
@@ -1662,7 +1664,7 @@ class GtkSpoolCatalog:
             self.listbox.remove(child)
         spools = list_spools(
             records=self._records(),
-            printer_key=self.owner.args.ip,
+            printer_key=self.owner._printer_storage_scope(),
             low_threshold_grams=self.owner.args.spool_low_threshold_grams,
         )
         has_spools = bool(spools)

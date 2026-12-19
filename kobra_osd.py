@@ -74,6 +74,7 @@ from print_history import (
     PrintRecord,
 )
 from printer_session import PrinterSession
+from printer_profiles import load_saved_printer_profiles, save_named_printer_profile, save_saved_printer_profiles
 from redaction import SLICER_TOKEN_PATTERN, redact_message
 from spool_catalog import (
     list_spools,
@@ -202,6 +203,15 @@ _GTK_CSS_TEMPLATE = """
     border: 1px solid #445467;
     border-radius: 12px;
     padding: 14px;
+}
+.kobra-card {
+    background-color: #1a232e;
+    border: 1px solid #445467;
+    border-radius: 12px;
+    padding: 12px;
+}
+.kobra-danger-text {
+    color: #f29aa4;
 }
 .kobra-panel {
     background-color: #1a232e;
@@ -455,7 +465,7 @@ class GtkSettingsDialog:
         self.window.set_modal(True)
         self.window.set_transient_for(owner.window)
         owner._set_keep_above(self.window, True)
-        self.window.connect("delete-event", lambda *_args: self.close())
+        self.window.connect("delete-event", self._delete_event)
         self.window.connect("key-press-event", self._key_press)
         self._vars: dict[str, Any] = {
             "mode": owner.args.mode,
@@ -485,6 +495,7 @@ class GtkSettingsDialog:
         self._mode_buttons: dict[str, Any] = {}
         self._updating_mode = False
         self._advanced_open = False
+        self._profile_name_entry: Any = None
         self._body_scroll: Any = None
         self._build()
         self._update_mode()
@@ -622,6 +633,17 @@ class GtkSettingsDialog:
         subtitle = self._label(self.text["subtitle"], muted=True)
         body.attach(subtitle, 0, 1, 2, 1)
         row = 2
+        profile_actions = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
+        save_profile_button = self.Gtk.Button(label=self.text["profile_save"])
+        save_profile_button.get_style_context().add_class("kobra-secondary")
+        save_profile_button.connect("clicked", self._save_profile)
+        profile_actions.pack_start(save_profile_button, False, False, 0)
+        overview_button = self.Gtk.Button(label=self.text["profile_open_overview"])
+        overview_button.get_style_context().add_class("kobra-link")
+        overview_button.connect("clicked", self._open_profile_overview)
+        profile_actions.pack_start(overview_button, False, False, 0)
+        body.attach(profile_actions, 0, row, 2, 1)
+        row += 1
         row = self._section(body, row, self.text["source"])
 
         mode_box = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=self.G.CONTROL_GAP)
@@ -1236,6 +1258,99 @@ class GtkSettingsDialog:
         details = preview_alert_rules(policy, self.text, low_spool_grams=max(0.0, low_spool) if enabled else 0.0)
         self._notice(self.text["alert_preview_title"], "\n".join(f"• {line}" for line in details), "info")
 
+    def _open_profile_overview(self, *_args: Any) -> None:
+        overview = getattr(self.owner, "_fleet_overview", None)
+        if overview is None:
+            self._notice(self.text["profile_open_overview"], self.text["profile_saved"], "info")
+            return
+        overview.present()
+
+    def _save_profile(self, *_args: Any) -> None:
+        dialog = self.Gtk.Dialog(title=self.text["profile_name_prompt"], transient_for=self.window)
+        dialog.add_button(self.text["cancel"], self.Gtk.ResponseType.CANCEL)
+        dialog.add_button(self.text["profile_save"], self.Gtk.ResponseType.OK)
+        entry = self.Gtk.Entry()
+        entry.set_text(str(getattr(self.owner.args, "profile_name", "") or ""))
+        entry.set_activates_default(True)
+        dialog.set_default_response(self.Gtk.ResponseType.OK)
+        dialog.get_content_area().pack_start(entry, True, True, self.G.NOTICE_PADDING)
+        dialog.show_all()
+        response = dialog.run()
+        name = entry.get_text().strip()
+        dialog.destroy()
+        if response != self.Gtk.ResponseType.OK:
+            return
+        try:
+            poll = int(self._entries["poll"].get_text().strip())
+            opacity = float(self._entries["opacity"].get_text().strip())
+            low_spool_threshold = float(self._entries["spool_low_threshold_grams"].get_text().strip().replace(",", "."))
+        except ValueError:
+            self._notice(self.text["notice_check"], self.text["notice_numbers"], "warning")
+            return
+        values = {key: getattr(self.owner.args, key) for key in CONFIG_KEYS if key != "cloud_token"}
+        values.update(
+            mode=self._vars["mode"],
+            ip=self._entries["ip"].get_text().strip(),
+            cloud_auth_mode=self._combos["cloud_auth_mode"].get_active_id() or "web",
+            cloud_region=self._combos["cloud_region"].get_active_id() or "international",
+            cloud_printer_name=self._entries["cloud_printer_name"].get_text().strip() or None,
+            camera_url=str(getattr(self.owner.args, "camera_url", "")),
+            poll=poll,
+            opacity=opacity,
+            geometry=self._entries["geometry"].get_text().strip() or "520x470+20+20",
+            camera=self._check_camera.get_active() if self._vars["mode"] == "lan" else False,
+            camera_quality=self._combos["camera_quality"].get_active_id() or "high",
+            fullscreen=self._check_fullscreen.get_active(),
+            save_window_position=self._check_save_window_position.get_active(),
+            notifications=self._check_notifications.get_active(),
+            language=self._combos["language"].get_active_id() or "ru",
+            log_level=self._combos["log_level"].get_active_id() or "INFO",
+            history_retention_days=int(self._combos["history_retention_days"].get_active_id() or "180"),
+            telemetry_retention_days=int(self._combos["telemetry_retention_days"].get_active_id() or "30"),
+            telemetry_max_mb=int(self._combos["telemetry_max_mb"].get_active_id() or "32"),
+            spool_low_threshold_grams=low_spool_threshold,
+        )
+        printer_id_text = self._entries["cloud_printer_id"].get_text().strip()
+        try:
+            values["cloud_printer_id"] = int(printer_id_text) if printer_id_text else None
+            for key in (
+                "notify_job_events",
+                "notify_long_pause",
+                "notify_stale_telemetry",
+                "notify_temperature_deviation",
+            ):
+                values[key] = self._alert_checks[key].get_active()
+            for key in (
+                "alert_pause_minutes",
+                "alert_stale_seconds",
+                "alert_temperature_delta_c",
+                "alert_temperature_minutes",
+                "alert_cooldown_minutes",
+            ):
+                raw = self._combos[key].get_active_id()
+                values[key] = float(raw) if key == "alert_temperature_delta_c" else int(raw)
+            if values["mode"] == "cloud" and not values["cloud_printer_id"]:
+                raise ValueError(self.text["profile_invalid"])
+            token = self._entries["cloud_token"].get_text().strip()
+            if values["mode"] == "cloud" and not token:
+                self._notice(self.text["notice_token"], self.text["notice_token_required"], "warning")
+                return
+            profiles = load_saved_printer_profiles()
+            updated = save_named_printer_profile(profiles, name, values)
+            if values["mode"] == "cloud" and token:
+                stored_settings = load_settings()
+                stored_settings["cloud_token"] = token
+                save_settings(stored_settings)
+            save_saved_printer_profiles(updated)
+        except (ValueError, OSError) as exc:
+            self._notice(
+                self.text["notice_check"],
+                self.text["profile_error"].format(message=str(exc)),
+                "warning",
+            )
+            return
+        self._notice(self.text["profile_name_prompt"], self.text["profile_saved"], "info")
+
     def _save(self) -> None:
         mode = self._vars["mode"]
         ip = self._entries["ip"].get_text().strip()
@@ -1319,6 +1434,9 @@ class GtkSettingsDialog:
         self.window.destroy()
         return True
 
+    def _delete_event(self, *_args: Any) -> bool:
+        return self.close()
+
 
 def _gradient_color_samples(
     colors: tuple[tuple[int, int, int], ...], samples_per_transition: int
@@ -1376,6 +1494,8 @@ class GtkOSD:
         history_path: Path | None = None,
         telemetry_path: Path | None = None,
         launcher_progress: Any = _AUTO_LAUNCHER_PROGRESS,
+        start_hidden: bool = False,
+        fleet_managed: bool = False,
     ):
         self.Gtk, self.Gdk, self.GdkPixbuf, self.GLib, self.Pango, self.PangoCairo = load_gtk_modules()
         self._icon_profile = desktop_icon_profile(getattr(args, "icon_model", "kobra-s1"))
@@ -1388,6 +1508,8 @@ class GtkOSD:
         )
         self._taskbar_progress_value: int | None = None
         self.args = args
+        self._fleet_managed = fleet_managed
+        self._fleet_overview: Any = None
         self.language = args.language
         self.labels = UI_TEXT[self.language]
         self.palette = ThemePalette.builtin()
@@ -1401,7 +1523,11 @@ class GtkOSD:
         self.window.set_name("kobra-osd")
         self._window_icon_name = ""
         self.window.get_style_context().add_class("kobra-window")
-        self.window.set_title(f"Anycubic OSD · {args.ip}" if getattr(args, "multi_printer", False) else "Anycubic OSD")
+        initial_title = getattr(args, "profile_name", "") or getattr(args, "ip", "")
+        if getattr(args, "multi_printer", False) or getattr(args, "profile_saved", False):
+            self.window.set_title(f"Anycubic OSD · {initial_title}")
+        else:
+            self.window.set_title("Anycubic OSD")
         self.window.set_decorated(False)
         self.window.set_resizable(False)
         self.window.set_app_paintable(True)
@@ -1476,7 +1602,7 @@ class GtkOSD:
             max_mb=getattr(args, "telemetry_max_mb", 32),
         )
         self.history_tracker = PrintHistoryTracker(
-            assignment_provider=lambda: spool_assignment_snapshot(printer_key=self.args.ip),
+            assignment_provider=lambda: spool_assignment_snapshot(printer_key=self._printer_storage_scope()),
             checkpoint=self.history_store.active_session_checkpoint(),
         )
         self.timeline_tracker = TelemetryTimelineTracker()
@@ -1520,6 +1646,8 @@ class GtkOSD:
         self.window.connect("key-press-event", self._key_press)
         self._apply_window_geometry()
         self.window.show_all()
+        if start_hidden:
+            self.window.hide()
         self.GLib.timeout_add(700, self._enable_window_position_tracking)
         self._update_accessible_summary()
         self._position_accessible_controls()
@@ -1773,7 +1901,7 @@ class GtkOSD:
             ("history", self.labels["history_hint"], self.G.HISTORY_HIT, self.open_history),
             ("settings", self.labels["settings_hint"], self.G.SETTINGS_HIT, self.open_settings),
             ("details", self.labels["details_hint"], self.G.STATUS, self.open_details),
-            ("close", self.labels["close_hint"], self.G.CLOSE_HIT, lambda *_args: self.close()),
+            ("close", self.labels["close_hint"], self.G.CLOSE_HIT, self._request_close),
         )
         for key, label, rect, callback in controls:
             self._add_accessible_control(key, label, rect, callback)
@@ -1823,7 +1951,7 @@ class GtkOSD:
             ("close", "close_hint"),
         ):
             button = self._accessible_controls[key]
-            label = self.labels[label_key]
+            label = self.labels["hide_osd_hint"] if key == "close" and self._fleet_managed else self.labels[label_key]
             button.set_tooltip_text(label)
             button.get_accessible().set_name(label)
         camera_label = self.labels["camera_hide" if self._camera_visible else "camera_show"]
@@ -2154,6 +2282,24 @@ class GtkOSD:
             identity = identity or getattr(snapshot, "printer_name", "") or getattr(snapshot, "model", "")
         return f"{mode}:{identity}"
 
+    def _printer_storage_scope(self) -> str:
+        mode = str(getattr(self.args, "mode", "lan"))
+        if mode == "cloud":
+            identity = getattr(self.args, "cloud_printer_id", None)
+            identity = identity or getattr(self.args, "profile_id", "cloud:unselected")
+            return f"cloud:{identity}"
+        return str(getattr(self.args, "ip", "") or getattr(self.args, "profile_id", ""))
+
+    def _request_close(self, *_args: Any) -> None:
+        if self._fleet_managed:
+            self.window.hide()
+            return
+        self.close()
+
+    def _delete_event(self, *_args: Any) -> bool:
+        self._request_close()
+        return True
+
     def update_camera(self, frame: bytes) -> None:
         try:
             self._camera_frames.put_nowait(frame)
@@ -2191,7 +2337,7 @@ class GtkOSD:
                 continue
             if completed_print is not None and completed_print.outcome != "interrupted":
                 try:
-                    observe_print(completed_print, printer_key=self.args.ip)
+                    observe_print(completed_print, printer_key=self._printer_storage_scope())
                 except (OSError, ValueError, TypeError) as exc:
                     LOGGER.warning("Cannot update maintenance counters: %s", type(exc).__name__)
         while True:
@@ -2227,9 +2373,11 @@ class GtkOSD:
                 )
                 self._last_live_sample_at = sample_time
             model_name = printer_display_name(latest, "")
-            title = f"Anycubic OSD · {model_name}" if model_name else "Anycubic OSD"
-            if getattr(self.args, "multi_printer", False):
-                title += f" · {self.args.ip}"
+            profile_name = str(getattr(self.args, "profile_name", "") or "")
+            if getattr(self.args, "multi_printer", False) or getattr(self.args, "profile_saved", False):
+                title = f"{profile_name} · {model_name}" if profile_name and model_name else profile_name or model_name
+            else:
+                title = model_name or "Anycubic OSD"
             self.window.set_title(title)
             if latest.connected and (
                 latest.job != "—"
@@ -2311,6 +2459,8 @@ class GtkOSD:
     def _keep_on_top(self) -> bool:
         if self._closing:
             return False
+        if self._fleet_managed and not self.window.get_visible():
+            return True
         try:
             if self.settings_window is not None:
                 self._set_keep_above(self.window, False)
@@ -2391,7 +2541,7 @@ class GtkOSD:
         try:
             spools = list_spools(
                 records=self.history_store.records,
-                printer_key=self.args.ip,
+                printer_key=self._printer_storage_scope(),
                 low_threshold_grams=threshold,
             )
         except (OSError, ValueError, TypeError) as exc:
@@ -2441,7 +2591,7 @@ class GtkOSD:
             return
         self._last_maintenance_check_at = checked_at
         try:
-            schedules = maintenance_status(printer_key=self.args.ip)
+            schedules = maintenance_status(printer_key=self._printer_storage_scope())
         except (OSError, ValueError, TypeError) as exc:
             LOGGER.debug("Cannot check maintenance reminders: %s", type(exc).__name__)
             return
@@ -2465,6 +2615,8 @@ class GtkOSD:
     def _check_drying_reminder_notifications(self, *, force: bool = False) -> None:
         if self._closing or not getattr(self.args, "notifications", False):
             self._drying_reminder_notified.clear()
+            return
+        if not getattr(self.args, "fleet_primary", True):
             return
         checked_at = time.monotonic()
         if (
@@ -4366,7 +4518,7 @@ class GtkOSD:
         self.window.destroy()
         type(self)._instances = max(0, type(self)._instances - 1)
         main_level = getattr(self.Gtk, "main_level", lambda: 0)
-        if main_level() > 0 and type(self)._instances == 0:
+        if main_level() > 0 and type(self)._instances == 0 and not self._fleet_managed:
             self.Gtk.main_quit()
 
 

@@ -117,6 +117,7 @@ py-modules = [
     "window_platform",
     "worker_runtime",
     "gtk_record_views",
+    "gtk_fleet_overview",
     "kobra_osd",
 ]
 
