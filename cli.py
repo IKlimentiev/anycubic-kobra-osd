@@ -393,6 +393,13 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         alert_temperature_minutes=default("alert_temperature_minutes", 5),
         alert_cooldown_minutes=default("alert_cooldown_minutes", 30),
     )
+    parser.set_defaults(
+        ntfy_enabled=bool(default("ntfy_enabled", False)),
+        ntfy_server_url=default("ntfy_server_url", "https://ntfy.sh"),
+        ntfy_topic=default("ntfy_topic", ""),
+        ntfy_token=default("ntfy_token", ""),
+        ntfy_include_job_name=bool(default("ntfy_include_job_name", False)),
+    )
     parser.set_defaults(history_retention_days=default("history_retention_days", 180))
     parser.set_defaults(telemetry_retention_days=default("telemetry_retention_days", 30))
     parser.set_defaults(telemetry_max_mb=default("telemetry_max_mb", 32))

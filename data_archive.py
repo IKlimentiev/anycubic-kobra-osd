@@ -194,7 +194,21 @@ def _settings_bytes(data: bytes, *, allow_legacy: bool) -> bytes:
         raise ArchiveError("backup settings must not contain a Cloud token")
     try:
         migrated = migrate_settings(value)
-        normalized = normalize_settings(migrated, strict=True)
+        # A ntfy topic is effectively a password on public servers. Keep all
+        # phone destination settings and tokens out of shareable archives.
+        archive_values = {
+            key: setting
+            for key, setting in migrated.items()
+            if key
+            not in {
+                "ntfy_enabled",
+                "ntfy_server_url",
+                "ntfy_topic",
+                "ntfy_token",
+                "ntfy_include_job_name",
+            }
+        }
+        normalized = normalize_settings(archive_values, strict=True)
         normalized.pop("cloud_token", None)
         if "camera_url" in normalized:
             normalized["camera_url"] = _safe_camera_url(normalized["camera_url"])

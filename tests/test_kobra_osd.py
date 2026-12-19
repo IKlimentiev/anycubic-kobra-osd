@@ -1090,6 +1090,59 @@ class FormattingTests(unittest.TestCase):
         self.assertEqual(args.camera_timelapse_interval_seconds, 30)
         self.assertEqual(args.camera_timelapse_max_mb, 1024)
 
+    def test_ntfy_settings_require_https_and_topic_when_enabled(self):
+        config = config_from_mapping(
+            {
+                "ntfy_enabled": True,
+                "ntfy_server_url": "https://ntfy.example.test/base",
+                "ntfy_topic": "private_topic-1",
+            }
+        )
+        self.assertTrue(config.ntfy_enabled)
+        self.assertEqual(config.ntfy_server_url, "https://ntfy.example.test/base")
+        self.assertFalse(config.ntfy_include_job_name)
+        with self.assertRaises(ValueError):
+            config_from_mapping({"ntfy_enabled": True, "ntfy_topic": ""})
+        with self.assertRaises(ValueError):
+            config_from_mapping({"ntfy_server_url": "http://ntfy.example.test", "ntfy_topic": "topic"})
+        with self.assertRaises(ValueError):
+            config_from_mapping({"ntfy_topic": "topic with spaces"})
+
+    def test_ntfy_token_is_secret_service_only_and_never_falls_back_to_json(self):
+        stored = {}
+        keyring = SimpleNamespace(
+            set_password=lambda service, user, value: stored.update({(service, user): value}),
+            get_password=lambda service, user: stored.get((service, user)),
+            delete_password=lambda service, user: stored.pop((service, user), None),
+        )
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "settings.json"
+            with patch("config.config_path", return_value=path), patch("config._keyring_module", return_value=keyring):
+                save_settings(
+                    {
+                        "ntfy_enabled": True,
+                        "ntfy_server_url": "https://ntfy.example.test",
+                        "ntfy_topic": "private_topic",
+                        "ntfy_token": "secret-ntfy-token",
+                    }
+                )
+                contents = path.read_text(encoding="utf-8")
+                self.assertNotIn("secret-ntfy-token", contents)
+                self.assertNotIn("ntfy_token", contents)
+                self.assertEqual(load_settings()["ntfy_token"], "secret-ntfy-token")
+
+            with patch("config.config_path", return_value=path), patch("config._keyring_module", return_value=None):
+                with self.assertRaisesRegex(ValueError, "Secret Service"):
+                    save_settings(
+                        {
+                            "ntfy_enabled": True,
+                            "ntfy_server_url": "https://ntfy.example.test",
+                            "ntfy_topic": "private_topic",
+                            "ntfy_token": "must-not-be-saved",
+                        }
+                    )
+                self.assertNotIn("must-not-be-saved", path.read_text(encoding="utf-8"))
+
     def test_invalid_camera_url_is_not_written_to_logs(self):
         secret_url = "file://camera-user:camera-password@printer/live"
         with patch.dict("os.environ", {"KOBRA_CAMERA_URL": secret_url}, clear=False):
@@ -1137,9 +1190,9 @@ class FormattingTests(unittest.TestCase):
     def test_keyring_keeps_cloud_token_out_of_settings_file(self):
         stored = {}
         keyring = SimpleNamespace(
-            set_password=lambda _service, _user, value: stored.update(token=value),
-            get_password=lambda _service, _user: stored.get("token"),
-            delete_password=lambda _service, _user: stored.pop("token", None),
+            set_password=lambda service, user, value: stored.update({(service, user): value}),
+            get_password=lambda service, user: stored.get((service, user)),
+            delete_password=lambda service, user: stored.pop((service, user), None),
         )
         with TemporaryDirectory() as directory:
             path = Path(directory) / "settings.json"
@@ -1462,6 +1515,16 @@ class FormattingTests(unittest.TestCase):
     def test_cli_namespace_keeps_non_cli_cloud_token_for_config(self):
         args = build_parser({"cloud_token": "secret-token"}).parse_args([])
         self.assertEqual(args.cloud_token, "secret-token")
+
+    def test_cli_keeps_ntfy_secret_hidden_and_rejects_token_argument(self):
+        parser = build_parser({"ntfy_enabled": True, "ntfy_topic": "private_topic", "ntfy_token": "secret-token"})
+        args = parser.parse_args([])
+        self.assertTrue(args.ntfy_enabled)
+        self.assertEqual(args.ntfy_token, "secret-token")
+        self.assertNotIn("--ntfy-token", parser.format_help())
+        self.assertNotIn("secret-token", parser.format_help())
+        with self.assertRaises(SystemExit):
+            parser.parse_args(["--ntfy-token", "secret-token"])
 
     def test_cloud_read_actions_are_explicit_and_do_not_add_token_arguments(self):
         parser = build_parser({"mode": "cloud", "cloud_token": "secret-token"})

@@ -226,8 +226,9 @@ D-Bus. В обычной оболочке GNOME без расширения пр
 снимок для отката и закрывает OSD, чтобы восстановленные хранилища открылись
 при следующем запуске. Архив включает настройки, историю печати и отдельный
 журнал импортированного расхода материалов, каталог и журнал катушек, профили
-и напоминания сушки, обслуживание. Cloud-токены не
-экспортируются; URL камеры с учётными данными или секретными параметрами
+и напоминания сушки, обслуживание. Cloud/ntfy-токены и ntfy-тема не
+экспортируются; phone delivery после восстановления остаётся выключенным. URL
+камеры с учётными данными или секретными параметрами
 очищается. Файлы архива и отката имеют права `0600` в закрытых каталогах `0700`.
 
 Тот же сценарий доступен через CLI:
@@ -277,6 +278,16 @@ ID одного имени файла недостаточно для возоб
 интервалом 30 минут, в том числе для оценочного остатка катушки. Предпросмотр
 показывает выбранные условия, но не отправляет уведомление. Пропущенные показания
 не превращаются в ноль.
+
+Чтобы отправлять события на телефон, откройте «Настройки → Дополнительно →
+Телефонные уведомления · ntfy», включите отправку, задайте HTTPS URL и тему,
+затем оставьте нужные события отмеченными в «Правилах уведомлений». Тема может
+быть доступна каждому, кто знает её адрес. Имя задания не отправляется, пока
+отдельно не включена соответствующая настройка. Токен хранится только в
+Secret Service; если он нужен, установите optional extra `secrets` и разблокируйте
+хранилище рабочего стола. При сетевой ошибке OSD продолжает работать, очередь
+не повторяет сообщение бесконечно. ntfy работает отдельно от системных
+freedesktop notifications.
 
 История хранится отдельно от настроек в
 `~/.local/share/kobra-osd/print-history.sqlite3` с доступом только владельцу.
@@ -1096,7 +1107,12 @@ The defaults are a 10-minute pause and 90 seconds without telemetry; temperature
 alerts are off and require a known target, active printing, and a sustained
 10 °C difference for 5 minutes. A shared 30-minute cooldown also limits repeated
 estimated low-spool alerts. Preview lists the selected conditions without
-sending a notification. Missing readings remain unknown.
+sending a notification. Missing readings remain unknown. For phone alerts, open
+Settings → Advanced options → Phone notifications · ntfy, enable delivery, and
+set an HTTPS server URL and topic. The topic may be public to anyone who knows
+its address. Job names are omitted unless explicitly enabled. Access tokens are
+stored only in Secret Service; install the optional `secrets` extra when needed.
+Network failures do not block the OSD or trigger unlimited retries.
 The local physical spool ID is retained only when OSD observed the print start
 and the spool assignment stayed unchanged through completion.
 

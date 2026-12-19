@@ -74,6 +74,12 @@ class GtkSmokeTests(unittest.TestCase):
                 self.assertEqual(settings.text["save"], expected)
                 self.assertEqual(settings._combos["camera_timelapse_interval_seconds"].get_active_id(), "10")
                 self.assertEqual(settings._combos["camera_timelapse_max_mb"].get_active_id(), "512")
+                self.assertFalse(settings._check_ntfy_enabled.get_active())
+                self.assertEqual(settings._entries["ntfy_server_url"].get_text(), "https://ntfy.sh")
+                self.assertEqual(settings._entries["ntfy_topic"].get_text(), "")
+                self.assertEqual(settings._entries["ntfy_token"].get_text(), "")
+                settings._set_advanced(True)
+                self.assertTrue(settings._check_ntfy_enabled.get_visible())
                 self.assertTrue(settings._mode_buttons["lan"].get_active())
                 self.assertFalse(settings._mode_buttons["cloud"].get_active())
                 previews = []

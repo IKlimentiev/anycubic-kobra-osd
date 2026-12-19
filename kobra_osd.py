@@ -69,6 +69,7 @@ from maintenance import maintenance_status, observe_print
 from material_drying import (
     list_drying_reminders,
 )
+from ntfy_push import NtfyPublisher
 from print_history import (
     PrintHistoryStore,
     PrintHistoryTracker,
@@ -482,6 +483,10 @@ class GtkSettingsDialog:
             "camera_quality": getattr(owner.args, "camera_quality", "high"),
             "camera_timelapse_interval_seconds": str(getattr(owner.args, "camera_timelapse_interval_seconds", 10)),
             "camera_timelapse_max_mb": str(getattr(owner.args, "camera_timelapse_max_mb", 512)),
+            "ntfy_enabled": bool(getattr(owner.args, "ntfy_enabled", False)),
+            "ntfy_server_url": str(getattr(owner.args, "ntfy_server_url", "https://ntfy.sh")),
+            "ntfy_topic": str(getattr(owner.args, "ntfy_topic", "")),
+            "ntfy_include_job_name": bool(getattr(owner.args, "ntfy_include_job_name", False)),
             "history_retention_days": str(getattr(owner.args, "history_retention_days", 180)),
             "telemetry_retention_days": str(getattr(owner.args, "telemetry_retention_days", 30)),
             "telemetry_max_mb": str(getattr(owner.args, "telemetry_max_mb", 32)),
@@ -494,6 +499,7 @@ class GtkSettingsDialog:
         self._entries: dict[str, Any] = {}
         self._combos: dict[str, Any] = {}
         self._alert_checks: dict[str, Any] = {}
+        self._ntfy_config_widgets: list[Any] = []
         self._lan_visibility: list[Any] = []
         self._cloud_visibility: list[Any] = []
         self._advanced_visibility: list[Any] = []
@@ -883,6 +889,52 @@ class GtkSettingsDialog:
         body.attach(preview_button, 1, row, 1, 1)
         row += 1
 
+        ntfy_heading = self.Gtk.Label(label=self.text["ntfy_section"], xalign=0)
+        ntfy_heading.set_name("kobra-ntfy-section")
+        ntfy_heading.get_style_context().add_class("kobra-section")
+        self._ntfy_heading = ntfy_heading
+        ntfy_separator = self.Gtk.Separator(orientation=self.Gtk.Orientation.HORIZONTAL)
+        self._advanced_visibility.extend((ntfy_heading, ntfy_separator))
+        body.attach(ntfy_heading, 0, row, 2, 1)
+        row += 1
+        body.attach(ntfy_separator, 0, row, 2, 1)
+        row += 1
+        ntfy_enabled = self.Gtk.CheckButton(label=self.text["ntfy_enable"])
+        ntfy_enabled.set_active(self._vars["ntfy_enabled"])
+        ntfy_enabled.get_style_context().add_class("kobra-check")
+        ntfy_enabled.connect("toggled", self._update_ntfy_sensitivity)
+        self._check_ntfy_enabled = ntfy_enabled
+        self._advanced_visibility.append(ntfy_enabled)
+        body.attach(ntfy_enabled, 0, row, 2, 1)
+        row += 1
+        ntfy_server = self._entry("ntfy_server_url", self._vars["ntfy_server_url"])
+        row = self._row(body, row, self.text["ntfy_server"], ntfy_server, self._advanced_visibility)
+        ntfy_topic = self._entry("ntfy_topic", self._vars["ntfy_topic"])
+        row = self._row(body, row, self.text["ntfy_topic"], ntfy_topic, self._advanced_visibility)
+        ntfy_token = self._entry("ntfy_token", "", password=True)
+        ntfy_token.set_placeholder_text(self.text["ntfy_token_hint"])
+        row = self._row(body, row, self.text["ntfy_token"], ntfy_token, self._advanced_visibility)
+        ntfy_include_name = self.Gtk.CheckButton(label=self.text["ntfy_include_job_name"])
+        ntfy_include_name.set_active(self._vars["ntfy_include_job_name"])
+        ntfy_include_name.get_style_context().add_class("kobra-check")
+        ntfy_clear_token = self.Gtk.CheckButton(label=self.text["ntfy_clear_token"])
+        ntfy_clear_token.get_style_context().add_class("kobra-check")
+        ntfy_clear_token.connect("toggled", self._update_ntfy_sensitivity)
+        self._check_ntfy_include_name = ntfy_include_name
+        self._check_ntfy_clear_token = ntfy_clear_token
+        ntfy_options = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=self.G.CONTROL_GAP)
+        ntfy_options.pack_start(ntfy_include_name, False, False, 0)
+        ntfy_options.pack_start(ntfy_clear_token, False, False, 0)
+        self._ntfy_config_widgets = [ntfy_server, ntfy_topic, ntfy_token, ntfy_include_name, ntfy_clear_token]
+        self._advanced_visibility.append(ntfy_options)
+        body.attach(ntfy_options, 1, row, 1, 1)
+        row += 1
+        ntfy_hint = self._label(self.text["ntfy_hint"], muted=True)
+        self._advanced_visibility.append(ntfy_hint)
+        body.attach(ntfy_hint, 0, row, 2, 1)
+        self._update_ntfy_sensitivity()
+        row += 1
+
         data_heading = self.Gtk.Label(label=self.text["data_section"], xalign=0)
         data_heading.get_style_context().add_class("kobra-section")
         self._advanced_visibility.append(data_heading)
@@ -1163,6 +1215,13 @@ class GtkSettingsDialog:
         adjustment.set_value(maximum)
         return False
 
+    def _update_ntfy_sensitivity(self, *_args: Any) -> None:
+        enabled = bool(getattr(self, "_check_ntfy_enabled", None) and self._check_ntfy_enabled.get_active())
+        clear_token = bool(getattr(self, "_check_ntfy_clear_token", None) and self._check_ntfy_clear_token.get_active())
+        for widget in self._ntfy_config_widgets:
+            widget.set_sensitive(enabled)
+        self._entries["ntfy_token"].set_sensitive(enabled and not clear_token)
+
     def _place(self) -> None:
         mode = self._vars.get("mode", "lan")
         height = (
@@ -1310,7 +1369,15 @@ class GtkSettingsDialog:
         except ValueError:
             self._notice(self.text["notice_check"], self.text["notice_numbers"], "warning")
             return
-        values = {key: getattr(self.owner.args, key) for key in CONFIG_KEYS if key != "cloud_token"}
+        profile_only_keys = {
+            "cloud_token",
+            "ntfy_enabled",
+            "ntfy_server_url",
+            "ntfy_topic",
+            "ntfy_token",
+            "ntfy_include_job_name",
+        }
+        values = {key: getattr(self.owner.args, key) for key in CONFIG_KEYS if key not in profile_only_keys}
         values.update(
             mode=self._vars["mode"],
             ip=self._entries["ip"].get_text().strip(),
@@ -1429,6 +1496,15 @@ class GtkSettingsDialog:
                 self._combos["camera_timelapse_interval_seconds"].get_active_id() or "10"
             ),
             "camera_timelapse_max_mb": int(self._combos["camera_timelapse_max_mb"].get_active_id() or "512"),
+            "ntfy_enabled": self._check_ntfy_enabled.get_active(),
+            "ntfy_server_url": self._entries["ntfy_server_url"].get_text().strip(),
+            "ntfy_topic": self._entries["ntfy_topic"].get_text().strip(),
+            "ntfy_token": (
+                ""
+                if self._check_ntfy_clear_token.get_active()
+                else self._entries["ntfy_token"].get_text().strip() or str(getattr(self.owner.args, "ntfy_token", ""))
+            ),
+            "ntfy_include_job_name": self._check_ntfy_include_name.get_active(),
             "notifications": self._check_notifications.get_active(),
             "notify_job_events": self._alert_checks["notify_job_events"].get_active(),
             "notify_long_pause": self._alert_checks["notify_long_pause"].get_active(),
@@ -1451,7 +1527,12 @@ class GtkSettingsDialog:
         except ValueError as exc:
             self._notice(self.text["notice_check"], str(exc), "warning")
             return
-        self.owner.apply_settings(values)
+        try:
+            self.owner.apply_settings(values)
+        except (OSError, ValueError) as exc:
+            message = self.text["ntfy_secret_error"] if "ntfy" in str(exc).lower() else str(exc)
+            self._notice(self.text["notice_check"], message, "warning")
+            return
         self.close()
 
     def close(self) -> bool:
@@ -1538,6 +1619,7 @@ class GtkOSD:
         )
         self._taskbar_progress_value: int | None = None
         self.args = args
+        self._ntfy_publisher = self._create_ntfy_publisher(args)
         self._timelapse_directory = timelapse_dir
         self._fleet_managed = fleet_managed
         self._fleet_overview: Any = None
@@ -2358,14 +2440,15 @@ class GtkOSD:
             previous_connection_state = getattr(self, "_notification_connection_state", None)
             self._notification_connection_state = connected
             notifications_enabled = bool(getattr(self.args, "notifications", False))
+            any_notifications_enabled = notifications_enabled or bool(getattr(self.args, "ntfy_enabled", False))
             if connected:
                 if previous_connection_state is not None and not previous_connection_state:
                     phase = "connection_restored" if self._notification_ever_connected else "connected"
-                    if notifications_enabled:
+                    if any_notifications_enabled:
                         self._notification_updates.put((phase, self.labels[f"notification_{phase}_body"], ""))
                 self._notification_ever_connected = True
             elif previous_connection_state:
-                if notifications_enabled:
+                if any_notifications_enabled:
                     self._notification_updates.put(
                         (
                             "connection_lost",
@@ -2374,7 +2457,7 @@ class GtkOSD:
                         )
                     )
             if (
-                notifications_enabled
+                any_notifications_enabled
                 and bool(getattr(self.args, "notify_job_events", True))
                 and event is not None
                 and event.kind in {"print", "project"}
@@ -2624,7 +2707,23 @@ class GtkOSD:
         body = job if job and job != "—" else self.labels["details_title"]
         if message:
             body += f" · {message[:160]}"
-        self._desktop_notifier.notify(title, body, urgent=phase == "failed")
+        if getattr(self.args, "notifications", False):
+            self._desktop_notifier.notify(title, body, urgent=phase == "failed")
+        publisher = getattr(self, "_ntfy_publisher", None)
+        if publisher is not None and getattr(self.args, "ntfy_enabled", False):
+            event_setting = {
+                "printing": "notify_job_events",
+                "paused": "notify_job_events",
+                "resumed": "notify_job_events",
+                "finished": "notify_job_events",
+                "cancelled": "notify_job_events",
+                "failed": "notify_job_events",
+                "long_pause": "notify_long_pause",
+                "stale_telemetry": "notify_stale_telemetry",
+                "temperature_deviation": "notify_temperature_deviation",
+            }.get(phase)
+            if event_setting and getattr(self.args, event_setting, False):
+                publisher.enqueue(phase, title, job=job)
 
     def _check_alert_rule_notifications(self) -> None:
         if getattr(self, "_closing", False):
@@ -2632,7 +2731,7 @@ class GtkOSD:
         engine = getattr(self, "_alert_rule_engine", None)
         if engine is None:
             return
-        if not getattr(self.args, "notifications", False):
+        if not getattr(self.args, "notifications", False) and not getattr(self.args, "ntfy_enabled", False):
             engine.clear_conditions()
             return
         now = time.monotonic()
@@ -4616,10 +4715,31 @@ class GtkOSD:
             return
         GtkSpoolCatalog(self)
 
+    @staticmethod
+    def _create_ntfy_publisher(args: argparse.Namespace) -> NtfyPublisher | None:
+        if not bool(getattr(args, "ntfy_enabled", False)):
+            return None
+        try:
+            return NtfyPublisher(
+                str(getattr(args, "ntfy_server_url", "https://ntfy.sh")),
+                str(getattr(args, "ntfy_topic", "")),
+                token=str(getattr(args, "ntfy_token", "")),
+                include_job_name=bool(getattr(args, "ntfy_include_job_name", False)),
+            )
+        except ValueError as exc:
+            LOGGER.warning("Cannot configure ntfy publisher (%s)", type(exc).__name__)
+            return None
+
     def apply_settings(self, values: dict[str, Any]) -> None:
+        # Persist first so Secret Service failures cannot leave the live OSD half-reconfigured.
+        save_settings(values)
         self._stop_workers()
         for key, value in values.items():
             setattr(self.args, key, value)
+        old_publisher = self._ntfy_publisher
+        self._ntfy_publisher = self._create_ntfy_publisher(self.args)
+        if old_publisher is not None:
+            old_publisher.close()
         if (
             self.timelapse_manager is None
             and getattr(self.args, "mode", "lan") == "lan"
@@ -4640,7 +4760,6 @@ class GtkOSD:
         self._update_accessible_controls()
         self._update_accessible_summary()
         logging.getLogger().setLevel(getattr(logging, self.args.log_level))
-        save_settings({key: getattr(self.args, key, None) for key in CONFIG_KEYS})
         self.history_store.set_retention(self.args.history_retention_days)
         self.annotation_store.prune(record.record_id for record in self.history_store.records)
         self.telemetry_store.set_limits(
@@ -4716,6 +4835,8 @@ class GtkOSD:
         self._stop_workers()
         if self.timelapse_manager is not None:
             self.timelapse_manager.close()
+        if self._ntfy_publisher is not None:
+            self._ntfy_publisher.close()
         self._desktop_theme.close()
         self.window.destroy()
         type(self)._instances = max(0, type(self)._instances - 1)

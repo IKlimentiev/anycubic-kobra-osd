@@ -101,6 +101,7 @@ py-modules = [
     "maintenance",
     "material_usage_import",
     "material_drying",
+    "ntfy_push",
     "observability",
     "print_annotations",
     "print_history",

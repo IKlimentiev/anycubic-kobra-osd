@@ -140,6 +140,30 @@ class HistoryAnalyticsTests(unittest.TestCase):
         app.update(snapshot("printing", "start"))
         self.assertTrue(app._notification_updates.empty())
 
+    def test_phone_notifications_use_selected_events_without_enabling_desktop_alerts(self):
+        sent = []
+        desktop = []
+        app = object.__new__(GtkOSD)
+        app.args = SimpleNamespace(
+            notifications=False,
+            ntfy_enabled=True,
+            notify_job_events=False,
+            notify_long_pause=True,
+            notify_stale_telemetry=False,
+            notify_temperature_deviation=True,
+        )
+        app.labels = UI_TEXT["en"]
+        app._desktop_notifier = SimpleNamespace(notify=lambda *args, **kwargs: desktop.append((args, kwargs)))
+        app._ntfy_publisher = SimpleNamespace(enqueue=lambda *args, **kwargs: sent.append((args, kwargs)))
+
+        app._show_print_notification("printing", "private project", "details")
+        self.assertEqual(sent, [])
+        app._show_print_notification("long_pause", "private project", "details")
+        app._show_print_notification("connection_lost", "", "offline")
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0][0][0], "long_pause")
+        self.assertFalse(desktop)
+
     def test_low_spool_notifications_repeat_only_after_configured_cooldown(self):
         app = object.__new__(GtkOSD)
         app._closing = False

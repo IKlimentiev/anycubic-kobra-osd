@@ -89,6 +89,11 @@ def _write_current_data(roots: ArchivePaths) -> None:
             "mode": "lan",
             "ip": "192.168.1.20",
             "cloud_token": "must-not-be-exported",
+            "ntfy_enabled": True,
+            "ntfy_server_url": "https://ntfy.example.test",
+            "ntfy_topic": "private_topic",
+            "ntfy_token": "ntfy-secret-token",
+            "ntfy_include_job_name": True,
             "camera_url": "rtsp://user:password@camera.local/stream",
         },
     )
@@ -178,6 +183,9 @@ def test_archive_round_trip_is_private_and_excludes_secrets(tmp_path: Path) -> N
     with zipfile.ZipFile(archive_path) as archive:
         settings = json.loads(archive.read("settings/settings.json"))
         assert "cloud_token" not in settings
+        assert not any(key.startswith("ntfy_") for key in settings)
+        assert b"private_topic" not in archive.read("settings/settings.json")
+        assert b"ntfy-secret-token" not in archive.read("settings/settings.json")
         assert settings["camera_url"] == ""
 
     _write_json(roots.config_dir / "settings.json", {"version": 1, "mode": "cloud", "cloud_printer_name": "other"})
@@ -291,6 +299,9 @@ def test_legacy_json_archive_is_normalized_and_cloud_secrets_are_dropped(tmp_pat
         "mode": "lan",
         "ip": "192.168.1.45",
         "cloud_token": "old-cloud-secret",
+        "ntfy_enabled": True,
+        "ntfy_topic": "legacy-private-topic",
+        "ntfy_token": "legacy-ntfy-token",
         "camera_url": "rtsp://viewer:secret@camera.local/stream?token=hidden",
     }
     old_history = {"records": [_record("legacy-record", "old-benchy.gcode").__dict__]}
@@ -314,6 +325,7 @@ def test_legacy_json_archive_is_normalized_and_cloud_secrets_are_dropped(tmp_pat
 
     settings = json.loads((roots.config_dir / "settings.json").read_text(encoding="utf-8"))
     assert "cloud_token" not in settings
+    assert not any(key.startswith("ntfy_") for key in settings)
     assert settings["camera_url"] == ""
     assert PrintHistoryStore(path=roots.data_dir / "print-history.sqlite3").records[0].job == "old-benchy.gcode"
     inventory = read_document(roots.data_dir / "spool-ledger.sqlite3", "inventory")

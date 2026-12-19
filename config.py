@@ -8,7 +8,7 @@ import logging
 import os
 import re
 import sys
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlparse
@@ -42,6 +42,11 @@ class AppConfig:
     fullscreen: bool = False
     camera: bool = False
     notifications: bool = True
+    ntfy_enabled: bool = False
+    ntfy_server_url: str = "https://ntfy.sh"
+    ntfy_topic: str = ""
+    ntfy_token: str = field(default="", repr=False)
+    ntfy_include_job_name: bool = False
     notify_job_events: bool = True
     notify_long_pause: bool = True
     notify_stale_telemetry: bool = True
@@ -62,6 +67,8 @@ class AppConfig:
 CONFIG_KEYS = tuple(field.name for field in fields(AppConfig))
 CONFIG_DEFAULTS = AppConfig()
 SECRET_SERVICE = "kobra-osd"
+NTFY_SECRET_SERVICE = "kobra-osd-ntfy"
+NTFY_TOPIC_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 ENVIRONMENT_KEYS = {
     "mode": "KOBRA_MODE",
     "ip": "KOBRA_IP",
@@ -155,8 +162,10 @@ def coerce_setting(key: str, value: Any) -> Any:
         if result not in CHOICES[key]:
             raise ValueError(f"unsupported {key}: {result!r}")
         return result
-    if key in {"ip", "cloud_token", "camera_url", "geometry", "cloud_printer_name"}:
+    if key in {"ip", "cloud_token", "ntfy_token", "camera_url", "geometry", "cloud_printer_name"}:
         result = "" if value is None else str(value).strip()
+        if key == "ntfy_token" and (len(result) > 512 or any(ord(char) < 32 or ord(char) == 127 for char in result)):
+            raise ValueError("invalid ntfy access token")
         if key == "geometry" and not GEOMETRY_PATTERN.fullmatch(result):
             raise ValueError(f"invalid geometry: {result!r}")
         if key == "camera_url" and result:
@@ -164,6 +173,30 @@ def coerce_setting(key: str, value: Any) -> Any:
             if parsed.scheme not in CAMERA_SCHEMES or not parsed.netloc:
                 raise ValueError("invalid camera URL")
         return result or (None if key == "cloud_printer_name" else "")
+    if key == "ntfy_server_url":
+        result = "" if value is None else str(value).strip().rstrip("/")
+        parsed = urlparse(result)
+        if (
+            len(result) > 256
+            or parsed.scheme != "https"
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+            or any(ord(char) < 32 for char in result)
+        ):
+            raise ValueError("ntfy server must be an HTTPS URL without embedded credentials or query values")
+        try:
+            parsed.port
+        except ValueError as exc:
+            raise ValueError("invalid ntfy server port") from exc
+        return result
+    if key == "ntfy_topic":
+        result = "" if value is None else str(value).strip()
+        if result and not NTFY_TOPIC_PATTERN.fullmatch(result):
+            raise ValueError("ntfy topic must use 1–64 letters, digits, underscores, or hyphens")
+        return result
     if key == "cloud_printer_id":
         if value is None or str(value).strip() == "":
             return None
@@ -225,6 +258,8 @@ def coerce_setting(key: str, value: Any) -> Any:
         "fullscreen",
         "camera",
         "notifications",
+        "ntfy_enabled",
+        "ntfy_include_job_name",
         "notify_job_events",
         "notify_long_pause",
         "notify_stale_telemetry",
@@ -243,6 +278,7 @@ def normalize_settings(values: Mapping[str, Any], *, strict: bool = False) -> di
     ``strict=True`` to surface a validation error immediately.
     """
     normalized: dict[str, Any] = {}
+    invalid_ntfy_settings = False
     for key in CONFIG_KEYS:
         if key not in values:
             continue
@@ -252,6 +288,17 @@ def normalize_settings(values: Mapping[str, Any], *, strict: bool = False) -> di
             if strict:
                 raise ValueError(f"invalid setting {key}: {exc}") from exc
             LOGGER.warning("Ignoring invalid setting %s", key)
+            invalid_ntfy_settings |= key in {"ntfy_server_url", "ntfy_topic", "ntfy_token"}
+    if normalized.get("ntfy_enabled") and invalid_ntfy_settings:
+        if strict:
+            raise ValueError("invalid ntfy configuration")
+        LOGGER.warning("Disabling ntfy because its configuration is invalid")
+        normalized["ntfy_enabled"] = False
+    if normalized.get("ntfy_enabled") and not normalized.get("ntfy_topic"):
+        if strict:
+            raise ValueError("ntfy topic is required when phone notifications are enabled")
+        LOGGER.warning("Disabling ntfy because its topic is not configured")
+        normalized["ntfy_enabled"] = False
     return normalized
 
 
@@ -298,34 +345,47 @@ def _keyring_module() -> Any | None:
     return keyring
 
 
-def _load_cloud_token() -> str | None:
+def _load_secret(service: str) -> str | None:
     keyring = _keyring_module()
     if keyring is None:
         return None
     try:
-        return keyring.get_password(SECRET_SERVICE, getpass.getuser()) or None
+        return keyring.get_password(service, getpass.getuser()) or None
     except Exception as exc:  # backend availability varies between desktop sessions
         LOGGER.debug("Secret Service unavailable (%s)", type(exc).__name__)
         return None
 
 
-def _save_cloud_token(token: str | None) -> bool:
+def _save_secret(service: str, token: str | None) -> bool:
     keyring = _keyring_module()
     if keyring is None:
-        return False
+        return not token
     try:
         username = getpass.getuser()
         if token:
-            keyring.set_password(SECRET_SERVICE, username, token)
+            keyring.set_password(service, username, token)
         else:
             try:
-                keyring.delete_password(SECRET_SERVICE, username)
+                keyring.delete_password(service, username)
             except Exception:
                 pass
         return True
-    except Exception as exc:  # fallback to the protected settings file
+    except Exception as exc:  # Secret Service availability varies between desktop sessions
         LOGGER.debug("Secret Service unavailable (%s)", type(exc).__name__)
         return False
+
+
+def _load_secret_settings(settings: dict[str, Any]) -> dict[str, Any]:
+    # Never accept an ntfy token from settings.json, including manually edited files.
+    settings.pop("ntfy_token", None)
+    if not settings.get("cloud_token"):
+        token = _load_secret(SECRET_SERVICE)
+        if token:
+            settings["cloud_token"] = token
+    token = _load_secret(NTFY_SECRET_SERVICE)
+    if token:
+        settings["ntfy_token"] = token
+    return settings
 
 
 def load_settings() -> dict[str, Any]:
@@ -333,7 +393,7 @@ def load_settings() -> dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return {}
+        return _load_secret_settings({})
     except (OSError, json.JSONDecodeError) as exc:
         LOGGER.warning("Cannot read settings file %s: %s", path, exc)
         return {}
@@ -345,19 +405,21 @@ def load_settings() -> dict[str, Any]:
     except ValueError as exc:
         LOGGER.warning("Ignoring unsupported settings file %s: %s", path, exc)
         return {}
-    normalized = normalize_settings(migrated)
-    if not normalized.get("cloud_token"):
-        token = _load_cloud_token()
-        if token:
-            normalized["cloud_token"] = token
-    return normalized
+    return _load_secret_settings(normalize_settings(migrated))
 
 
 def save_settings(values: Mapping[str, Any]) -> None:
     path = config_path()
     normalized = normalize_settings(values, strict=True)
-    if "cloud_token" in normalized and _save_cloud_token(normalized["cloud_token"]):
-        normalized.pop("cloud_token", None)
+    if "cloud_token" in normalized:
+        if _save_secret(SECRET_SERVICE, normalized["cloud_token"]):
+            normalized.pop("cloud_token", None)
+    if "ntfy_token" in normalized:
+        token = normalized.pop("ntfy_token")
+        if token and not _save_secret(NTFY_SECRET_SERVICE, token):
+            raise ValueError("ntfy token could not be stored in Secret Service")
+        if not token:
+            _save_secret(NTFY_SECRET_SERVICE, None)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         path.parent.chmod(0o700)
