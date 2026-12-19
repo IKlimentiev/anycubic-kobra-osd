@@ -38,12 +38,15 @@ class OperationsContractTests(unittest.TestCase):
             "domain",
             "domain_models",
             "desktop_integration",
+            "alert_rules",
+            "eta_estimator",
             "errors",
             "gtk_record_views",
             "kobra_osd",
             "printer_files",
             "spool_inventory",
             "telemetry",
+            "telemetry_timeline",
         ):
             self.assertIn(module, modules)
         self.assertNotIn("exclude-package-data", project["tool"].get("setuptools", {}))

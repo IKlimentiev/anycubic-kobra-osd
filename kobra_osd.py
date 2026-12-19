@@ -44,6 +44,7 @@ from desktop_integration import (
     printer_icon_name,
 )
 from desktop_theme import DesktopTheme
+from eta_estimator import EtaEstimate, ProgressEtaEstimator, replay_completed_timelines
 from domain import (
     Snapshot,
     ace_details,  # noqa: F401 - compatibility re-export
@@ -127,6 +128,7 @@ from telemetry import CloudMonitor, Monitor, ReconnectBackoff, configure_runtime
 from telemetry_timeline import (
     TelemetryTimelineStore,
     TelemetryTimelineTracker,
+    read_completed_timelines,
     timeline_path as default_timeline_path,
 )
 from ui_tokens import GridRect, OSD, ThemePalette
@@ -1511,6 +1513,8 @@ class GtkOSD:
         self._last_camera_badge_refresh = 0.0
         self._camera_visible = True
         self._last_snapshot_at: float | None = None
+        self._eta_estimator = ProgressEtaEstimator()
+        self._eta_display = EtaEstimate()
         self._live_samples: deque[
             tuple[float, float | None, float | None, float | None, float | None, float | None]
         ] = deque(maxlen=240)
@@ -1745,6 +1749,13 @@ class GtkOSD:
     def _tick_draw(self) -> bool:
         if self._closing:
             return False
+        self._eta_display = self._eta_estimator.estimate(
+            self.snapshot,
+            now=time.monotonic(),
+            fresh=self._snapshot_is_fresh(),
+            poll_interval=getattr(self.args, "poll", 15),
+        )
+        self._update_accessible_summary()
         self._sync_taskbar_progress()
         self._sync_display_size()
         self._sync_activity_animation()
@@ -1894,6 +1905,9 @@ class GtkOSD:
         progress = progress_value(self.snapshot.progress)
         if progress is not None:
             parts.append(f"{self.labels['live_progress']}: {progress:.0f}%")
+        eta_summary = self._eta_subline()
+        if eta_summary:
+            parts.append(eta_summary)
         pause_reason = self._pause_reason(self.snapshot)
         if pause_reason:
             parts.append(pause_reason)
@@ -2315,7 +2329,19 @@ class GtkOSD:
                 or latest.ace_boxes
                 or progress_value(latest.progress) is not None
             ):
-                self._last_snapshot_at = time.monotonic()
+                self._last_snapshot_at = sample_time
+            self._eta_estimator.observe(
+                latest,
+                now=sample_time,
+                fresh=self._snapshot_is_fresh(sample_time),
+                poll_interval=getattr(self.args, "poll", 15),
+            )
+            self._eta_display = self._eta_estimator.estimate(
+                latest,
+                now=sample_time,
+                fresh=self._snapshot_is_fresh(sample_time),
+                poll_interval=getattr(self.args, "poll", 15),
+            )
             self._update_accessible_summary()
             self._sync_taskbar_progress()
             self._sync_activity_animation()
@@ -2914,13 +2940,22 @@ class GtkOSD:
         cr.move_to(x, y)
         self.PangoCairo.show_layout(cr, layout)
 
-    def _draw_progress_label(self, cr: Any, text: str, bar: Any, progress_width: float) -> None:
+    def _draw_progress_label(self, cr: Any, text: str, bar: Any, progress_width: float, eta_text: str = "") -> None:
         label_x, label_y = self.G.PROGRESS_LABEL_CENTER
         if progress_width > 0:
             cr.save()
             cr.rectangle(bar.x, bar.y, min(progress_width, bar.width), bar.height)
             cr.clip()
-            self._text(cr, text, label_x, label_y, 22, self.PROGRESS_TEXT, bold=True, anchor="center")
+            self._text(
+                cr,
+                text,
+                label_x,
+                label_y - (10 if eta_text else 0),
+                18 if eta_text else 22,
+                self.PROGRESS_TEXT,
+                bold=True,
+                anchor="center",
+            )
             cr.restore()
 
         track_x = bar.x + max(0, min(progress_width, bar.width))
@@ -2929,8 +2964,46 @@ class GtkOSD:
             cr.save()
             cr.rectangle(track_x, bar.y, track_width, bar.height)
             cr.clip()
-            self._text(cr, text, label_x, label_y, 22, self.TEXT, bold=True, anchor="center")
+            self._text(
+                cr,
+                text,
+                label_x,
+                label_y - (10 if eta_text else 0),
+                18 if eta_text else 22,
+                self.TEXT,
+                bold=True,
+                anchor="center",
+            )
             cr.restore()
+        if eta_text:
+            self._text(
+                cr,
+                eta_text,
+                label_x,
+                label_y + 13,
+                9,
+                self.TEXT,
+                anchor="center",
+            )
+
+    def _eta_subline(self) -> str:
+        estimate = getattr(self, "_eta_display", EtaEstimate())
+        if estimate.expected_seconds is not None:
+            minimum = self._display_duration(duration(estimate.minimum_seconds / 60))
+            maximum = self._display_duration(duration(estimate.maximum_seconds / 60))
+            if estimate.state == "paused":
+                return self.labels["eta_paused_range"].format(minimum=minimum, maximum=maximum)
+            key = "eta_osd_range_low" if estimate.confidence == "low" else "eta_osd_range"
+            return self.labels[key].format(minimum=minimum, maximum=maximum)
+        state_keys = {
+            "preparing": "eta_warming",
+            "warming_up": "eta_warming",
+            "adjusting": "eta_adjusting",
+            "no_progress": "eta_no_progress",
+            "paused": "eta_paused_unknown",
+        }
+        key = state_keys.get(estimate.state)
+        return self.labels[key] if key else ""
 
     def _draw_printer_icon(self, cr: Any, x: float, y: float) -> None:
         self._rounded_box(cr, x - 10, y - 10, 20, 20, self.CARD, self.BORDER, 10)
@@ -3527,7 +3600,7 @@ class GtkOSD:
                 cr.fill()
                 cr.restore()
         if has_progress:
-            self._draw_progress_label(cr, progress_text, progress_bar, progress_width)
+            self._draw_progress_label(cr, progress_text, progress_bar, progress_width, self._eta_subline())
         else:
             self._text(
                 cr,
@@ -4330,6 +4403,8 @@ class GtkOSD:
             self.window.unfullscreen()
             self._apply_window_geometry()
         self._last_snapshot_at = None
+        self._eta_estimator.reset()
+        self._eta_display = EtaEstimate()
         if hasattr(self, "_alert_rule_engine"):
             self._alert_rule_engine.clear_conditions()
         notification_updates = getattr(self, "_notification_updates", None)
@@ -4412,6 +4487,9 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     )
     history_actions.add_argument(
         "--history-summary", action="store_true", help="вывести JSON-сводку локальной истории и завершить работу"
+    )
+    history_actions.add_argument(
+        "--eta-replay", action="store_true", help="измерить покрытие и ошибку локальной ETA на завершённых заданиях"
     )
     history_actions.add_argument("--backup-data", metavar="ZIP", help="создать ZIP-архив личных данных")
     history_actions.add_argument("--inspect-backup", metavar="ZIP", help="проверить архив и показать изменения")
@@ -4698,6 +4776,7 @@ def main() -> None:
         in {
             "--export-history",
             "--history-summary",
+            "--eta-replay",
             "--backup-data",
             "--inspect-backup",
             "--restore-data",
@@ -4797,6 +4876,11 @@ def main() -> None:
         parser.error("фильтры --history-* используются вместе с --export-history или --history-summary")
     if (args.restore_components or args.restore_confirm) and not args.restore_data:
         parser.error("--restore-components и --restore-confirm используются только вместе с --restore-data")
+
+    if args.eta_replay:
+        metrics = replay_completed_timelines(read_completed_timelines(default_timeline_path()))
+        print(json.dumps(metrics.as_dict(), ensure_ascii=False, indent=2))
+        return
 
     def archive_preview_json(inspection: Any) -> dict[str, Any]:
         return {

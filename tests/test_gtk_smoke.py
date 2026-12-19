@@ -40,6 +40,7 @@ class GtkSmokeTests(unittest.TestCase):
             self.skipTest("GTK smoke requires a display or Xvfb")
         try:
             from kobra_osd import GtkOSD, GtkPrintHistory, GtkSettingsDialog, load_gtk_modules
+            from eta_estimator import EtaEstimate
 
             Gtk, *_ = load_gtk_modules()
             initialized, _argv = Gtk.init_check()
@@ -51,6 +52,17 @@ class GtkSmokeTests(unittest.TestCase):
         for language, expected in (("ru", "Сохранить и подключить"), ("en", "Save and connect")):
             with TemporaryDirectory() as directory, patch.object(GtkOSD, "_start_workers", lambda _self: None):
                 app = GtkOSD(self._args(language), history_path=Path(directory) / "history.json")
+                app._eta_display = EtaEstimate(
+                    state="low_confidence",
+                    expected_seconds=1800,
+                    minimum_seconds=1200,
+                    maximum_seconds=2400,
+                    confidence="low",
+                )
+                eta_text = UI_TEXT[language]["eta_osd_range_low"].format(minimum="0:20:00", maximum="0:40:00")
+                self.assertEqual(app._eta_subline(), eta_text)
+                app._update_accessible_summary()
+                self.assertIn(eta_text, app.area.get_accessible().get_description())
                 self.assertEqual(app.area.get_accessible().get_name(), UI_TEXT[language]["dashboard_accessible"])
                 self.assertTrue(app._accessible_controls["settings"].get_can_focus())
                 self.assertEqual(

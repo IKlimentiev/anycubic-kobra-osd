@@ -82,6 +82,7 @@ ignore = ["E501"]
 [tool.setuptools]
 py-modules = [
     "acepro",
+    "alert_rules",
     "camera",
     "config",
     "data_archive",
@@ -92,6 +93,7 @@ py-modules = [
     "desktop_integration",
     "domain",
     "domain_models",
+    "eta_estimator",
     "errors",
     "localization",
     "local_store",
@@ -106,6 +108,7 @@ py-modules = [
     "spool_catalog",
     "support_bundle",
     "telemetry",
+    "telemetry_timeline",
     "ui_tokens",
     "window_platform",
     "worker_runtime",

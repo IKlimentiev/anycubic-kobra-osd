@@ -450,6 +450,45 @@ class TelemetryTimelineStore:
             LOGGER.warning("Cannot load telemetry timeline: %s", type(exc).__name__)
             return None
 
+    def completed_timelines(self, *, limit: int = 1000) -> tuple[TelemetryTimeline, ...]:
+        """Read recent completed timelines without opening the database for writes."""
+        return read_completed_timelines(self.path, limit=limit)
+
+
+def read_completed_timelines(path: Path | None = None, *, limit: int = 1000) -> tuple[TelemetryTimeline, ...]:
+    """Read-only timeline access for offline replay and aggregate analysis."""
+    database_path = path or timeline_path()
+    if not database_path.exists():
+        return ()
+    try:
+        maximum = max(1, min(10_000, int(limit)))
+        with closing(sqlite3.connect(f"file:{database_path.resolve().as_posix()}?mode=ro", uri=True)) as connection:
+            connection.row_factory = sqlite3.Row
+            jobs = connection.execute(
+                "SELECT job_key, job_name, started_at, last_seen_at, ended_at, outcome, record_id "
+                "FROM telemetry_jobs WHERE outcome = 'completed' AND ended_at IS NOT NULL "
+                "ORDER BY ended_at DESC, job_key LIMIT ?",
+                (maximum,),
+            ).fetchall()
+            result: list[TelemetryTimeline] = []
+            for row in jobs:
+                samples = connection.execute(
+                    "SELECT job_key, observed_at, phase, progress, nozzle, nozzle_target, bed, bed_target, "
+                    "chamber, chamber_target, material_usage, material_usage_unit, ace_conditions_json "
+                    "FROM telemetry_samples WHERE job_key = ? ORDER BY observed_at",
+                    (row["job_key"],),
+                ).fetchall()
+                result.append(
+                    TelemetryTimeline(
+                        TelemetryJob(**dict(row)),
+                        tuple(_sample_from_row(sample) for sample in samples),
+                    )
+                )
+        return tuple(result)
+    except (OSError, sqlite3.DatabaseError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        LOGGER.warning("Cannot read completed telemetry timelines: %s", type(exc).__name__)
+        return ()
+
 
 def _sample_from_row(row: sqlite3.Row) -> TelemetrySample:
     conditions = json.loads(row["ace_conditions_json"]) if row["ace_conditions_json"] else []

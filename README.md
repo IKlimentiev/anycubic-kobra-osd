@@ -31,7 +31,8 @@
 
 - LAN-телеметрия и Anycubic Cloud с MQTT-обновлениями, если они доступны для
   выбранного типа токена; API polling остаётся резервом;
-- прогресс, ETA, имя файла, слои, температура сопла и стола, скорость и материал;
+- прогресс, ETA принтера и отдельный диапазонный прогноз OSD после нескольких
+  свежих точек, имя файла, слои, температура сопла и стола, скорость и материал;
 - состояние ACE и слотов филамента, если эти данные передаёт принтер;
 - путь филамента ACEPRO через RDM и датчик головки, если ACEPRO доступен по
   Moonraker на порту 7125;
@@ -285,6 +286,22 @@ Cloud-истории остаётся отдельным источником: �
 Срок телеметрии и предел базы настраиваются отдельно от итоговой истории:
 по умолчанию 30 дней и 32 МБ; доступны 7/30/90/365 дней или без очистки и
 лимит 8/16/32/64 МБ.
+
+Во время печати HUD может показать отдельный диапазон ETA, рассчитанный по
+наблюдаемому прогрессу; первая карточка по-прежнему подписана как оценка
+принтера. До достаточного числа точек, после резкого изменения скорости, при
+смене слоя и отсутствии свежего прогресса собственная оценка скрывается.
+Подготовка не выдаётся за измеренную скорость, а на паузе диапазон помечается
+низкой уверенностью. Команда `--eta-replay` без окна читает только завершённые
+локальные хронологии и выводит агрегированные покрытие и ошибку без имён заданий
+или идентификаторов:
+
+```bash
+.venv/bin/kobra-osd --eta-replay
+```
+
+Если завершённых хронологий ещё нет, метрики выводятся как `null`; записи истории
+заданий не дают прогресса задним числом.
 
 Экспортируйте записи в CSV без запуска окна OSD:
 
@@ -844,7 +861,8 @@ history entries are demonstration data.
 
 - LAN telemetry and Anycubic Cloud telemetry with MQTT updates when the selected
   authentication mode supports them; API polling remains the fallback;
-- print progress, ETA, job name, layers, nozzle and bed temperatures, speed, and material;
+- print progress, printer ETA and a separate OSD range estimate after enough
+  fresh observations, job name, layers, nozzle and bed temperatures, speed, and material;
 - ACE status and filament slots when reported by the printer;
 - optional ACEPRO filament path from Moonraker, using its saved filament position
   and configured RDM/toolhead sensors;
@@ -1037,6 +1055,22 @@ printer/job keys without IP addresses or task IDs and is included in personal
 data backups. Telemetry retention and its database limit are independent from
 summary history: defaults are 30 days and 32 MB, with 7/30/90/365 days or no
 automatic cleanup and 8/16/32/64 MB limits.
+
+During a print, the HUD may show a separate ETA range computed from observed
+progress; the first metric card remains explicitly labelled as the printer's
+estimate. The OSD estimate stays hidden until enough points are available, after
+a sharp speed change, after a layer transition, or when recent progress is
+missing. Preparation is not treated as measured print speed, and a paused range
+is marked low confidence. Run `--eta-replay` without opening the window to read
+completed local telemetry timelines and print aggregate coverage/error metrics
+without job names or identifiers:
+
+```bash
+.venv/bin/kobra-osd --eta-replay
+```
+
+Metrics are `null` until completed timelines exist; summary history cannot
+reconstruct past progress.
 
 Export the records to CSV without opening the OSD window:
 
