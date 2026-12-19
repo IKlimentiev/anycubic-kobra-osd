@@ -41,6 +41,12 @@ from material_drying import (
     reminder_path,
 )
 from material_usage_import import IMPORT_VERSION, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS
+from print_annotations import (
+    ANNOTATION_SCHEMA_VERSION,
+    PrintAnnotationStore,
+    validate_annotation_database_bytes,
+    validate_photo_data,
+)
 from print_history import (
     HISTORY_DB_SCHEMA_VERSION,
     HISTORY_VERSION,
@@ -63,9 +69,11 @@ MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 MAX_JSON_BYTES = 8 * 1024 * 1024
 MAX_ENTRY_BYTES = 64 * 1024 * 1024
 PRINTER_HISTORY_NAME = re.compile(r"print-history-[0-9a-f]{12}\.(?:sqlite3|json)\Z")
+ANNOTATION_PHOTO_ARCHIVE = re.compile(r"photos/[0-9a-f]{64}/[0-9a-f]{64}/[0-9a-f]{32}\.(?:jpg|png)\Z")
 COMPONENTS = (
     "settings",
     "history",
+    "annotations",
     "spool_ledger",
     "drying_profiles",
     "drying_reminders",
@@ -74,6 +82,7 @@ COMPONENTS = (
 _COMPONENT_SCHEMA = {
     "settings": SETTINGS_VERSION,
     "history": HISTORY_VERSION,
+    "annotations": ANNOTATION_SCHEMA_VERSION,
     "spool_ledger": INVENTORY_VERSION,
     "drying_profiles": PROFILE_VERSION,
     "drying_reminders": REMINDER_VERSION,
@@ -624,6 +633,18 @@ def _validate_path_payload(archive_path: str, data: bytes, *, legacy: bool = Fal
         normalized = _printer_profiles_bytes(data)
         if normalized != data:
             raise ArchiveError("printer-profiles.json is not in the safe canonical format")
+    elif archive_path == "annotations/print-annotations.sqlite3":
+        try:
+            validate_annotation_database_bytes(data)
+        except ValueError as exc:
+            raise ArchiveError(f"print-annotations.sqlite3 is invalid: {exc}") from exc
+    elif archive_path.startswith("annotations/photos/"):
+        try:
+            extension, _media_type, _width, _height = validate_photo_data(data)
+        except ValueError as exc:
+            raise ArchiveError(f"photo attachment is invalid: {exc}") from exc
+        if PurePosixPath(archive_path).suffix != f".{extension}":
+            raise ArchiveError("photo attachment extension does not match its format")
     elif archive_path == "history/telemetry-timeline.sqlite3":
         with tempfile.TemporaryDirectory(prefix="kobra-archive-check-") as directory:
             target = Path(directory) / "telemetry-timeline.sqlite3"
@@ -674,6 +695,8 @@ def _entry_component(archive_path: str) -> str:
         return "settings"
     if archive_path.startswith("history/"):
         return "history"
+    if archive_path.startswith("annotations/"):
+        return "annotations"
     if archive_path.startswith("spools/"):
         return "spool_ledger"
     if archive_path == "drying/filament-drying-profiles.json":
@@ -693,6 +716,11 @@ def _allowed_archive_path(value: str) -> bool:
         return False
     if value in {"settings/settings.json", "settings/printer-profiles.json"}:
         return True
+    if value == "annotations/print-annotations.sqlite3":
+        return True
+    if value.startswith("annotations/"):
+        relative = PurePosixPath(value).relative_to("annotations").as_posix()
+        return ANNOTATION_PHOTO_ARCHIVE.fullmatch(relative) is not None
     if value in {
         "history/print-history.sqlite3",
         "history/telemetry-timeline.sqlite3",
@@ -764,7 +792,7 @@ def _make_spool_database(inventory: Mapping[str, Any], catalog: Mapping[str, Any
         return path.read_bytes()
 
 
-def _current_entries(paths: ArchivePaths) -> dict[str, tuple[str, bytes]]:
+def _current_entries(paths: ArchivePaths, *, include_annotations: bool = False) -> dict[str, tuple[str, bytes]]:
     data_dir = paths.data_dir
     settings_raw = _read_optional(paths.config_dir / "settings.json", _default_settings(), limit=MAX_JSON_BYTES)
     settings_data = _settings_bytes(settings_raw, allow_legacy=True)
@@ -873,6 +901,40 @@ def _current_entries(paths: ArchivePaths) -> dict[str, tuple[str, bytes]]:
             _history_json(_history_records(legacy, allow_unversioned=True)),
         )
 
+    if include_annotations:
+        annotation_path = data_dir / "print-annotations.sqlite3"
+        if annotation_path.is_symlink():
+            raise ArchiveError("refusing to archive a symbolic link: print-annotations.sqlite3")
+        if annotation_path.exists():
+            annotation_database = _sqlite_snapshot(annotation_path, empty_kind="annotations")
+        else:
+            with tempfile.TemporaryDirectory(prefix="kobra-annotations-build-") as directory:
+                empty_path = Path(directory) / "print-annotations.sqlite3"
+                PrintAnnotationStore("archive", path=empty_path, photos_dir=Path(directory) / "photos")
+                annotation_database = empty_path.read_bytes()
+        try:
+            photo_references = validate_annotation_database_bytes(annotation_database)
+        except ValueError as exc:
+            raise ArchiveError(f"print-annotations.sqlite3 is invalid: {exc}") from exc
+        entries["annotations/print-annotations.sqlite3"] = ("annotations", annotation_database)
+        attachment_root = data_dir / "print-attachments"
+        if attachment_root.is_symlink():
+            raise ArchiveError("refusing to archive a symbolic-link photo directory")
+        for relative_path, expected_size in sorted(photo_references.items()):
+            photo_path = attachment_root / relative_path
+            if any(
+                parent.is_symlink()
+                for parent in (photo_path, *photo_path.parents)
+                if parent == attachment_root or attachment_root in parent.parents
+            ):
+                raise ArchiveError("refusing to archive a symbolic-link photo path")
+            if not photo_path.is_file():
+                raise ArchiveError(f"photo attachment is missing: {Path(relative_path).name}")
+            contents = photo_path.read_bytes()
+            if len(contents) != expected_size:
+                raise ArchiveError(f"photo attachment has an unexpected size: {Path(relative_path).name}")
+            entries[f"annotations/{relative_path}"] = ("annotations", contents)
+
     for archive_path, (_component, contents) in entries.items():
         if len(contents) > MAX_ENTRY_BYTES:
             raise ArchiveError(f"{PurePosixPath(archive_path).name} exceeds the supported archive size")
@@ -880,7 +942,12 @@ def _current_entries(paths: ArchivePaths) -> dict[str, tuple[str, bytes]]:
     return entries
 
 
-def create_archive(destination: Path, *, paths: ArchivePaths | None = None) -> Path:
+def create_archive(
+    destination: Path,
+    *,
+    paths: ArchivePaths | None = None,
+    include_annotations: bool = False,
+) -> Path:
     """Create an owner-only ZIP archive using consistent SQLite snapshots."""
     roots = paths or ArchivePaths.default()
     destination = destination.expanduser()
@@ -889,7 +956,7 @@ def create_archive(destination: Path, *, paths: ArchivePaths | None = None) -> P
     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     if destination.exists() and destination.is_dir():
         raise ArchiveError("backup destination must be a file")
-    entries = _current_entries(roots)
+    entries = _current_entries(roots, include_annotations=include_annotations)
     total = sum(len(contents) for _component, contents in entries.values())
     if total > MAX_ARCHIVE_BYTES:
         raise ArchiveError("personal data exceeds the supported archive size")
@@ -1035,6 +1102,20 @@ def _read_archive_entries(archive_path: Path) -> tuple[int, str | None, dict[str
         files[path] = contents[path]
     if declared_paths != set(contents):
         raise ArchiveError("archive includes files not listed in its manifest")
+    annotation_database = files.get("annotations/print-annotations.sqlite3")
+    annotation_photos = {path for path in files if path.startswith("annotations/photos/")}
+    if annotation_database is None and annotation_photos:
+        raise ArchiveError("photo attachments are missing their annotation database")
+    if annotation_database is not None:
+        try:
+            photo_references = validate_annotation_database_bytes(annotation_database)
+        except ValueError as exc:
+            raise ArchiveError(f"print-annotations.sqlite3 is invalid: {exc}") from exc
+        expected_photos = {f"annotations/{relative_path}": size for relative_path, size in photo_references.items()}
+        if set(expected_photos) != annotation_photos or any(
+            len(files[path]) != size for path, size in expected_photos.items()
+        ):
+            raise ArchiveError("photo attachments do not match the annotation database")
     required = {
         "settings/settings.json",
         "history/print-history.sqlite3",
@@ -1110,6 +1191,11 @@ def _target_for_archive_path(archive_path: str, roots: ArchivePaths) -> Path:
         return roots.config_dir / "settings.json"
     if archive_path == "settings/printer-profiles.json":
         return roots.config_dir / "printer-profiles.json"
+    if archive_path == "annotations/print-annotations.sqlite3":
+        return roots.data_dir / "print-annotations.sqlite3"
+    if archive_path.startswith("annotations/photos/"):
+        relative = PurePosixPath(archive_path).relative_to("annotations/photos")
+        return roots.data_dir / "print-attachments" / "photos" / Path(*relative.parts)
     if archive_path == "history/print-history.sqlite3" or archive_path == "history/print-history.json":
         return roots.data_dir / name
     if archive_path == "history/telemetry-timeline.sqlite3":
@@ -1138,6 +1224,20 @@ def _known_targets(component: str, roots: ArchivePaths) -> set[Path]:
         for path in roots.data_dir.glob("print-history-*.*"):
             if PRINTER_HISTORY_NAME.fullmatch(path.name):
                 targets.add(path)
+        return targets
+    if component == "annotations":
+        targets = {roots.data_dir / "print-annotations.sqlite3"}
+        attachment_root = roots.data_dir / "print-attachments"
+        if attachment_root.is_symlink():
+            raise ArchiveError("refusing to restore through a symbolic-link photo directory")
+        if attachment_root.exists():
+            for path in attachment_root.rglob("*"):
+                if path.is_symlink():
+                    raise ArchiveError("refusing to restore through a symbolic-link photo path")
+                if path.is_file():
+                    relative = Path(path.relative_to(attachment_root)).as_posix()
+                    if ANNOTATION_PHOTO_ARCHIVE.fullmatch(relative):
+                        targets.add(path)
         return targets
     filenames = {
         "spool_ledger": ("spool-ledger.sqlite3", "spool-inventory.json", "spool-catalog.json"),
@@ -1251,6 +1351,11 @@ def _snapshot_bytes(path: Path, destination: Path) -> None:
 def _snapshot_target_name(target: Path, roots: ArchivePaths) -> str:
     if target == roots.config_dir / "settings.json":
         return "settings/settings.json"
+    if target == roots.data_dir / "print-annotations.sqlite3":
+        return "annotations/print-annotations.sqlite3"
+    attachment_root = roots.data_dir / "print-attachments"
+    if target.is_relative_to(attachment_root):
+        return f"annotations/{target.relative_to(attachment_root).as_posix()}"
     return f"data/{target.name}"
 
 

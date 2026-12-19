@@ -7,7 +7,9 @@ import hashlib
 from pathlib import Path
 import sqlite3
 import stat
+import struct
 import zipfile
+import zlib
 
 import pytest
 
@@ -20,6 +22,7 @@ from data_archive import (
     restore_archive,
 )
 from local_store import read_document, write_document
+from print_annotations import PrintAnnotationStore
 from print_history import PrintHistoryStore, PrintRecord
 from printer_profiles import load_saved_printer_profiles, save_named_printer_profile, save_saved_printer_profiles
 from telemetry_timeline import TelemetrySample, TelemetryTimelineStore, TimelineFinish, TimelineUpdate
@@ -49,6 +52,15 @@ def _record(record_id: str, job: str) -> PrintRecord:
         material_usage_unit="g",
         printer="Kobra S1",
     )
+
+
+def _png() -> bytes:
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF)
+
+    header = struct.pack(">IIBBBBB", 2, 2, 8, 6, 0, 0, 0)
+    raw = b"\x00\xff\x00\x00\xff\xff\x00\x00\xff\x00\xff\x00\x00\xff\xff\x00\x00\xff"
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
 
 
 def _usage_import(*, include_printer: bool = True) -> dict[str, str]:
@@ -235,6 +247,41 @@ def test_settings_backup_includes_private_token_free_named_printer_profiles(tmp_
     restore_archive(archive_path, components=("settings",), paths=roots)
 
     assert load_saved_printer_profiles(roots.config_dir / "printer-profiles.json") == profiles
+
+
+def test_job_annotations_are_exported_only_when_selected_and_restore_separately(tmp_path: Path) -> None:
+    roots = _roots(tmp_path)
+    history = PrintHistoryStore(path=roots.data_dir / "print-history.sqlite3")
+    history.add(_record("cloud-project-1", "gear-cover.gcode"))
+    photo = tmp_path / "result.png"
+    photo.write_bytes(_png())
+    annotations = PrintAnnotationStore(
+        "cloud:42",
+        path=roots.data_dir / "print-annotations.sqlite3",
+        photos_dir=roots.data_dir / "print-attachments",
+    )
+    annotations.update("cloud-project-1", note="Clean top surface", tags="PLA, repeatable", add_photos=(photo,))
+
+    standard_archive = create_archive(tmp_path / "standard.zip", paths=roots)
+    assert "annotations" not in inspect_archive(standard_archive, paths=roots).component_keys
+    with zipfile.ZipFile(standard_archive) as archive:
+        assert not any(name.startswith("annotations/") for name in archive.namelist())
+
+    selected_archive = create_archive(tmp_path / "with-journal.zip", paths=roots, include_annotations=True)
+    inspection = inspect_archive(selected_archive, paths=roots)
+    assert "annotations" in inspection.component_keys
+    assert len([name for name in inspection.files if name.startswith("annotations/")]) == 2
+    annotations.update("cloud-project-1", note="Changed", tags=())
+    restored = restore_archive(selected_archive, components=("annotations",), paths=roots)
+    restored_annotation = annotations.get("cloud-project-1")
+
+    assert restored.components == ("annotations",)
+    assert restored_annotation.note == "Clean top surface"
+    assert restored_annotation.tags == ("PLA", "repeatable")
+    assert len(restored_annotation.photos) == 1
+    restored_photo = roots.data_dir / "print-attachments" / restored_annotation.photos[0].relative_path
+    assert restored_photo.read_bytes() == _png()
+    assert not restored_photo.samefile(photo)
 
 
 def test_legacy_json_archive_is_normalized_and_cloud_secrets_are_dropped(tmp_path: Path) -> None:

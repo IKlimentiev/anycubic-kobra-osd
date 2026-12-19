@@ -73,6 +73,7 @@ from print_history import (
     PrintHistoryTracker,
     PrintRecord,
 )
+from print_annotations import PrintAnnotationStore, annotation_database_path, attachment_root
 from printer_session import PrinterSession
 from printer_profiles import load_saved_printer_profiles, save_named_printer_profile, save_saved_printer_profiles
 from redaction import SLICER_TOKEN_PATTERN, redact_message
@@ -926,13 +927,17 @@ class GtkSettingsDialog:
         dialog.add_filter(file_filter)
         dialog.set_do_overwrite_confirmation(True)
         dialog.set_current_name(f"kobra-osd-backup-{datetime.now().astimezone():%Y-%m-%d}.zip")
+        include_annotations = self.Gtk.CheckButton(label=self.text["data_include_annotations"])
+        include_annotations.set_active(False)
+        include_annotations.get_accessible().set_name(self.text["data_include_annotations"])
+        dialog.set_extra_widget(include_annotations)
         destination = None
         error_message = None
         try:
             if dialog.run() == self.Gtk.ResponseType.ACCEPT:
                 filename = dialog.get_filename()
                 if filename:
-                    destination = create_archive(Path(filename))
+                    destination = create_archive(Path(filename), include_annotations=include_annotations.get_active())
         except (ArchiveError, OSError) as exc:
             error_message = str(exc)
         finally:
@@ -1493,6 +1498,8 @@ class GtkOSD:
         *,
         history_path: Path | None = None,
         telemetry_path: Path | None = None,
+        annotation_path: Path | None = None,
+        attachment_dir: Path | None = None,
         launcher_progress: Any = _AUTO_LAUNCHER_PROGRESS,
         start_hidden: bool = False,
         fleet_managed: bool = False,
@@ -1601,6 +1608,18 @@ class GtkOSD:
             retention_days=getattr(args, "telemetry_retention_days", 30),
             max_mb=getattr(args, "telemetry_max_mb", 32),
         )
+        self.annotation_store = PrintAnnotationStore(
+            self._printer_storage_scope(),
+            path=annotation_path
+            or (
+                history_path.parent / "print-annotations.sqlite3"
+                if history_path is not None
+                else annotation_database_path()
+            ),
+            photos_dir=attachment_dir
+            or (history_path.parent / "print-attachments" if history_path is not None else attachment_root()),
+        )
+        self.annotation_store.prune(record.record_id for record in self.history_store.records)
         self.history_tracker = PrintHistoryTracker(
             assignment_provider=lambda: spool_assignment_snapshot(printer_key=self._printer_storage_scope()),
             checkpoint=self.history_store.active_session_checkpoint(),
@@ -2335,6 +2354,11 @@ class GtkOSD:
             except (OSError, sqlite3.DatabaseError, ValueError) as exc:
                 LOGGER.warning("Cannot save print session state: %s", type(exc).__name__)
                 continue
+            if completed_print is not None:
+                try:
+                    self.annotation_store.prune(record.record_id for record in self.history_store.records)
+                except (OSError, sqlite3.DatabaseError, ValueError) as exc:
+                    LOGGER.warning("Cannot prune expired print annotations: %s", type(exc).__name__)
             if completed_print is not None and completed_print.outcome != "interrupted":
                 try:
                     observe_print(completed_print, printer_key=self._printer_storage_scope())
@@ -4451,6 +4475,7 @@ class GtkOSD:
         logging.getLogger().setLevel(getattr(logging, self.args.log_level))
         save_settings({key: getattr(self.args, key, None) for key in CONFIG_KEYS})
         self.history_store.set_retention(self.args.history_retention_days)
+        self.annotation_store.prune(record.record_id for record in self.history_store.records)
         self.telemetry_store.set_limits(
             retention_days=self.args.telemetry_retention_days,
             max_mb=self.args.telemetry_max_mb,

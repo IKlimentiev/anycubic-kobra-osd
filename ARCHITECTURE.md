@@ -13,6 +13,7 @@ cli.py: parse arguments, run non-GUI actions, assemble runtime profiles
         │           │     └── domain.Snapshot → очередь GTK
         │           └── CameraStream → PPM-кадр → очередь GTK
         ├── PrintHistoryTracker → PrintHistoryStore (локальная SQLite)
+        ├── PrintAnnotationStore → print-annotations.sqlite3 + print-attachments/
         └── TelemetryTimelineTracker → telemetry-timeline.sqlite3
 
 CLI actions: cloud_history.py, support_bundle.py, printer_discovery.py,
@@ -37,6 +38,10 @@ GTK — единственный frontend приложения.
   исход, idle или смена задания дают явную запись `interrupted`. У этой записи нет
   финального расхода и физического spool ID; имя файла не используется как
   доказательство совпадения после рестарта;
+- `print_annotations.py` хранит личные заметки и теги отдельно от телеметрии,
+  а JPEG/PNG-копии — в owner-private каталоге. Ключ включает хэш области
+  принтера и `record_id`; ограничены число фото, размер файла и общий объём.
+  Истечение/очистка истории удаляет относящиеся к ней заметки и вложения;
 - `telemetry_timeline.py` записывает нормализованную точку примерно раз в
   30 секунд активной подключённой печати в отдельную owner-only SQLite-базу.
   Ключи принтера и задания хэшируются, IP и task ID не сохраняются. Значения,
@@ -130,8 +135,9 @@ GTK — единственный frontend приложения.
   OSD; групповых команд нет. Каталог катушек и напоминания обслуживания
   используют отдельную область хранения LAN IP или Cloud printer ID;
 - `data_archive.py` включает файл профилей в раздел настроек резервной копии и
-  проверяет его схему при восстановлении; токены остаются в общих настройках и
-  не попадают в архив как часть профиля;
+  проверяет его схему при восстановлении; заметки и фото относятся к отдельному
+  компоненту `annotations`, который архивируется только по явному выбору.
+  Токены остаются в общих настройках и не попадают в архив как часть профиля;
 - `cli.py` содержит parser, командные действия и bootstrap. Console entry point
   запускает read-only CLI без импорта frontend; GTK-зависимости загружаются
   лениво только для запуска окон;

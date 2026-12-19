@@ -45,6 +45,7 @@ class OperationsContractTests(unittest.TestCase):
             "gtk_record_views",
             "gtk_fleet_overview",
             "kobra_osd",
+            "print_annotations",
             "printer_files",
             "printer_profiles",
             "printer_session",

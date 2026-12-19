@@ -212,6 +212,14 @@ D-Bus. В обычной оболочке GNOME без расширения пр
 Удаление профиля оставляет историю на диске. Общий экран только наблюдает и не
 отправляет групповые команды.
 
+В карточке задания кнопка «Заметки» открывает личный журнал: заметка и до 12
+тегов хранятся отдельно от телеметрии; можно приложить до трёх PNG/JPEG-фото
+размером до 4 МБ каждое. Файлы копируются в закрытый каталог приложения;
+предел — 200 фото и 128 МБ суммарно. При очистке или удержании истории журнал и
+фото удаляются вместе с соответствующей записью. В резервную копию журнал и
+фото попадают только если при создании архива отдельно включить этот пункт;
+при восстановлении это самостоятельный раздел.
+
 В **Дополнительно → Личные данные** можно создать закрытый ZIP-архив или
 восстановить выбранные разделы. Перед записью приложение проверяет архив и
 показывает, какие файлы будут заменены или удалены; затем сохраняет локальный
@@ -1231,6 +1239,13 @@ are stored in `~/.config/kobra-osd/printer-profiles.json`; each printer has its
 own history, while spool assignments and low-spool alerts are scoped per printer.
 Removing a profile keeps its history on disk. The overview is read-only and sends
 no group commands.
+
+Each print-history card has a **Journal** action for a private note, up to 12
+tags, and up to three PNG/JPEG result photos (4 MiB each). The app copies photos
+into its owner-private data directory, with a total limit of 200 photos and
+128 MiB. Clearing or retaining history also removes the matching journal and
+photos. The backup chooser excludes this journal by default; select **Include
+job notes, tags, and photos** to export it. It is a separate restore section.
 
 Enter the remaining filament weight without the empty spool. For LAN prints,
 provide the material density from its packaging or data sheet; the OSD converts

@@ -102,6 +102,7 @@ py-modules = [
     "material_usage_import",
     "material_drying",
     "observability",
+    "print_annotations",
     "print_history",
     "printer_files",
     "printer_discovery",

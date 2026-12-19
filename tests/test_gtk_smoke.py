@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 from domain import AceBoxDetail, Snapshot
 from localization import UI_TEXT
+from print_history import PrintRecord
 
 
 class GtkSmokeTests(unittest.TestCase):
@@ -85,8 +86,29 @@ class GtkSmokeTests(unittest.TestCase):
                 settings._mode_buttons["lan"].clicked()
                 self.assertEqual(settings._vars["mode"], "lan")
                 settings.close()
+                app.history_store.add(
+                    PrintRecord(
+                        record_id="gtk-journal-fixture",
+                        job="Owner journal fixture",
+                        outcome="completed",
+                        completed_at="2026-12-19T10:00:00+00:00",
+                    )
+                )
+                app.annotation_store.update("gtk-journal-fixture", note="Clean surface", tags="PLA, repeat")
                 history = GtkPrintHistory(app)
                 self.assertFalse(history.chart_expander.get_expanded())
+                row = history.listbox.get_children()[0]
+                card = row.get_child()
+                journal_button = next(
+                    child for child in card.get_children() if isinstance(child, Gtk.Button) and child.get_label()
+                )
+                self.assertEqual(journal_button.get_label(), UI_TEXT[language]["history_journal_edit"])
+                self.assertTrue(
+                    any(
+                        isinstance(child, Gtk.Label) and "Clean surface" in child.get_text()
+                        for child in card.get_children()
+                    )
+                )
                 history.chart_expander.set_expanded(True)
                 self.assertTrue(history.chart_expander.get_expanded())
                 history.window.destroy()
@@ -105,10 +127,10 @@ class GtkSmokeTests(unittest.TestCase):
         except (ImportError, ModuleNotFoundError, RuntimeError) as exc:
             self.skipTest(f"GTK runtime is unavailable: {exc}")
 
-        with patch.object(GtkOSD, "_start_workers", lambda _self: None):
+        with TemporaryDirectory() as directory, patch.object(GtkOSD, "_start_workers", lambda _self: None):
             args = self._args("en")
             args.camera = True
-            app = GtkOSD(args)
+            app = GtkOSD(args, history_path=Path(directory) / "history.sqlite3")
             app.snapshot = Snapshot(
                 connected=True,
                 status="PRINTING",

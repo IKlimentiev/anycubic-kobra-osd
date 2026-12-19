@@ -5,12 +5,14 @@ from __future__ import annotations
 import logging
 import math
 import re
+import sqlite3
 import webbrowser
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable
 
 from domain import format_telemetry_details
+from print_annotations import MAX_PHOTO_BYTES, MAX_PHOTOS_PER_RECORD, validate_photo_data
 from print_history import PrintRecord, export_history_csv, filter_history_records, summarize_history
 from spool_catalog import (
     add_spool,
@@ -911,6 +913,7 @@ class GtkPrintHistory:
         selected = self._selected_records(all_records)
         records = selected or ()
         self._filtered_records = records
+        annotations = self.owner.annotation_store.get_many(record.record_id for record in records)
         timeline_record_ids = self.owner.telemetry_store.sampled_record_ids(record.record_id for record in records)
         if selected is not None:
             self.filter_count.set_text(
@@ -1028,6 +1031,31 @@ class GtkPrintHistory:
             label.set_hexpand(True)
             label.get_style_context().add_class("kobra-detail-text")
             card.pack_start(label, False, False, 0)
+            annotation = annotations.get(record.record_id)
+            if annotation is not None and (annotation.note or annotation.tags or annotation.photos):
+                parts = []
+                if annotation.note:
+                    note = annotation.note
+                    parts.append(note[:180] + ("…" if len(note) > 180 else ""))
+                if annotation.tags:
+                    parts.append(" · ".join(f"#{tag}" for tag in annotation.tags))
+                if annotation.photos:
+                    photo_count_key = (
+                        "history_journal_photo_count_one"
+                        if len(annotation.photos) == 1
+                        else "history_journal_photo_count_many"
+                    )
+                    parts.append(self.owner.labels[photo_count_key].format(count=len(annotation.photos)))
+                owner_note = self.Gtk.Label(label=" · ".join(parts), xalign=0, yalign=0)
+                owner_note.set_line_wrap(True)
+                owner_note.set_line_wrap_mode(self.owner.Pango.WrapMode.WORD_CHAR)
+                owner_note.get_style_context().add_class("kobra-muted")
+                card.pack_start(owner_note, False, False, 0)
+            journal_button = self.Gtk.Button(label=self.owner.labels["history_journal_edit"])
+            journal_button.set_halign(self.Gtk.Align.START)
+            journal_button.get_style_context().add_class("kobra-secondary")
+            journal_button.connect("clicked", self._edit_annotation, record)
+            card.pack_start(journal_button, False, False, 0)
             if record.record_id in timeline_record_ids:
                 timeline_button = self.Gtk.Button(label=self.owner.labels["history_timeline_open"])
                 timeline_button.set_halign(self.Gtk.Align.START)
@@ -1055,6 +1083,192 @@ class GtkPrintHistory:
         if existing is not None:
             existing.window.destroy()
         GtkTelemetryTimeline(self.owner, record)
+
+    def _edit_annotation(self, _button: Any, record: PrintRecord) -> None:
+        existing = self.owner.annotation_store.get(record.record_id)
+        dialog = self.Gtk.Dialog(
+            title=self.owner.labels["history_journal_title"],
+            transient_for=self.window,
+            modal=True,
+        )
+        dialog.set_default_size(620, 560)
+        dialog.add_button(self.owner.labels["history_close"], self.Gtk.ResponseType.CANCEL)
+        dialog.add_button(self.owner.labels["history_journal_save"], self.Gtk.ResponseType.OK)
+        add_photo_response = 1001
+        dialog.add_button(self.owner.labels["history_journal_add_photo"], add_photo_response)
+        content = dialog.get_content_area()
+        content.set_spacing(8)
+        content.set_border_width(14)
+
+        title = self.Gtk.Label(label=record.job, xalign=0)
+        title.set_line_wrap(True)
+        title.get_style_context().add_class("kobra-section")
+        content.pack_start(title, False, False, 0)
+        note_label = self.Gtk.Label(label=self.owner.labels["history_journal_note"], xalign=0)
+        content.pack_start(note_label, False, False, 0)
+        note_view = self.Gtk.TextView()
+        note_view.set_wrap_mode(self.owner.Gtk.WrapMode.WORD_CHAR)
+        note_view.get_buffer().set_text(existing.note)
+        note_scroll = self.Gtk.ScrolledWindow()
+        note_scroll.set_policy(self.Gtk.PolicyType.NEVER, self.Gtk.PolicyType.AUTOMATIC)
+        note_scroll.set_size_request(-1, 120)
+        note_scroll.add(note_view)
+        content.pack_start(note_scroll, True, True, 0)
+        tags_label = self.Gtk.Label(label=self.owner.labels["history_journal_tags"], xalign=0)
+        content.pack_start(tags_label, False, False, 0)
+        tags_entry = self.Gtk.Entry()
+        tags_entry.set_text(", ".join(existing.tags))
+        tags_entry.set_placeholder_text(self.owner.labels["history_journal_tags_hint"])
+        content.pack_start(tags_entry, False, False, 0)
+
+        photo_count_label = self.Gtk.Label(xalign=0)
+        photo_count_label.get_style_context().add_class("kobra-muted")
+        content.pack_start(photo_count_label, False, False, 0)
+        photo_scroll = self.Gtk.ScrolledWindow()
+        photo_scroll.set_policy(self.Gtk.PolicyType.NEVER, self.Gtk.PolicyType.AUTOMATIC)
+        photo_scroll.set_size_request(-1, 190)
+        photo_box = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
+        photo_scroll.add(photo_box)
+        content.pack_start(photo_scroll, False, True, 0)
+        status = self.Gtk.Label(xalign=0)
+        status.set_line_wrap(True)
+        status.get_style_context().add_class("kobra-muted")
+        content.pack_start(status, False, False, 0)
+
+        pending_add: list[Path] = []
+        pending_remove: set[str] = set()
+
+        def display_photo(path: Path | None, label: str, remove: Callable[[], None]) -> Any:
+            row = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+            image = self.Gtk.Image()
+            try:
+                if path is None:
+                    raise ValueError("unsafe photo path")
+                pixbuf = self.owner.GdkPixbuf.Pixbuf.new_from_file_at_scale(str(path), 112, 80, True)
+                image.set_from_pixbuf(pixbuf)
+            except Exception:
+                image.set_from_icon_name("image-x-generic", self.Gtk.IconSize.DIALOG)
+            image.get_accessible().set_name(label)
+            image.set_size_request(112, 80)
+            row.pack_start(image, False, False, 0)
+            name = self.Gtk.Label(label=label, xalign=0)
+            name.set_ellipsize(self.owner.Pango.EllipsizeMode.MIDDLE)
+            name.set_hexpand(True)
+            row.pack_start(name, True, True, 0)
+            remove_button = self.Gtk.Button(label=self.owner.labels["history_journal_remove_photo"])
+            remove_button.get_style_context().add_class("kobra-link")
+            remove_button.get_accessible().set_name(self.owner.labels["history_journal_remove_photo"])
+            remove_button.connect("clicked", lambda *_args: remove())
+            row.pack_end(remove_button, False, False, 0)
+            return row
+
+        def render_photos() -> None:
+            for child in photo_box.get_children():
+                photo_box.remove(child)
+            for photo in existing.photos:
+                if photo.attachment_id in pending_remove:
+                    continue
+                try:
+                    photo_path = self.owner.annotation_store.photo_path(photo.relative_path)
+                except ValueError:
+                    photo_path = None
+                photo_box.pack_start(
+                    display_photo(
+                        photo_path,
+                        photo.display_name,
+                        lambda attachment_id=photo.attachment_id: (
+                            pending_remove.add(attachment_id),
+                            render_photos(),
+                        ),
+                    ),
+                    False,
+                    False,
+                    0,
+                )
+            for source in pending_add:
+                photo_box.pack_start(
+                    display_photo(
+                        source,
+                        source.name,
+                        lambda target=source: (pending_add.remove(target), render_photos()),
+                    ),
+                    False,
+                    False,
+                    0,
+                )
+            count = len(existing.photos) - len(pending_remove) + len(pending_add)
+            photo_count_label.set_text(
+                self.owner.labels["history_journal_photo_limit"].format(count=count, maximum=MAX_PHOTOS_PER_RECORD)
+            )
+            photo_box.show_all()
+
+        render_photos()
+        dialog.show_all()
+        while True:
+            response = dialog.run()
+            if response == add_photo_response:
+                chooser = self.Gtk.FileChooserDialog(
+                    title=self.owner.labels["history_journal_add_photo"],
+                    transient_for=dialog,
+                    action=self.Gtk.FileChooserAction.OPEN,
+                )
+                chooser.add_buttons(
+                    self.owner.labels["history_close"],
+                    self.Gtk.ResponseType.CANCEL,
+                    self.owner.labels["history_journal_add_photo"],
+                    self.Gtk.ResponseType.ACCEPT,
+                )
+                chooser.set_select_multiple(True)
+                image_filter = self.Gtk.FileFilter()
+                image_filter.set_name(self.owner.labels["history_journal_image_filter"])
+                image_filter.add_mime_type("image/jpeg")
+                image_filter.add_mime_type("image/png")
+                chooser.add_filter(image_filter)
+                try:
+                    if chooser.run() == self.Gtk.ResponseType.ACCEPT:
+                        for filename in chooser.get_filenames():
+                            source = Path(filename)
+                            with source.open("rb") as stream:
+                                image_data = stream.read(MAX_PHOTO_BYTES + 1)
+                            validate_photo_data(image_data)
+                            try:
+                                self.owner.GdkPixbuf.Pixbuf.new_from_file_at_scale(str(source), 112, 80, True)
+                            except Exception as exc:
+                                raise ValueError("photo cannot be decoded") from exc
+                            count = len(existing.photos) - len(pending_remove) + len(pending_add)
+                            if count >= MAX_PHOTOS_PER_RECORD:
+                                raise ValueError(
+                                    self.owner.labels["history_journal_photo_limit"].format(
+                                        count=count, maximum=MAX_PHOTOS_PER_RECORD
+                                    )
+                                )
+                            pending_add.append(source)
+                        status.set_text("")
+                        render_photos()
+                except (OSError, sqlite3.Error, ValueError) as exc:
+                    status.set_text(self.owner.labels["history_journal_error"].format(message=str(exc)))
+                finally:
+                    chooser.destroy()
+                dialog.show_all()
+                continue
+            if response == self.Gtk.ResponseType.OK:
+                start, end = note_view.get_buffer().get_bounds()
+                note = note_view.get_buffer().get_text(start, end, True)
+                try:
+                    self.owner.annotation_store.update(
+                        record.record_id,
+                        note=note,
+                        tags=tags_entry.get_text(),
+                        add_photos=pending_add,
+                        remove_attachment_ids=pending_remove,
+                    )
+                except (OSError, sqlite3.Error, ValueError) as exc:
+                    status.set_text(self.owner.labels["history_journal_error"].format(message=str(exc)))
+                    dialog.show_all()
+                    continue
+                self.refresh()
+            break
+        dialog.destroy()
 
     def _draw_history_spools(self, area: Any, cr: Any) -> bool:
         width = area.get_allocated_width()
@@ -1278,7 +1492,8 @@ class GtkPrintHistory:
             try:
                 self.owner.history_store.clear()
                 self.owner.telemetry_store.clear()
-            except OSError as exc:
+                self.owner.annotation_store.prune(())
+            except (OSError, sqlite3.Error, ValueError) as exc:
                 LOGGER.warning("Cannot clear print history: %s", exc)
             self.refresh()
 
