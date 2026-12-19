@@ -5,12 +5,20 @@ from __future__ import annotations
 import json
 import hashlib
 from pathlib import Path
+import sqlite3
 import stat
 import zipfile
 
 import pytest
 
-from data_archive import ArchiveError, ArchivePaths, create_archive, inspect_archive, restore_archive
+from data_archive import (
+    ArchiveError,
+    ArchivePaths,
+    _validate_spool_sqlite,
+    create_archive,
+    inspect_archive,
+    restore_archive,
+)
 from local_store import read_document, write_document
 from print_history import PrintHistoryStore, PrintRecord
 
@@ -221,3 +229,18 @@ def test_corrupt_archive_is_rejected_before_any_target_changes(tmp_path: Path) -
     assert settings_path.read_bytes() == settings_before
     assert history_path.read_bytes() == history_before
     assert not (roots.data_dir / "restore-rollbacks").exists()
+
+
+def test_previous_document_table_spool_database_remains_a_valid_restore_source(tmp_path: Path) -> None:
+    path = tmp_path / "legacy-spool-ledger.sqlite3"
+    with sqlite3.connect(path) as connection:
+        connection.execute("CREATE TABLE documents (key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+        connection.executemany(
+            "INSERT INTO documents(key, payload) VALUES(?, ?)",
+            (
+                ("inventory", json.dumps({"version": 1, "slots": {}})),
+                ("catalog", json.dumps({"version": 1, "spools": {}, "assignments": {}, "events": []})),
+            ),
+        )
+
+    _validate_spool_sqlite(path)

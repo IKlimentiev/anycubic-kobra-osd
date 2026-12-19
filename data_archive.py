@@ -21,6 +21,15 @@ from typing import Any, Mapping
 from urllib.parse import parse_qsl, urlsplit
 
 from config import SETTINGS_VERSION, config_path, migrate_settings, normalize_settings
+from local_store import (
+    MAX_CATALOG_ASSIGNMENTS,
+    MAX_CATALOG_SPOOLS,
+    MAX_SPOOL_EVENTS,
+    MAX_SPOOL_SLOTS,
+    SPOOL_STORAGE_SCHEMA_VERSION,
+    create_spool_schema,
+    write_document,
+)
 from maintenance import MAINTENANCE_VERSION, maintenance_path
 from material_drying import (
     MAX_PROFILE_FILE_BYTES,
@@ -32,7 +41,7 @@ from material_drying import (
     reminder_path,
 )
 from material_usage_import import IMPORT_VERSION, MAX_IMPORT_BYTES, MAX_IMPORT_ROWS
-from print_history import HISTORY_VERSION, MAX_RECORDS, PrintRecord, history_path
+from print_history import HISTORY_DB_SCHEMA_VERSION, HISTORY_VERSION, MAX_RECORDS, PrintRecord, history_path
 from spool_inventory import INVENTORY_VERSION
 
 
@@ -303,6 +312,28 @@ def _validate_history_sqlite(path: Path) -> None:
             columns = {row[1] for row in connection.execute("PRAGMA table_info(print_history)").fetchall()}
             if not {"record_id", "completed_at", "payload"}.issubset(columns):
                 raise ArchiveError("print history database has an unsupported schema")
+            meta = dict(connection.execute("SELECT key, value FROM store_meta").fetchall())
+            schema_version = meta.get("history_schema_version")
+            if schema_version not in {None, "1", str(HISTORY_DB_SCHEMA_VERSION)}:
+                raise ArchiveError("print history database has an unsupported schema version")
+            indexed_columns = {
+                "completed_at_sort",
+                "outcome",
+                "printer",
+                "record_source",
+                "source_record_id",
+            }
+            if schema_version == str(HISTORY_DB_SCHEMA_VERSION) and not indexed_columns.issubset(columns):
+                raise ArchiveError("print history database is missing indexed columns")
+            if schema_version == str(HISTORY_DB_SCHEMA_VERSION):
+                indexes = {row[1] for row in connection.execute("PRAGMA index_list(print_history)")}
+                if not {
+                    "print_history_completed_at_sort",
+                    "print_history_outcome",
+                    "print_history_printer",
+                    "print_history_source",
+                }.issubset(indexes):
+                    raise ArchiveError("print history database is missing required indexes")
             rows = connection.execute("SELECT record_id, completed_at, payload FROM print_history").fetchall()
             if len(rows) > MAX_RECORDS:
                 raise ArchiveError("print history database contains too many records")
@@ -317,6 +348,24 @@ def _validate_history_sqlite(path: Path) -> None:
                     or normalized != raw_record
                 ):
                     raise ArchiveError("print history database contains an invalid record")
+                if schema_version == str(HISTORY_DB_SCHEMA_VERSION):
+                    completed = datetime.fromisoformat(record.completed_at)
+                    if completed.tzinfo is None:
+                        completed = completed.replace(tzinfo=UTC)
+                    expected_sort = completed.astimezone(UTC).isoformat(timespec="microseconds")
+                    indexed = connection.execute(
+                        "SELECT completed_at_sort, outcome, printer, record_source, source_record_id "
+                        "FROM print_history WHERE record_id = ?",
+                        (record_id,),
+                    ).fetchone()
+                    if indexed != (
+                        expected_sort,
+                        record.outcome,
+                        record.printer,
+                        record.record_source,
+                        record.source_record_id,
+                    ):
+                        raise ArchiveError("print history database index fields do not match their records")
     except ArchiveError:
         raise
     except (OSError, sqlite3.DatabaseError, TypeError, json.JSONDecodeError) as exc:
@@ -355,7 +404,7 @@ def _sqlite_snapshot(path: Path, *, empty_kind: str) -> bytes:
                 destination.execute("CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
                 destination.execute("INSERT INTO store_meta(key, value) VALUES('legacy_history_imported', '1')")
             elif empty_kind == "spool_ledger":
-                destination.execute("CREATE TABLE documents (key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+                create_spool_schema(destination)
             else:
                 raise ArchiveError("unknown SQLite backup kind")
             destination.commit()
@@ -374,15 +423,27 @@ def _validate_spool_json(data: bytes, *, kind: str) -> dict[str, Any]:
     if not isinstance(value, dict) or value.get("version") != INVENTORY_VERSION:
         raise ArchiveError(f"{label} has an unsupported schema")
     if kind == "inventory":
-        if set(value) != {"version", "slots"} or not isinstance(value.get("slots"), dict) or len(value["slots"]) > 2000:
+        if (
+            set(value) != {"version", "slots"}
+            or not isinstance(value.get("slots"), dict)
+            or len(value["slots"]) > MAX_SPOOL_SLOTS
+            or any(not isinstance(key, str) or not isinstance(slot, dict) for key, slot in value["slots"].items())
+        ):
             raise ArchiveError("spool-inventory.json has invalid slots")
     elif (
         set(value) != {"version", "spools", "assignments", "events"}
         or not isinstance(value.get("spools"), dict)
         or not isinstance(value.get("assignments"), dict)
         or not isinstance(value.get("events"), list)
-        or len(value["spools"]) > 5000
-        or len(value["events"]) > 100000
+        or len(value["spools"]) > MAX_CATALOG_SPOOLS
+        or len(value["assignments"]) > MAX_CATALOG_ASSIGNMENTS
+        or len(value["events"]) > MAX_SPOOL_EVENTS
+        or any(not isinstance(key, str) or not isinstance(spool, dict) for key, spool in value["spools"].items())
+        or any(
+            not isinstance(key, str) or not isinstance(assignment, dict)
+            for key, assignment in value["assignments"].items()
+        )
+        or any(not isinstance(event, dict) for event in value["events"])
     ):
         raise ArchiveError("spool-catalog.json has invalid catalogue data")
     return value
@@ -396,24 +457,75 @@ def _validate_spool_sqlite(path: Path) -> None:
             tables = {
                 row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall()
             }
-            if tables != {"documents"}:
-                raise ArchiveError("spool ledger database is missing its documents table")
-            columns = {row[1] for row in connection.execute("PRAGMA table_info(documents)").fetchall()}
-            if not {"key", "payload"}.issubset(columns):
+            if tables == {"documents"}:
+                columns = {row[1] for row in connection.execute("PRAGMA table_info(documents)").fetchall()}
+                if not {"key", "payload"}.issubset(columns):
+                    raise ArchiveError("spool ledger database has an unsupported legacy schema")
+                rows = connection.execute("SELECT key, payload FROM documents").fetchall()
+                if len(rows) > 16:
+                    raise ArchiveError("spool ledger database contains too many documents")
+                for key, payload in rows:
+                    if key == "inventory":
+                        _validate_spool_json(payload.encode("utf-8"), kind="inventory")
+                    elif key == "catalog":
+                        _validate_spool_json(payload.encode("utf-8"), kind="catalog")
+                    else:
+                        raise ArchiveError("spool ledger database contains an unknown document")
+                return
+            expected_tables = {
+                "store_meta",
+                "spool_inventory_slots",
+                "spool_catalog_spools",
+                "spool_assignments",
+                "spool_events",
+            }
+            if tables != expected_tables:
                 raise ArchiveError("spool ledger database has an unsupported schema")
-            rows = connection.execute("SELECT key, payload FROM documents").fetchall()
-            if len(rows) > 16:
-                raise ArchiveError("spool ledger database contains too many documents")
-            for key, payload in rows:
-                if key == "inventory":
-                    _validate_spool_json(payload.encode("utf-8"), kind="inventory")
-                elif key == "catalog":
-                    _validate_spool_json(payload.encode("utf-8"), kind="catalog")
-                else:
-                    raise ArchiveError("spool ledger database contains an unknown document")
+            indexes = {row[1] for row in connection.execute("PRAGMA index_list(spool_events)")}
+            if not {"spool_events_spool_id", "spool_events_occurred_at"}.issubset(indexes):
+                raise ArchiveError("spool ledger database is missing required indexes")
+            meta = dict(connection.execute("SELECT key, value FROM store_meta").fetchall())
+            if meta.get("spool_storage_schema_version") != str(SPOOL_STORAGE_SCHEMA_VERSION):
+                raise ArchiveError("spool ledger database has an unsupported schema version")
+            slots = {
+                key: _decode_json(payload.encode("utf-8"), label="spool slot")
+                for key, payload in connection.execute("SELECT slot_key, payload FROM spool_inventory_slots")
+            }
+            spools = {
+                key: _decode_json(payload.encode("utf-8"), label="spool record")
+                for key, payload in connection.execute("SELECT spool_id, payload FROM spool_catalog_spools")
+            }
+            assignments = {
+                key: _decode_json(payload.encode("utf-8"), label="spool assignment")
+                for key, payload in connection.execute("SELECT assignment_key, payload FROM spool_assignments")
+            }
+            events = [
+                _decode_json(payload.encode("utf-8"), label="spool event")
+                for (payload,) in connection.execute("SELECT payload FROM spool_events ORDER BY event_id")
+            ]
+            if "inventory_version" in meta:
+                _validate_spool_json(
+                    _json_bytes({"version": int(meta["inventory_version"]), "slots": slots}), kind="inventory"
+                )
+            elif slots:
+                raise ArchiveError("spool ledger contains slots without a version")
+            if "catalog_version" in meta:
+                _validate_spool_json(
+                    _json_bytes(
+                        {
+                            "version": int(meta["catalog_version"]),
+                            "spools": spools,
+                            "assignments": assignments,
+                            "events": events,
+                        }
+                    ),
+                    kind="catalog",
+                )
+            elif spools or assignments or events:
+                raise ArchiveError("spool ledger contains catalogue rows without a version")
     except ArchiveError:
         raise
-    except (OSError, sqlite3.DatabaseError, TypeError, UnicodeEncodeError) as exc:
+    except (OSError, sqlite3.DatabaseError, TypeError, ValueError, UnicodeEncodeError) as exc:
         raise ArchiveError("spool ledger database cannot be read") from exc
 
 
@@ -593,19 +705,8 @@ def _make_history_database(records: tuple[PrintRecord, ...]) -> bytes:
 def _make_spool_database(inventory: Mapping[str, Any], catalog: Mapping[str, Any]) -> bytes:
     with tempfile.TemporaryDirectory(prefix="kobra-spool-build-") as directory:
         path = Path(directory) / "spool-ledger.sqlite3"
-        connection = sqlite3.connect(path)
-        try:
-            connection.execute("CREATE TABLE documents (key TEXT PRIMARY KEY, payload TEXT NOT NULL)")
-            connection.executemany(
-                "INSERT INTO documents(key, payload) VALUES(?, ?)",
-                (
-                    ("inventory", json.dumps(inventory, ensure_ascii=False, separators=(",", ":"))),
-                    ("catalog", json.dumps(catalog, ensure_ascii=False, separators=(",", ":"))),
-                ),
-            )
-            connection.commit()
-        finally:
-            connection.close()
+        write_document(path, "inventory", dict(inventory))
+        write_document(path, "catalog", dict(catalog))
         path.chmod(0o600)
         return path.read_bytes()
 

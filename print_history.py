@@ -25,6 +25,7 @@ from local_store import connect
 
 LOGGER = logging.getLogger(__name__)
 HISTORY_VERSION = 1
+HISTORY_DB_SCHEMA_VERSION = 2
 MAX_RECORDS = 500
 ACTIVE_PHASES = {
     "printing",
@@ -122,7 +123,7 @@ def _parse_history_json(source: Path) -> tuple["PrintRecord", ...]:
         return ()
     records = [PrintRecord.from_mapping(item) for item in raw_records]
     valid = [item for item in records if item is not None]
-    valid.sort(key=lambda item: item.completed_at, reverse=True)
+    valid.sort(key=_record_sort_value, reverse=True)
     return tuple(valid[:MAX_RECORDS])
 
 
@@ -130,26 +131,20 @@ def _read_history_database(source: Path) -> tuple["PrintRecord", ...]:
     legacy = source.with_suffix(".json")
     try:
         with closing(connect(source)) as connection, connection:
-            connection.execute(
-                "CREATE TABLE IF NOT EXISTS print_history ("
-                "record_id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, payload TEXT NOT NULL)"
-            )
-            connection.execute("CREATE INDEX IF NOT EXISTS print_history_completed_at ON print_history(completed_at)")
-            connection.execute("CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            connection.execute("BEGIN IMMEDIATE")
+            _ensure_history_schema(connection)
             imported = connection.execute(
                 "SELECT value FROM store_meta WHERE key = 'legacy_history_imported'"
             ).fetchone()
             if imported is None and legacy.exists():
                 records = _parse_history_json(legacy)
-                connection.executemany(
-                    "INSERT OR IGNORE INTO print_history(record_id, completed_at, payload) VALUES(?, ?, ?)",
-                    (
-                        (item.record_id, item.completed_at, json.dumps(asdict(item), ensure_ascii=False))
-                        for item in records
-                    ),
-                )
+                for record in records:
+                    _insert_history_record(connection, record)
                 connection.execute("INSERT INTO store_meta(key, value) VALUES('legacy_history_imported', '1')")
-            rows = connection.execute("SELECT payload FROM print_history LIMIT 2000").fetchall()
+            rows = connection.execute(
+                "SELECT payload FROM print_history ORDER BY completed_at_sort DESC, record_id DESC LIMIT ?",
+                (MAX_RECORDS,),
+            ).fetchall()
     except (OSError, sqlite3.DatabaseError) as exc:
         LOGGER.warning("Cannot read print history database: %s", exc)
         return ()
@@ -160,22 +155,123 @@ def _read_history_database(source: Path) -> tuple["PrintRecord", ...]:
         except (TypeError, json.JSONDecodeError):
             continue
     valid = [item for item in records if item is not None]
-    valid.sort(key=lambda item: item.completed_at, reverse=True)
+    valid.sort(key=_record_sort_value, reverse=True)
     return tuple(valid[:MAX_RECORDS])
 
 
-def _write_history_database(path: Path, records: list["PrintRecord"]) -> None:
-    with closing(connect(path)) as connection, connection:
+def _record_sort_value(record: "PrintRecord") -> str:
+    completed = datetime.fromisoformat(record.completed_at)
+    if completed.tzinfo is None:
+        completed = completed.replace(tzinfo=UTC)
+    return _timestamp_sort_value(completed)
+
+
+def _timestamp_sort_value(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat(timespec="microseconds")
+
+
+def _ensure_history_schema(connection: sqlite3.Connection) -> None:
+    connection.execute(
+        "CREATE TABLE IF NOT EXISTS print_history ("
+        "record_id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, payload TEXT NOT NULL)"
+    )
+    connection.execute("CREATE TABLE IF NOT EXISTS store_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    schema_version = connection.execute("SELECT value FROM store_meta WHERE key = 'history_schema_version'").fetchone()
+    if schema_version is not None and schema_version[0] not in {"1", str(HISTORY_DB_SCHEMA_VERSION)}:
+        raise sqlite3.DatabaseError("print history database has an unsupported schema version")
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(print_history)").fetchall()}
+    additions = {
+        "completed_at_sort": "TEXT NOT NULL DEFAULT ''",
+        "outcome": "TEXT NOT NULL DEFAULT ''",
+        "printer": "TEXT NOT NULL DEFAULT ''",
+        "record_source": "TEXT NOT NULL DEFAULT ''",
+        "source_record_id": "TEXT NOT NULL DEFAULT ''",
+    }
+    for name, declaration in additions.items():
+        if name not in columns:
+            connection.execute(f"ALTER TABLE print_history ADD COLUMN {name} {declaration}")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS print_history_completed_at_sort ON print_history(completed_at_sort DESC)"
+    )
+    connection.execute("CREATE INDEX IF NOT EXISTS print_history_outcome ON print_history(outcome)")
+    connection.execute("CREATE INDEX IF NOT EXISTS print_history_printer ON print_history(printer)")
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS print_history_source ON print_history(record_source, source_record_id)"
+    )
+    rows = connection.execute(
+        "SELECT record_id, completed_at, payload FROM print_history WHERE completed_at_sort = ''"
+    ).fetchall()
+    for record_id, completed_at, payload in rows:
+        try:
+            record = PrintRecord.from_mapping(json.loads(payload))
+            sort_value = _record_sort_value(record) if record is not None else ""
+            outcome = record.outcome if record is not None else ""
+            printer = record.printer if record is not None else ""
+            record_source = record.record_source if record is not None else ""
+            source_record_id = record.source_record_id if record is not None else ""
+        except (TypeError, ValueError, json.JSONDecodeError):
+            sort_value = ""
+            outcome = printer = record_source = source_record_id = ""
         connection.execute(
-            "CREATE TABLE IF NOT EXISTS print_history ("
-            "record_id TEXT PRIMARY KEY, completed_at TEXT NOT NULL, payload TEXT NOT NULL)"
+            "UPDATE print_history SET completed_at_sort = ?, outcome = ?, printer = ?, "
+            "record_source = ?, source_record_id = ? WHERE record_id = ?",
+            (sort_value, outcome, printer, record_source, source_record_id, record_id),
         )
-        connection.execute("CREATE INDEX IF NOT EXISTS print_history_completed_at ON print_history(completed_at)")
-        connection.execute("DELETE FROM print_history")
-        connection.executemany(
-            "INSERT INTO print_history(record_id, completed_at, payload) VALUES(?, ?, ?)",
-            ((item.record_id, item.completed_at, json.dumps(asdict(item), ensure_ascii=False)) for item in records),
+    schema_version = connection.execute("SELECT value FROM store_meta WHERE key = 'history_schema_version'").fetchone()
+    if schema_version is None or schema_version[0] != str(HISTORY_DB_SCHEMA_VERSION):
+        connection.execute(
+            "INSERT INTO store_meta(key, value) VALUES('history_schema_version', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(HISTORY_DB_SCHEMA_VERSION),),
         )
+
+
+def _insert_history_record(connection: sqlite3.Connection, record: "PrintRecord") -> None:
+    connection.execute(
+        "INSERT INTO print_history(record_id, completed_at, completed_at_sort, outcome, printer, record_source, "
+        "source_record_id, payload) VALUES(?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(record_id) DO UPDATE SET completed_at = excluded.completed_at, "
+        "completed_at_sort = excluded.completed_at_sort, outcome = excluded.outcome, printer = excluded.printer, "
+        "record_source = excluded.record_source, source_record_id = excluded.source_record_id, payload = excluded.payload",
+        (
+            record.record_id,
+            record.completed_at,
+            _record_sort_value(record),
+            record.outcome,
+            record.printer,
+            record.record_source,
+            record.source_record_id,
+            json.dumps(asdict(record), ensure_ascii=False, separators=(",", ":")),
+        ),
+    )
+
+
+def _prune_history_connection(connection: sqlite3.Connection, *, retention_days: int) -> None:
+    connection.execute("DELETE FROM print_history WHERE completed_at_sort = ''")
+    if retention_days > 0:
+        cutoff = _timestamp_sort_value(datetime.now(UTC) - timedelta(days=retention_days))
+        connection.execute("DELETE FROM print_history WHERE completed_at_sort < ?", (cutoff,))
+    connection.execute(
+        "DELETE FROM print_history WHERE record_id IN ("
+        "SELECT record_id FROM print_history ORDER BY completed_at_sort DESC, record_id DESC LIMIT -1 OFFSET ?) ",
+        (MAX_RECORDS,),
+    )
+
+
+def _write_history_database(path: Path, records: list["PrintRecord"]) -> None:
+    """Synchronize explicit callers without dropping/rebuilding the history table."""
+    with closing(connect(path)) as connection, connection:
+        _ensure_history_schema(connection)
+        identifiers = {item.record_id for item in records}
+        if identifiers:
+            placeholders = ",".join("?" for _ in identifiers)
+            connection.execute(f"DELETE FROM print_history WHERE record_id NOT IN ({placeholders})", tuple(identifiers))
+        else:
+            connection.execute("DELETE FROM print_history")
+        for item in records:
+            _insert_history_record(connection, item)
 
 
 def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> None:
@@ -670,7 +766,10 @@ class PrintHistoryStore:
                 self.path.parent.chmod(0o700)
         except OSError:
             pass
-        if self._prune():
+        if self._is_database():
+            self._prune_database()
+            self._records = self._read()
+        elif self._prune():
             self._write()
 
     @property
@@ -678,19 +777,47 @@ class PrintHistoryStore:
         return tuple(self._records)
 
     def add(self, record: PrintRecord) -> None:
+        if self._is_database():
+            with closing(connect(self.path)) as connection, connection:
+                _ensure_history_schema(connection)
+                _insert_history_record(connection, record)
+                _prune_history_connection(connection, retention_days=self.retention_days)
+            self._records = self._read()
+            return
         self._records = [record, *[item for item in self._records if item.record_id != record.record_id]]
         self._records = self._records[:MAX_RECORDS]
         self._prune()
         self._write()
 
     def clear(self) -> None:
+        if self._is_database():
+            with closing(connect(self.path)) as connection, connection:
+                _ensure_history_schema(connection)
+                connection.execute("DELETE FROM print_history")
+            self._records = []
+            return
         self._records = []
         self._write()
 
     def set_retention(self, days: int) -> None:
         self.retention_days = days
+        if self._is_database():
+            self._prune_database()
+            self._records = self._read()
+            return
         if self._prune():
             self._write()
+
+    def _is_database(self) -> bool:
+        return self.path.suffix.lower() in {".sqlite3", ".db"}
+
+    def _prune_database(self) -> bool:
+        with closing(connect(self.path)) as connection, connection:
+            _ensure_history_schema(connection)
+            before = connection.execute("SELECT COUNT(*) FROM print_history").fetchone()[0]
+            _prune_history_connection(connection, retention_days=self.retention_days)
+            after = connection.execute("SELECT COUNT(*) FROM print_history").fetchone()[0]
+        return before != after
 
     def _read(self) -> list[PrintRecord]:
         return list(read_history_records(self.path))
@@ -714,7 +841,7 @@ class PrintHistoryStore:
         return before != len(self._records)
 
     def _write(self) -> None:
-        if self.path.suffix.lower() in {".sqlite3", ".db"}:
+        if self._is_database():
             _write_history_database(self.path, self._records)
             return
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -956,10 +956,14 @@ toggles the camera preview, and `Esc` closes the OSD.
 ## Print history and privacy
 
 History is stored locally in `~/.local/share/kobra-osd/print-history.sqlite3` on
-Linux. The former `print-history.json` is imported on first read and kept as a
-backup. Spool records and ACE baselines share `spool-ledger.sqlite3`; former
-`spool-catalog.json` and `spool-inventory.json` files are imported without being
-removed. It records a job only when the OSD observes both an active print and its
+Linux. Each job is a keyed SQLite row; time, outcome, printer, and source have
+indexes. Adds use a record-ID upsert, while retention and the 500-record cap run
+in SQL. The former `print-history.json` is imported once and kept as a backup.
+Spool records and ACE baselines share `spool-ledger.sqlite3` as separate slot,
+spool, assignment, and event rows; the event log is capped at 1,000 entries.
+Previous document-table databases and former `spool-catalog.json` and
+`spool-inventory.json` files migrate on access and their source files remain.
+It records a job only when the OSD observes both an active print and its
 terminal state, so jobs completed while the app is closed are not added. The
 history window also shows daily charts for the latest 14 days: job outcomes,
 average duration, and material usage. Grams and millimeters use separate charts;
