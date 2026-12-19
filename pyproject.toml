@@ -127,6 +127,7 @@ py-modules = [
     "gtk_timelapse",
     "gtk_fleet_overview",
     "home_assistant_mqtt",
+    "home_assistant_energy",
     "kobra_osd",
 ]
 

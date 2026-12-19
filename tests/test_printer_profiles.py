@@ -66,7 +66,7 @@ def test_saved_profiles_keep_credentials_out_of_atomic_private_store(tmp_path):
     path = tmp_path / "config" / "printer-profiles.json"
     settings = asdict(AppConfig(mode="lan", ip="192.0.2.10", cloud_token="must-not-be-saved"))
     settings.pop("cloud_token")
-    settings = {key: value for key, value in settings.items() if not key.startswith("ha_mqtt_")}
+    settings = {key: value for key, value in settings.items() if not key.startswith(("ha_mqtt_", "ha_energy_"))}
     profiles = save_named_printer_profile((), "Workshop", settings)
 
     save_saved_printer_profiles(profiles, path)
@@ -77,6 +77,7 @@ def test_saved_profiles_keep_credentials_out_of_atomic_private_store(tmp_path):
     assert "must-not-be-saved" not in persisted
     assert "cloud_token" not in json.loads(persisted)["profiles"][0]["settings"]
     assert not any(key.startswith("ha_mqtt_") for key in json.loads(persisted)["profiles"][0]["settings"])
+    assert not any(key.startswith("ha_energy_") for key in json.loads(persisted)["profiles"][0]["settings"])
     assert os.stat(path).st_mode & 0o777 == 0o600
     assert os.stat(path.parent).st_mode & 0o777 == 0o700
 
@@ -92,7 +93,7 @@ def test_saved_profile_drops_credentials_embedded_in_camera_url():
 def test_saving_same_connection_updates_name_without_changing_explicit_id():
     settings = asdict(AppConfig(mode="cloud", cloud_printer_id=42, cloud_printer_name="Workshop"))
     settings.pop("cloud_token")
-    settings = {key: value for key, value in settings.items() if not key.startswith("ha_mqtt_")}
+    settings = {key: value for key, value in settings.items() if not key.startswith(("ha_mqtt_", "ha_energy_"))}
     first = save_named_printer_profile((), "Main printer", settings)
     updated = save_named_printer_profile(first, "Workshop", settings)
 
@@ -108,6 +109,10 @@ def test_saved_profiles_reject_secret_fields_and_cloud_without_explicit_printer_
         save_named_printer_profile((), "Cloud", {"mode": "cloud"})
     with pytest.raises(ValueError, match="private profile settings"):
         save_named_printer_profile((), "MQTT secret", {"mode": "lan", "ip": "192.0.2.10", "ha_mqtt_password": "secret"})
+    with pytest.raises(ValueError, match="private profile settings"):
+        save_named_printer_profile(
+            (), "Energy secret", {"mode": "lan", "ip": "192.0.2.10", "ha_energy_token": "secret"}
+        )
 
 
 def test_runtime_profiles_overlay_saved_lan_and_cloud_settings_independently():

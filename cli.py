@@ -408,6 +408,14 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         ha_mqtt_password=default("ha_mqtt_password", ""),
         ha_mqtt_tls=bool(default("ha_mqtt_tls", False)),
     )
+    parser.set_defaults(
+        ha_energy_enabled=bool(default("ha_energy_enabled", False)),
+        ha_energy_url=default("ha_energy_url", ""),
+        ha_energy_entity_id=default("ha_energy_entity_id", ""),
+        ha_energy_token=default("ha_energy_token", ""),
+        ha_energy_rate=default("ha_energy_rate", ""),
+        ha_energy_currency=default("ha_energy_currency", ""),
+    )
     parser.set_defaults(history_retention_days=default("history_retention_days", 180))
     parser.set_defaults(telemetry_retention_days=default("telemetry_retention_days", 30))
     parser.set_defaults(telemetry_max_mb=default("telemetry_max_mb", 32))

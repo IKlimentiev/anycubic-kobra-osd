@@ -100,6 +100,12 @@ def _write_current_data(roots: ArchivePaths) -> None:
             "ha_mqtt_username": "private-user",
             "ha_mqtt_password": "ha-secret-token",
             "ha_mqtt_tls": True,
+            "ha_energy_enabled": True,
+            "ha_energy_url": "https://private-ha.local",
+            "ha_energy_entity_id": "sensor.private_meter",
+            "ha_energy_token": "private-energy-token",
+            "ha_energy_rate": "0.42",
+            "ha_energy_currency": "EUR",
             "camera_url": "rtsp://user:password@camera.local/stream",
         },
     )
@@ -191,10 +197,13 @@ def test_archive_round_trip_is_private_and_excludes_secrets(tmp_path: Path) -> N
         assert "cloud_token" not in settings
         assert not any(key.startswith("ntfy_") for key in settings)
         assert not any(key.startswith("ha_mqtt_") for key in settings)
+        assert not any(key.startswith("ha_energy_") for key in settings)
         assert b"private_topic" not in archive.read("settings/settings.json")
         assert b"ntfy-secret-token" not in archive.read("settings/settings.json")
         assert b"private-broker.local" not in archive.read("settings/settings.json")
         assert b"ha-secret-token" not in archive.read("settings/settings.json")
+        assert b"private-ha.local" not in archive.read("settings/settings.json")
+        assert b"private-energy-token" not in archive.read("settings/settings.json")
         assert settings["camera_url"] == ""
 
     _write_json(roots.config_dir / "settings.json", {"version": 1, "mode": "cloud", "cloud_printer_name": "other"})

@@ -212,6 +212,12 @@ def _settings_bytes(data: bytes, *, allow_legacy: bool) -> bytes:
                 "ha_mqtt_username",
                 "ha_mqtt_password",
                 "ha_mqtt_tls",
+                "ha_energy_enabled",
+                "ha_energy_url",
+                "ha_energy_entity_id",
+                "ha_energy_token",
+                "ha_energy_rate",
+                "ha_energy_currency",
             }
         }
         normalized = normalize_settings(archive_values, strict=True)

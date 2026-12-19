@@ -18,6 +18,7 @@ import time
 import uuid
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable, TextIO
 
@@ -365,6 +366,12 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
             "feed_slot",
             "feed_locations",
             "feed_spool_ids",
+            "measured_energy_kwh",
+            "electricity_cost",
+            "electricity_currency",
+            "material_cost",
+            "material_currency",
+            "unknown_cost_parts",
             "printer",
             "progress",
         )
@@ -387,6 +394,19 @@ def write_history_csv(records: tuple["PrintRecord", ...], stream: TextIO) -> Non
                 record.feed_slot if record.feed_slot is not None else "",
                 ";".join(record.feed_locations),
                 ";".join(f"{location}={spool_id}" for location, spool_id in record.feed_spool_ids),
+                record.measured_energy_kwh,
+                record.electricity_cost,
+                record.electricity_currency,
+                record.material_cost,
+                record.material_currency,
+                ";".join(
+                    component
+                    for component, known in (
+                        ("electricity", bool(record.electricity_cost and record.electricity_currency)),
+                        ("material", bool(record.material_cost and record.material_currency)),
+                    )
+                    if not known
+                ),
                 record.printer,
                 "" if record.progress is None else f"{record.progress:g}",
             )
@@ -406,10 +426,32 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
     raw_usage_records = 0
     gram_usage_records = 0
     millimeter_usage_records = 0
+    energy_kwh_total = Decimal("0")
+    energy_kwh_records = 0
+    electricity_costs: dict[str, Decimal] = {}
+    electricity_cost_records = 0
+    material_costs: dict[str, Decimal] = {}
+    material_cost_records = 0
     for record in records:
         outcomes[record.outcome] += 1
         if record.record_source in record_sources:
             record_sources[record.record_source] += 1
+        measured_energy = _bounded_decimal_text(record.measured_energy_kwh)
+        if measured_energy:
+            energy_kwh_total += Decimal(measured_energy)
+            energy_kwh_records += 1
+        for amount_text, currency, totals, count_name in (
+            (record.electricity_cost, record.electricity_currency, electricity_costs, "electricity"),
+            (record.material_cost, record.material_currency, material_costs, "material"),
+        ):
+            amount = _bounded_decimal_text(amount_text)
+            code = _currency_code(currency)
+            if amount and code:
+                totals[code] = totals.get(code, Decimal("0")) + Decimal(amount)
+                if count_name == "electricity":
+                    electricity_cost_records += 1
+                else:
+                    material_cost_records += 1
         if len(record.feed_locations) > 1:
             multi_feeder_records += 1
         material = record.material.strip()
@@ -514,6 +556,29 @@ def summarize_history(records: tuple["PrintRecord", ...]) -> dict[str, Any]:
         "feeders": _finalize_usage_groups({key: feeders[key] for key in sorted(feeders)}),
         "spools": _finalize_usage_groups({key: spools[key] for key in sorted(spools)}),
         "multi_feeder_records": multi_feeder_records,
+        "costs": {
+            "measured_energy": {
+                "known_records": energy_kwh_records,
+                "unknown_records": len(records) - energy_kwh_records,
+                "total_kwh": _bounded_decimal_text(energy_kwh_total),
+            },
+            "electricity_estimates": {
+                "known_records": electricity_cost_records,
+                "unknown_records": len(records) - electricity_cost_records,
+                "totals_by_currency": {
+                    code: format(amount.quantize(Decimal("0.01")), ".2f")
+                    for code, amount in sorted(electricity_costs.items())
+                },
+            },
+            "material_estimates": {
+                "known_records": material_cost_records,
+                "unknown_records": len(records) - material_cost_records,
+                "totals_by_currency": {
+                    code: format(amount.quantize(Decimal("0.01")), ".2f")
+                    for code, amount in sorted(material_costs.items())
+                },
+            },
+        },
     }
 
 
@@ -644,6 +709,44 @@ def write_history_summary_csv(
             "local print history",
         )
     )
+    costs = summary.get("costs", {})
+    energy = costs.get("measured_energy", {})
+    writer.writerow(
+        (
+            "costs",
+            "measured_energy_total",
+            energy.get("known_records", 0),
+            energy.get("total_kwh") or "",
+            "kWh",
+            "two observed Home Assistant cumulative readings per print",
+        )
+    )
+    writer.writerow(
+        (
+            "costs",
+            "unknown_energy",
+            energy.get("unknown_records", total),
+            energy.get("unknown_records", total),
+            "prints",
+            "missing, reset, changed, or recovered boundary reading",
+        )
+    )
+    for section, key in (("electricity_estimates", "electricity"), ("material_estimates", "material")):
+        component = costs.get(section, {})
+        writer.writerow(
+            (
+                "costs",
+                f"unknown_{key}_cost",
+                component.get("unknown_records", total),
+                component.get("unknown_records", total),
+                "prints",
+                "cost unavailable; no currency conversion",
+            )
+        )
+        for currency, amount in sorted(component.get("totals_by_currency", {}).items()):
+            writer.writerow(
+                ("costs", f"{key}_estimate", component.get("known_records", 0), amount, currency, "local print history")
+            )
     if imported_usage:
         for material, values in sorted(
             imported_usage.get("materials", {}).items(), key=lambda item: item[0].casefold()
@@ -775,6 +878,12 @@ class PrintRecord:
     source_record_id: str = ""
     source_created_at: str = ""
     source_finished_at: str = ""
+    measured_energy_kwh: str = ""
+    electricity_cost: str = ""
+    electricity_currency: str = ""
+    material_cost: str = ""
+    material_currency: str = ""
+    energy_tracking_enabled: bool = False
 
     @classmethod
     def from_mapping(cls, value: Any) -> "PrintRecord | None":
@@ -811,6 +920,16 @@ class PrintRecord:
                 source_record_id=_clean(value.get("source_record_id"), 80),
                 source_created_at=_clean(value.get("source_created_at"), 80),
                 source_finished_at=_clean(value.get("source_finished_at"), 80),
+                measured_energy_kwh=_bounded_decimal_text(value.get("measured_energy_kwh")),
+                electricity_cost=_bounded_decimal_text(value.get("electricity_cost"), places=2),
+                electricity_currency=_currency_code(value.get("electricity_currency")),
+                material_cost=_bounded_decimal_text(value.get("material_cost"), places=2),
+                material_currency=_currency_code(value.get("material_currency")),
+                energy_tracking_enabled=(
+                    value.get("energy_tracking_enabled")
+                    if isinstance(value.get("energy_tracking_enabled"), bool)
+                    else False
+                ),
             )
             datetime.fromisoformat(record.completed_at)
             if record.started_at:
@@ -1022,10 +1141,16 @@ class PrintHistoryTracker:
         self._checkpoint_force = False
         self._checkpoint_written_at: float | None = None
         self._timeline_recovery: tuple[str, str, bool] | None = None
+        self._energy_start_transition = ""
 
     @property
     def active_session_id(self) -> str:
         return self._active_session_id
+
+    def take_energy_start_transition(self) -> str:
+        """Return the ID of a newly observed session, excluding recovered checkpoints."""
+        session_id, self._energy_start_transition = self._energy_start_transition, ""
+        return session_id
 
     def set_timeline_job_key(self, job_key: str) -> None:
         self._active_timeline_job_key = job_key if re.fullmatch(r"[0-9a-f]{64}", job_key or "") else ""
@@ -1183,6 +1308,7 @@ class PrintHistoryTracker:
         self._active_started_at = now.astimezone(UTC).isoformat(timespec="seconds")
         self._active_start_observed = self._last_observed_active is False if start_observed is None else start_observed
         self._active_session_id = uuid.uuid4().hex
+        self._energy_start_transition = self._active_session_id if self._active_start_observed else ""
         self._active_identity_hash = self._identity_hash(snapshot, identity_scope)
         self._active_timeline_job_key = ""
         self._active_last_seen_at = self._active_started_at
@@ -1229,6 +1355,7 @@ class PrintHistoryTracker:
         self._active_started_at = ""
         self._active_start_observed = False
         self._active_session_id = ""
+        self._energy_start_transition = ""
         self._active_identity_hash = ""
         self._active_timeline_job_key = ""
         self._active_last_seen_at = ""
@@ -1375,8 +1502,11 @@ class PrintHistoryTracker:
         if self._is_active(snapshot):
             identity = self._identity(snapshot)
             if self._active_key != identity:
+                previous_activity_observation = self._last_observed_active
                 interrupted = self._checkpoint_record(stamp) if self._active_snapshot is not None else None
                 self._reset_active()
+                if interrupted is None:
+                    self._last_observed_active = previous_activity_observation
                 self._start_active(
                     snapshot,
                     now=stamp,
@@ -1397,6 +1527,8 @@ class PrintHistoryTracker:
             return None
 
         if self._active_snapshot is None:
+            if self._fresh_reconciliation_state(snapshot):
+                self._last_observed_active = False
             return None
 
         outcome = self._outcome(snapshot)
@@ -1496,6 +1628,35 @@ def _bounded_optional_int(value: Any) -> int | None:
     except (TypeError, ValueError, OverflowError):
         return None
     return result if 0 <= result <= 100_000 else None
+
+
+def _bounded_decimal_text(value: Any, *, places: int | None = None) -> str:
+    if not isinstance(value, (str, int, float, Decimal)) or isinstance(value, bool):
+        return ""
+    raw = str(value).strip()
+    if not raw or len(raw) > 48:
+        return ""
+    try:
+        amount = Decimal(raw)
+    except InvalidOperation:
+        return ""
+    if not amount.is_finite() or amount < 0:
+        return ""
+    if places is not None:
+        scale = Decimal(1).scaleb(-places)
+        try:
+            rounded = amount.quantize(scale)
+        except InvalidOperation:
+            return ""
+        if rounded != amount:
+            return ""
+        return format(rounded, f".{places}f")
+    return format(amount.normalize(), "f")
+
+
+def _currency_code(value: Any) -> str:
+    code = _clean(value, 3).upper()
+    return code if re.fullmatch(r"[A-Z]{3}", code, flags=re.ASCII) else ""
 
 
 def _feed_locations(value: Any) -> tuple[str, ...]:

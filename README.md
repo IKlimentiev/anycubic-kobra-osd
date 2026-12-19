@@ -305,6 +305,21 @@ extra `.venv/bin/pip install -e '.[secrets]'`. Discovery-конфигураци�
 имя задания, IP, сырые payload и управляющие MQTT-топики. Брокер принтера не
 используется.
 
+Измерение энергии включается отдельно: «Настройки → Дополнительно → Home
+Assistant · энергия». Укажите URL, ID накопительного датчика, токен доступа и
+при необходимости тариф с трёхбуквенным кодом валюты. OSD делает только `GET`
+для выбранного датчика по REST API Home Assistant; токен находится в Secret
+Service. Нужны оба показания на наблюдаемых границах задания, единица `kWh`,
+`state_class=total_increasing`, свежий `last_reported` (не старше 120 секунд),
+тот же датчик и монотонный счётчик без видимого сброса. Для удалённого Home
+Assistant используйте HTTPS.
+Если OSD запущен уже во время печати, завершение или начальное чтение пропущено,
+показание уменьшилось или непустая отметка сброса изменилась, датчик или единица
+измерения изменились — стоимость остаётся неизвестной. Тариф и оценка материала показываются отдельно; материал
+оценивается только по известному расходу и одной стабильной физической катушке
+с сохранённой ценой и массой. Разные валюты не складываются и не конвертируются.
+URL и токен исключены из профилей, архивов и отчётов поддержки.
+
 История хранится отдельно от настроек в
 `~/.local/share/kobra-osd/print-history.sqlite3` с доступом только владельцу.
 Старый `print-history.json` переносится при первом чтении и остаётся резервной
@@ -360,6 +375,11 @@ Cloud-истории остаётся отдельным источником: �
 команду: `.venv/bin/kobra-osd --export-history > print-history.csv`. При
 указании имени приложение создаёт файл с правами только для владельца; для
 перенаправления `stdout` права задаются настройкой `umask` оболочки.
+CSV включает отдельно `measured_energy_kwh`, `electricity_cost` и валюту,
+оценку `material_cost` и валюту, а также `unknown_cost_parts`. Сводка JSON/CSV
+суммирует измеренную энергию и две оценки отдельно по валюте; общего итога с
+конвертацией нет. Энергетические поля остаются пустыми, если начальное или
+конечное показание недоступно.
 
 Чтобы получить машинно-читаемые счётчики результатов и длительности, выведите
 JSON-сводку:
@@ -1155,6 +1175,23 @@ reconnect, and stale telemetry marks the device unavailable.
 The local physical spool ID is retained only when OSD observed the print start
 and the spool assignment stayed unchanged through completion.
 
+Energy measurement is a separate opt-in under Settings → Advanced options →
+Home Assistant · energy. Enter the Home Assistant URL, one cumulative sensor
+entity ID, an access token, and optionally a per-kWh rate with its three-letter
+currency code. The OSD sends only `GET` for that selected entity through the
+Home Assistant REST API; the token stays in Secret Service. A print needs both
+boundary readings, unit `kWh`, `state_class=total_increasing`, the same sensor,
+and a fresh `last_reported` timestamp (at most 120 seconds old), with a monotonic
+counter and no observed decrease or changed reset marker. Use HTTPS for remote
+Home Assistant. If the OSD starts during a print, a boundary read is missed, a
+decrease or reset-marker change is observed, or the sensor/unit/currency changes,
+the corresponding cost remains unknown. Measured electricity and estimated
+material cost are reported separately. Material price is used only when usage
+is known and one physical spool stayed assigned through the observed print.
+Currencies are never combined or converted; the selected URL and token are
+excluded from profiles, backups, and support reports. See the [Home Assistant
+REST state endpoint](https://contributors.home-assistant.io/core/internals/rest-api/).
+
 After the OSD observes a print finish, its history card can open a telemetry
 timeline with temperatures, targets, progress, and reported material usage at
 about 30-second intervals. Missing values stay unknown, and gaps over 45 seconds
@@ -1192,6 +1229,11 @@ When no filename is provided, CSV is written to standard output, for example:
 `.venv/bin/kobra-osd --export-history > print-history.csv`. When a filename is
 provided, the app creates it with owner-only permissions; redirected output
 uses the shell's `umask` settings.
+The CSV keeps `measured_energy_kwh`, `electricity_cost` and currency,
+`material_cost` and currency, and `unknown_cost_parts` in separate columns.
+JSON and CSV summaries total measured energy and each cost separately by
+currency. They never calculate a cross-currency total or apply exchange rates;
+energy fields stay empty when either boundary reading is missing.
 
 For machine-readable outcome and duration counts, print a JSON summary:
 

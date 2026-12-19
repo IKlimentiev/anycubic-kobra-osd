@@ -10,6 +10,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field, fields
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Mapping
 from urllib.parse import urlparse
@@ -54,6 +55,12 @@ class AppConfig:
     ha_mqtt_username: str = ""
     ha_mqtt_password: str = field(default="", repr=False)
     ha_mqtt_tls: bool = False
+    ha_energy_enabled: bool = False
+    ha_energy_url: str = ""
+    ha_energy_entity_id: str = ""
+    ha_energy_token: str = field(default="", repr=False)
+    ha_energy_rate: str = ""
+    ha_energy_currency: str = ""
     notify_job_events: bool = True
     notify_long_pause: bool = True
     notify_stale_telemetry: bool = True
@@ -76,6 +83,7 @@ CONFIG_DEFAULTS = AppConfig()
 SECRET_SERVICE = "kobra-osd"
 NTFY_SECRET_SERVICE = "kobra-osd-ntfy"
 HA_MQTT_SECRET_SERVICE = "kobra-osd-home-assistant-mqtt"
+HA_ENERGY_SECRET_SERVICE = "kobra-osd-home-assistant-energy"
 NTFY_TOPIC_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}\Z")
 ENVIRONMENT_KEYS = {
     "mode": "KOBRA_MODE",
@@ -177,6 +185,8 @@ def coerce_setting(key: str, value: Any) -> Any:
         "ha_mqtt_host",
         "ha_mqtt_username",
         "ha_mqtt_password",
+        "ha_energy_entity_id",
+        "ha_energy_token",
         "camera_url",
         "geometry",
         "cloud_printer_name",
@@ -211,11 +221,57 @@ def coerce_setting(key: str, value: Any) -> Any:
             raise ValueError("invalid MQTT username")
         if key == "ha_mqtt_password" and (len(result) > 1024 or "\x00" in result):
             raise ValueError("invalid MQTT password")
+        if key == "ha_energy_entity_id" and result and not re.fullmatch(r"sensor\.[a-z0-9_]+", result, re.ASCII):
+            raise ValueError("energy entity must be a Home Assistant sensor ID")
+        if key == "ha_energy_token" and (
+            len(result) > 8192 or any(ord(char) < 32 or ord(char) == 127 for char in result)
+        ):
+            raise ValueError("invalid Home Assistant access token")
         if key == "camera_url" and result:
             parsed = urlparse(result)
             if parsed.scheme not in CAMERA_SCHEMES or not parsed.netloc:
                 raise ValueError("invalid camera URL")
         return result or (None if key == "cloud_printer_name" else "")
+    if key == "ha_energy_url":
+        result = "" if value is None else str(value).strip().rstrip("/")
+        parsed = urlparse(result)
+        if result and (
+            len(result) > 256
+            or parsed.scheme not in {"http", "https"}
+            or not parsed.hostname
+            or parsed.username
+            or parsed.password
+            or parsed.query
+            or parsed.fragment
+            or any(char.isspace() or ord(char) < 32 for char in result)
+        ):
+            raise ValueError("Home Assistant URL must be HTTP(S), without credentials or query values")
+        try:
+            parsed.port
+        except ValueError as exc:
+            raise ValueError("invalid Home Assistant URL port") from exc
+        return result
+    if key == "ha_energy_rate":
+        result = "" if value is None else str(value).strip().replace(",", ".")
+        if not result:
+            return ""
+        try:
+            amount = Decimal(result)
+        except InvalidOperation as exc:
+            raise ValueError("energy rate must be a non-negative decimal amount") from exc
+        if (
+            not amount.is_finite()
+            or amount < 0
+            or amount > Decimal("1000000")
+            or amount != amount.quantize(Decimal("0.000001"))
+        ):
+            raise ValueError("energy rate must be between 0 and 1000000 with up to 6 decimals")
+        return format(amount.normalize(), "f")
+    if key == "ha_energy_currency":
+        result = "" if value is None else str(value).strip().upper()
+        if result and not re.fullmatch(r"[A-Z]{3}", result, re.ASCII):
+            raise ValueError("currency must be a three-letter code such as RUB or EUR")
+        return result
     if key == "ntfy_server_url":
         result = "" if value is None else str(value).strip().rstrip("/")
         parsed = urlparse(result)
@@ -307,6 +363,7 @@ def coerce_setting(key: str, value: Any) -> Any:
         "ntfy_include_job_name",
         "ha_mqtt_enabled",
         "ha_mqtt_tls",
+        "ha_energy_enabled",
         "notify_job_events",
         "notify_long_pause",
         "notify_stale_telemetry",
@@ -327,6 +384,7 @@ def normalize_settings(values: Mapping[str, Any], *, strict: bool = False) -> di
     normalized: dict[str, Any] = {}
     invalid_ntfy_settings = False
     invalid_ha_mqtt_settings = False
+    invalid_ha_energy_settings = False
     for key in CONFIG_KEYS:
         if key not in values:
             continue
@@ -343,6 +401,13 @@ def normalize_settings(values: Mapping[str, Any], *, strict: bool = False) -> di
                 "ha_mqtt_username",
                 "ha_mqtt_password",
             }
+            invalid_ha_energy_settings |= key in {
+                "ha_energy_url",
+                "ha_energy_entity_id",
+                "ha_energy_token",
+                "ha_energy_rate",
+                "ha_energy_currency",
+            }
     if normalized.get("ntfy_enabled") and invalid_ntfy_settings:
         if strict:
             raise ValueError("invalid ntfy configuration")
@@ -358,6 +423,26 @@ def normalize_settings(values: Mapping[str, Any], *, strict: bool = False) -> di
             raise ValueError("invalid Home Assistant MQTT configuration")
         LOGGER.warning("Disabling Home Assistant MQTT because its configuration is invalid")
         normalized["ha_mqtt_enabled"] = False
+    if normalized.get("ha_energy_enabled") and invalid_ha_energy_settings:
+        if strict:
+            raise ValueError("invalid Home Assistant energy configuration")
+        LOGGER.warning("Disabling Home Assistant energy because its configuration is invalid")
+        normalized["ha_energy_enabled"] = False
+    if normalized.get("ha_energy_enabled") and not all(
+        normalized.get(key) for key in ("ha_energy_url", "ha_energy_entity_id", "ha_energy_token")
+    ):
+        if strict:
+            raise ValueError("Home Assistant URL, sensor ID, and access token are required for energy tracking")
+        LOGGER.warning("Disabling Home Assistant energy because its endpoint is incomplete")
+        normalized["ha_energy_enabled"] = False
+    if normalized.get("ha_energy_rate") and not normalized.get("ha_energy_currency"):
+        if strict:
+            raise ValueError("a currency code is required when an energy rate is set")
+        normalized["ha_energy_rate"] = ""
+    if normalized.get("ha_energy_currency") and not normalized.get("ha_energy_rate"):
+        if strict:
+            raise ValueError("an energy rate is required when a currency code is set")
+        normalized["ha_energy_currency"] = ""
     if normalized.get("ha_mqtt_enabled") and not normalized.get("ha_mqtt_host"):
         if strict:
             raise ValueError("MQTT broker host is required when Home Assistant MQTT is enabled")
@@ -453,6 +538,8 @@ def _load_secret_settings(settings: dict[str, Any]) -> dict[str, Any]:
     settings.pop("ntfy_token", None)
     # Broker passwords are never accepted from settings.json, even if hand edited.
     settings.pop("ha_mqtt_password", None)
+    # A Home Assistant REST access token is never read from settings.json.
+    settings.pop("ha_energy_token", None)
     if not settings.get("cloud_token"):
         token = _load_secret(SECRET_SERVICE)
         if token:
@@ -463,6 +550,9 @@ def _load_secret_settings(settings: dict[str, Any]) -> dict[str, Any]:
     password = _load_secret(HA_MQTT_SECRET_SERVICE)
     if password:
         settings["ha_mqtt_password"] = password
+    token = _load_secret(HA_ENERGY_SECRET_SERVICE)
+    if token:
+        settings["ha_energy_token"] = token
     return settings
 
 
@@ -483,7 +573,9 @@ def load_settings() -> dict[str, Any]:
     except ValueError as exc:
         LOGGER.warning("Ignoring unsupported settings file %s: %s", path, exc)
         return {}
-    return _load_secret_settings(normalize_settings(migrated))
+    # Load Secret Service values before cross-field validation. Some opt-in
+    # integrations require their token to be present in the in-memory config.
+    return normalize_settings(_load_secret_settings(dict(migrated)))
 
 
 def save_settings(values: Mapping[str, Any]) -> None:
@@ -504,6 +596,12 @@ def save_settings(values: Mapping[str, Any]) -> None:
             raise ValueError("Home Assistant MQTT password could not be stored in Secret Service")
         if not password:
             _save_secret(HA_MQTT_SECRET_SERVICE, None)
+    if "ha_energy_token" in normalized:
+        token = normalized.pop("ha_energy_token")
+        if token and not _save_secret(HA_ENERGY_SECRET_SERVICE, token):
+            raise ValueError("Home Assistant energy token could not be stored in Secret Service")
+        if not token:
+            _save_secret(HA_ENERGY_SECRET_SERVICE, None)
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         path.parent.chmod(0o700)

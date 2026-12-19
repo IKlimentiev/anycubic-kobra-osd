@@ -28,6 +28,12 @@ PROFILE_GLOBAL_SETTINGS = {
     "ha_mqtt_username",
     "ha_mqtt_password",
     "ha_mqtt_tls",
+    "ha_energy_enabled",
+    "ha_energy_url",
+    "ha_energy_entity_id",
+    "ha_energy_token",
+    "ha_energy_rate",
+    "ha_energy_currency",
 }
 PROFILE_SETTINGS_KEYS = frozenset(CONFIG_KEYS) - {"cloud_token", *PROFILE_GLOBAL_SETTINGS}
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import unittest
 import queue
+import io
 import threading
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -11,7 +12,13 @@ from domain import Snapshot, TelemetryEvent, format_telemetry_details
 from kobra_osd import GtkOSD, build_parser
 from localization import UI_TEXT
 from print_history import printer_history_path
-from print_history import PrintRecord, PrintHistoryTracker, summarize_history
+from print_history import (
+    PrintRecord,
+    PrintHistoryTracker,
+    summarize_history,
+    write_history_csv,
+    write_history_summary_csv,
+)
 
 
 def record(material: str, usage: str, unit: int | None, slot: int | None) -> PrintRecord:
@@ -41,6 +48,48 @@ class HistoryAnalyticsTests(unittest.TestCase):
         self.assertEqual(result["materials"]["PETG"]["usage_records"], 0)
         self.assertEqual(result["materials"]["ABS"]["usage_records"], 0)
         self.assertEqual(result["feeders"]["ACE 1 · slot 2"]["usage_grams"], 19.5)
+
+    def test_energy_material_costs_and_unknown_parts_remain_separate_by_currency(self):
+        measured = PrintRecord(
+            record_id="measured",
+            job="one.gcode",
+            outcome="completed",
+            completed_at="2026-12-09T12:00:00+00:00",
+            measured_energy_kwh="0.25",
+            electricity_cost="0.13",
+            electricity_currency="EUR",
+            material_cost="2.40",
+            material_currency="RUB",
+        )
+        unknown = PrintRecord(
+            record_id="unknown",
+            job="two.gcode",
+            outcome="completed",
+            completed_at="2026-12-10T12:00:00+00:00",
+        )
+
+        summary = summarize_history((measured, unknown))
+        assert summary["costs"] == {
+            "measured_energy": {"known_records": 1, "unknown_records": 1, "total_kwh": "0.25"},
+            "electricity_estimates": {
+                "known_records": 1,
+                "unknown_records": 1,
+                "totals_by_currency": {"EUR": "0.13"},
+            },
+            "material_estimates": {
+                "known_records": 1,
+                "unknown_records": 1,
+                "totals_by_currency": {"RUB": "2.40"},
+            },
+        }
+        history_csv = io.StringIO()
+        write_history_csv((measured, unknown), history_csv)
+        assert "measured_energy_kwh" in history_csv.getvalue().splitlines()[0]
+        assert "electricity;material" in history_csv.getvalue().splitlines()[2]
+        summary_csv = io.StringIO()
+        write_history_summary_csv(summary, summary_csv)
+        assert "EUR" in summary_csv.getvalue()
+        assert "RUB" in summary_csv.getvalue()
 
     def test_tracker_retains_last_observed_ace_feed_slot(self):
         tracker = PrintHistoryTracker()
@@ -78,6 +127,37 @@ class HistoryAnalyticsTests(unittest.TestCase):
         saved = tracker.observe(finished)
         self.assertIsNotNone(saved)
         self.assertEqual((saved.feed_unit, saved.feed_slot), (1, 2))
+
+    def test_energy_capture_start_requires_observed_idle_to_active_boundary(self):
+        tracker = PrintHistoryTracker()
+        idle = SimpleNamespace(connected=True, raw_status="idle", raw_phase="idle", phase="idle", job="")
+        active = SimpleNamespace(
+            connected=True,
+            raw_status="printing",
+            raw_phase="printing",
+            phase="printing",
+            job="part.gcode",
+            task_id="42",
+            ip="192.0.2.10",
+        )
+        tracker.observe(idle)
+        tracker.observe(active)
+        session_id = tracker.active_session_id
+        self.assertEqual(tracker.take_energy_start_transition(), session_id)
+        self.assertEqual(tracker.take_energy_start_transition(), "")
+
+        recovered_source = PrintHistoryTracker()
+        recovered_source.observe(idle)
+        recovered_source.observe(active)
+        has_checkpoint, checkpoint = recovered_source.take_checkpoint_update()
+        self.assertTrue(has_checkpoint)
+        recovered = PrintHistoryTracker(checkpoint=checkpoint)
+        recovered.observe(active)
+        self.assertEqual(recovered.take_energy_start_transition(), "")
+
+        already_printing = PrintHistoryTracker()
+        already_printing.observe(active)
+        self.assertEqual(already_printing.take_energy_start_transition(), "")
 
     def test_known_pause_reason_is_localized_and_unknown_code_is_preserved(self):
         snapshot = Snapshot(status="Пауза", phase="paused", error_code=11518)

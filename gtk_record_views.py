@@ -778,6 +778,24 @@ class GtkPrintHistory:
             usage = f"{usage} · {labels['history_usage_source']}: {record.material_usage_source.upper()}"
         progress = f"{record.progress:.0f}%" if record.progress is not None else "—"
         source = labels[f"history_source_{record.record_source}"]
+        measured_energy = (
+            f"{record.measured_energy_kwh} kWh" if record.measured_energy_kwh else labels["history_unknown"]
+        )
+        electricity_cost = (
+            f"{record.electricity_cost} {record.electricity_currency}"
+            if record.electricity_cost and record.electricity_currency
+            else labels["history_unknown"]
+        )
+        material_cost = (
+            f"{record.material_cost} {record.material_currency}"
+            if record.material_cost and record.material_currency
+            else labels["history_unknown"]
+        )
+        unknown_parts = []
+        if not record.electricity_cost or not record.electricity_currency:
+            unknown_parts.append(labels["history_electricity_cost"])
+        if not record.material_cost or not record.material_currency:
+            unknown_parts.append(labels["history_material_cost"])
         return "\n".join(
             (
                 f"{labels['history_job']}: {record.job}",
@@ -785,6 +803,9 @@ class GtkPrintHistory:
                 f"{labels['history_source']}: {source}",
                 f"{labels['history_duration']}: {self.owner._display_duration(record.print_time)}",
                 f"{labels['history_material']}: {record.material} · {labels['history_usage']}: {usage}",
+                f"{labels['history_energy']}: {measured_energy} · {labels['history_electricity_cost']}: {electricity_cost}",
+                f"{labels['history_material_cost']}: {material_cost} · {labels['history_unknown_costs']}: "
+                f"{', '.join(unknown_parts) or labels['history_unknown']}",
                 f"{labels['history_feed_slot']}: {feeder}",
                 f"{labels['history_printer']}: {record.printer}",
             )

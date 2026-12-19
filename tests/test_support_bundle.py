@@ -11,10 +11,14 @@ def test_support_manifest_reports_mqtt_feature_without_broker_details():
             "ha_mqtt_port": 8883,
             "ha_mqtt_username": "private-user",
             "ha_mqtt_password": "private-password",
+            "ha_energy_enabled": True,
+            "ha_energy_url": "private-ha.local",
+            "ha_energy_entity_id": "sensor.private_meter",
+            "ha_energy_token": "private-energy-token",
         }
     )
 
-    assert manifest["settings"] == {"ha_mqtt_enabled": True}
+    assert manifest["settings"] == {"ha_mqtt_enabled": True, "ha_energy_enabled": True}
     assert manifest["packages"]["paho-mqtt"]
     assert manifest["privacy"]["contains_connection_addresses"] is False
     assert manifest["privacy"]["contains_tokens"] is False

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from collections import deque
+from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version as package_version
 import logging
 import math
@@ -66,6 +67,11 @@ from localization import UI_TEXT, settings_text
 from gtk_record_views import GtkPrintHistory, GtkSpoolCatalog, GtkTelemetryDetails
 from gtk_timelapse import GtkTimelapseLibrary
 from home_assistant_mqtt import HomeAssistantMqttPublisher, paho_available, stable_device_id
+from home_assistant_energy import (
+    EnergyResult,
+    HomeAssistantEnergyMonitor,
+    config_from_values as home_assistant_energy_config,
+)
 from maintenance import maintenance_status, observe_print
 from material_drying import (
     list_drying_reminders,
@@ -81,6 +87,7 @@ from printer_session import PrinterSession
 from printer_profiles import load_saved_printer_profiles, save_named_printer_profile, save_saved_printer_profiles
 from redaction import SLICER_TOKEN_PATTERN, redact_message
 from spool_catalog import (
+    annotate_material_cost,
     list_spools,
     spool_assignment_snapshot,
 )
@@ -493,6 +500,11 @@ class GtkSettingsDialog:
             "ha_mqtt_port": str(getattr(owner.args, "ha_mqtt_port", 1883)),
             "ha_mqtt_username": str(getattr(owner.args, "ha_mqtt_username", "")),
             "ha_mqtt_tls": bool(getattr(owner.args, "ha_mqtt_tls", False)),
+            "ha_energy_enabled": bool(getattr(owner.args, "ha_energy_enabled", False)),
+            "ha_energy_url": str(getattr(owner.args, "ha_energy_url", "")),
+            "ha_energy_entity_id": str(getattr(owner.args, "ha_energy_entity_id", "")),
+            "ha_energy_rate": str(getattr(owner.args, "ha_energy_rate", "")),
+            "ha_energy_currency": str(getattr(owner.args, "ha_energy_currency", "")),
             "history_retention_days": str(getattr(owner.args, "history_retention_days", 180)),
             "telemetry_retention_days": str(getattr(owner.args, "telemetry_retention_days", 30)),
             "telemetry_max_mb": str(getattr(owner.args, "telemetry_max_mb", 32)),
@@ -507,6 +519,7 @@ class GtkSettingsDialog:
         self._alert_checks: dict[str, Any] = {}
         self._ntfy_config_widgets: list[Any] = []
         self._ha_mqtt_config_widgets: list[Any] = []
+        self._ha_energy_config_widgets: list[Any] = []
         self._lan_visibility: list[Any] = []
         self._cloud_visibility: list[Any] = []
         self._advanced_visibility: list[Any] = []
@@ -989,6 +1002,56 @@ class GtkSettingsDialog:
         self._update_ha_mqtt_sensitivity()
         row += 1
 
+        ha_energy_heading = self.Gtk.Label(label=self.text["ha_energy_section"], xalign=0)
+        ha_energy_heading.get_style_context().add_class("kobra-section")
+        self._advanced_visibility.append(ha_energy_heading)
+        body.attach(ha_energy_heading, 0, row, 2, 1)
+        row += 1
+        ha_energy_separator = self.Gtk.Separator(orientation=self.Gtk.Orientation.HORIZONTAL)
+        self._advanced_visibility.append(ha_energy_separator)
+        body.attach(ha_energy_separator, 0, row, 2, 1)
+        row += 1
+        ha_energy_enabled = self.Gtk.CheckButton(label=self.text["ha_energy_enable"])
+        ha_energy_enabled.set_active(self._vars["ha_energy_enabled"])
+        ha_energy_enabled.get_style_context().add_class("kobra-check")
+        ha_energy_enabled.connect("toggled", self._update_ha_energy_sensitivity)
+        self._check_ha_energy_enabled = ha_energy_enabled
+        self._advanced_visibility.append(ha_energy_enabled)
+        body.attach(ha_energy_enabled, 0, row, 2, 1)
+        row += 1
+        ha_energy_url = self._entry("ha_energy_url", self._vars["ha_energy_url"])
+        row = self._row(body, row, self.text["ha_energy_url"], ha_energy_url, self._advanced_visibility)
+        ha_energy_entity_id = self._entry("ha_energy_entity_id", self._vars["ha_energy_entity_id"])
+        row = self._row(body, row, self.text["ha_energy_entity"], ha_energy_entity_id, self._advanced_visibility)
+        ha_energy_token = self._entry("ha_energy_token", "", password=True)
+        ha_energy_token.set_placeholder_text(self.text["ha_energy_token_hint"])
+        row = self._row(body, row, self.text["ha_energy_token"], ha_energy_token, self._advanced_visibility)
+        ha_energy_rate = self._entry("ha_energy_rate", self._vars["ha_energy_rate"])
+        row = self._row(body, row, self.text["ha_energy_rate"], ha_energy_rate, self._advanced_visibility)
+        ha_energy_currency = self._entry("ha_energy_currency", self._vars["ha_energy_currency"])
+        row = self._row(body, row, self.text["ha_energy_currency"], ha_energy_currency, self._advanced_visibility)
+        ha_energy_clear_token = self.Gtk.CheckButton(label=self.text["ha_energy_clear_token"])
+        ha_energy_clear_token.get_style_context().add_class("kobra-check")
+        ha_energy_clear_token.connect("toggled", self._update_ha_energy_sensitivity)
+        self._check_ha_energy_clear_token = ha_energy_clear_token
+        ha_energy_options = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=self.G.CONTROL_GAP)
+        ha_energy_options.pack_start(ha_energy_clear_token, False, False, 0)
+        self._ha_energy_config_widgets = [
+            ha_energy_url,
+            ha_energy_entity_id,
+            ha_energy_token,
+            ha_energy_rate,
+            ha_energy_currency,
+        ]
+        self._advanced_visibility.append(ha_energy_options)
+        body.attach(ha_energy_options, 1, row, 1, 1)
+        row += 1
+        ha_energy_hint = self._label(self.text["ha_energy_hint"], muted=True)
+        self._advanced_visibility.append(ha_energy_hint)
+        body.attach(ha_energy_hint, 0, row, 2, 1)
+        self._update_ha_energy_sensitivity()
+        row += 1
+
         data_heading = self.Gtk.Label(label=self.text["data_section"], xalign=0)
         data_heading.get_style_context().add_class("kobra-section")
         self._advanced_visibility.append(data_heading)
@@ -1285,6 +1348,15 @@ class GtkSettingsDialog:
             widget.set_sensitive(enabled)
         self._entries["ha_mqtt_password"].set_sensitive(enabled and not clear_password)
 
+    def _update_ha_energy_sensitivity(self, *_args: Any) -> None:
+        enabled = bool(getattr(self, "_check_ha_energy_enabled", None) and self._check_ha_energy_enabled.get_active())
+        clear_token = bool(
+            getattr(self, "_check_ha_energy_clear_token", None) and self._check_ha_energy_clear_token.get_active()
+        )
+        for widget in self._ha_energy_config_widgets:
+            widget.set_sensitive(enabled)
+        self._entries["ha_energy_token"].set_sensitive(enabled and not clear_token)
+
     def _place(self) -> None:
         mode = self._vars.get("mode", "lan")
         height = (
@@ -1445,6 +1517,12 @@ class GtkSettingsDialog:
             "ha_mqtt_username",
             "ha_mqtt_password",
             "ha_mqtt_tls",
+            "ha_energy_enabled",
+            "ha_energy_url",
+            "ha_energy_entity_id",
+            "ha_energy_token",
+            "ha_energy_rate",
+            "ha_energy_currency",
         }
         values = {key: getattr(self.owner.args, key) for key in CONFIG_KEYS if key not in profile_only_keys}
         values.update(
@@ -1585,6 +1663,17 @@ class GtkSettingsDialog:
                 or str(getattr(self.owner.args, "ha_mqtt_password", ""))
             ),
             "ha_mqtt_tls": self._check_ha_mqtt_tls.get_active(),
+            "ha_energy_enabled": self._check_ha_energy_enabled.get_active(),
+            "ha_energy_url": self._entries["ha_energy_url"].get_text().strip(),
+            "ha_energy_entity_id": self._entries["ha_energy_entity_id"].get_text().strip(),
+            "ha_energy_token": (
+                ""
+                if self._check_ha_energy_clear_token.get_active()
+                else self._entries["ha_energy_token"].get_text().strip()
+                or str(getattr(self.owner.args, "ha_energy_token", ""))
+            ),
+            "ha_energy_rate": self._entries["ha_energy_rate"].get_text().strip(),
+            "ha_energy_currency": self._entries["ha_energy_currency"].get_text().strip(),
             "notifications": self._check_notifications.get_active(),
             "notify_job_events": self._alert_checks["notify_job_events"].get_active(),
             "notify_long_pause": self._alert_checks["notify_long_pause"].get_active(),
@@ -1618,6 +1707,8 @@ class GtkSettingsDialog:
                 if "home assistant mqtt password" in error_text
                 else self.text["ha_mqtt_dependency_error"]
                 if "paho-mqtt" in error_text
+                else self.text["ha_energy_secret_error"]
+                if "home assistant energy token" in error_text
                 else str(exc)
             )
             self._notice(self.text["notice_check"], message, "warning")
@@ -1758,6 +1849,9 @@ class GtkOSD:
         self._pending_window_position: tuple[int, int] | None = None
         self._updates: queue.Queue[Snapshot] = queue.Queue(maxsize=1)
         self._history_updates: queue.SimpleQueue[tuple[PrintRecord | None, dict[str, Any] | None]] = queue.SimpleQueue()
+        self._energy_updates: queue.SimpleQueue[EnergyResult] = queue.SimpleQueue()
+        self._energy_capture_sessions: set[str] = set()
+        self._ha_energy_monitor = HomeAssistantEnergyMonitor(self._energy_updates)
         self._timeline_updates: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._notification_updates: queue.SimpleQueue[tuple[str, str, str]] = queue.SimpleQueue()
         self._alert_rule_engine = AlertRuleEngine()
@@ -2476,12 +2570,32 @@ class GtkOSD:
     def update(self, snapshot: Snapshot) -> None:
         event = snapshot.last_event
         with self._history_lock:
+            previous_energy_session = self.history_tracker.active_session_id
             printer_scope = self._timeline_printer_scope(snapshot)
             completed_print = self.history_tracker.observe(
                 snapshot,
                 usage_source=self.args.mode,
                 identity_scope=printer_scope,
             )
+            energy_start_session = self.history_tracker.take_energy_start_transition()
+            capture_sessions = getattr(self, "_energy_capture_sessions", set())
+            energy_monitor = getattr(self, "_ha_energy_monitor", None)
+            if completed_print is not None and previous_energy_session in capture_sessions:
+                self._energy_capture_sessions.discard(previous_energy_session)
+                completed_print = replace(completed_print, energy_tracking_enabled=True)
+                if energy_monitor is not None:
+                    if completed_print.outcome == "interrupted":
+                        energy_monitor.cancel(previous_energy_session)
+                    else:
+                        energy_monitor.finish(
+                            previous_energy_session,
+                            completed_print.record_id,
+                            home_assistant_energy_config(self.args),
+                        )
+            energy_config = home_assistant_energy_config(self.args)
+            if energy_start_session and energy_config is not None and energy_monitor is not None:
+                self._energy_capture_sessions.add(energy_start_session)
+                energy_monitor.begin(energy_start_session, energy_config)
             timelapse_manager = getattr(self, "timelapse_manager", None)
             if timelapse_manager is not None:
                 timelapse_manager.observe(
@@ -2638,6 +2752,8 @@ class GtkOSD:
             except queue.Empty:
                 break
             try:
+                if completed_print is not None:
+                    completed_print = annotate_material_cost(completed_print)
                 self.history_store.save_session_update(completed_print, checkpoint)
                 history_changed = history_changed or completed_print is not None
             except (OSError, sqlite3.DatabaseError, ValueError) as exc:
@@ -2653,6 +2769,33 @@ class GtkOSD:
                     observe_print(completed_print, printer_key=self._printer_storage_scope())
                 except (OSError, ValueError, TypeError) as exc:
                     LOGGER.warning("Cannot update maintenance counters: %s", type(exc).__name__)
+        energy_updates = getattr(self, "_energy_updates", None)
+        if energy_updates is not None:
+            while True:
+                try:
+                    energy_update = energy_updates.get_nowait()
+                except queue.Empty:
+                    break
+                existing = next(
+                    (record for record in self.history_store.records if record.record_id == energy_update.record_id),
+                    None,
+                )
+                if existing is None:
+                    continue
+                updated = replace(
+                    existing,
+                    measured_energy_kwh=energy_update.energy_kwh,
+                    electricity_cost=energy_update.energy_cost,
+                    electricity_currency=energy_update.energy_currency,
+                )
+                try:
+                    self.history_store.add(updated)
+                    history_changed = True
+                    history_window = self.history_window
+                    if history_window is not None:
+                        history_window.refresh()
+                except (OSError, sqlite3.DatabaseError, ValueError) as exc:
+                    LOGGER.warning("Cannot save Home Assistant energy measurement: %s", type(exc).__name__)
         while True:
             try:
                 timeline_update = self._timeline_updates.get_nowait()
@@ -4860,6 +5003,10 @@ class GtkOSD:
         if values.get("ha_mqtt_enabled", getattr(self.args, "ha_mqtt_enabled", False)) and not paho_available():
             raise ValueError("Install the optional paho-mqtt dependency with .[home-assistant]")
         save_settings(values)
+        if not values.get("ha_energy_enabled", getattr(self.args, "ha_energy_enabled", False)):
+            for session_id in tuple(self._energy_capture_sessions):
+                self._ha_energy_monitor.cancel(session_id)
+            self._energy_capture_sessions.clear()
         self._stop_workers()
         old_ha_mqtt_publisher = self._ha_mqtt_publisher
         old_ha_mqtt_device_id = getattr(old_ha_mqtt_publisher, "device_id", None)
@@ -4969,6 +5116,7 @@ class GtkOSD:
             self.timelapse_window.destroy()
             self.timelapse_window = None
         self._stop_workers()
+        self._ha_energy_monitor.close()
         if self.timelapse_manager is not None:
             self.timelapse_manager.close()
         if self._ntfy_publisher is not None:

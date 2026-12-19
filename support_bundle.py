@@ -27,13 +27,14 @@ SAFE_SETTINGS = (
     "notifications",
     "fullscreen",
     "ha_mqtt_enabled",
+    "ha_energy_enabled",
 )
 SAFE_CHOICES = {
     "mode": {"lan", "cloud"},
     "language": {"ru", "en"},
     "camera_quality": {"economy", "balanced", "high"},
 }
-SAFE_BOOLEANS = {"camera", "notifications", "fullscreen", "ha_mqtt_enabled"}
+SAFE_BOOLEANS = {"camera", "notifications", "fullscreen", "ha_mqtt_enabled", "ha_energy_enabled"}
 PACKAGES = (
     "kobra-s1-osd",
     "aiohttp",

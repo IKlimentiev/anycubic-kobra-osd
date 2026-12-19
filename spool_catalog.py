@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+import math
 import os
 import re
 import shutil
@@ -12,6 +13,7 @@ import subprocess
 import tempfile
 import uuid
 from datetime import UTC, datetime
+from dataclasses import replace
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
 from typing import Any
@@ -437,6 +439,51 @@ def find_spool(identifier: str, *, path: Path | None = None) -> dict[str, Any]:
         if value.casefold() in {str(spool["id"]).casefold(), str(spool["label_code"]).casefold()}:
             return spool
     raise ValueError("spool ID not found")
+
+
+def annotate_material_cost(record: PrintRecord, *, path: Path | None = None) -> PrintRecord:
+    """Snapshot a material estimate only for one stable, priced physical spool."""
+    if record.material_cost and record.material_currency:
+        return record
+    if record.start_observed is not True or len(record.feed_locations) != 1:
+        return record
+    location = record.feed_locations[0]
+    if location == "external":
+        return record
+    assignments = dict(record.feed_spool_ids)
+    spool_id = assignments.get(location)
+    if not spool_id or len(assignments) != 1:
+        return record
+    spool = _read_payload(path)["spools"].get(spool_id)
+    if not isinstance(spool, dict):
+        return record
+    try:
+        full_weight = Decimal(str(spool["full_filament_grams"]))
+        purchase_price = Decimal(str(spool["purchase_price"]))
+        density = float(spool["density_g_cm3"]) if spool.get("density_g_cm3") is not None else None
+        diameter = float(spool.get("diameter_mm", 1.75))
+        currency = str(spool.get("currency") or "")
+        grams = usage_grams(
+            record.material_usage,
+            record.material_usage_unit,
+            density_g_cm3=density,
+            diameter_mm=diameter,
+        )
+    except (KeyError, InvalidOperation, TypeError, ValueError, OverflowError):
+        return record
+    if (
+        not full_weight.is_finite()
+        or full_weight <= 0
+        or not purchase_price.is_finite()
+        or purchase_price < 0
+        or grams is None
+        or not math.isfinite(grams)
+        or grams < 0
+        or not re.fullmatch(r"[A-Z]{3}", currency, flags=re.ASCII)
+    ):
+        return record
+    amount = (purchase_price * Decimal(str(grams)) / full_weight).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return replace(record, material_cost=format(amount, ".2f"), material_currency=currency)
 
 
 def _assignment_key(printer_key: str, unit: int, slot: int) -> str:
