@@ -4,9 +4,11 @@ import unittest
 import queue
 import threading
 from types import SimpleNamespace
+from unittest.mock import patch
 
+from alert_rules import AlertRuleEngine
 from domain import Snapshot, TelemetryEvent, format_telemetry_details
-from kobra_osd import build_parser
+from kobra_osd import GtkOSD, build_parser
 from localization import UI_TEXT
 from print_history import printer_history_path
 from print_history import PrintRecord, PrintHistoryTracker, summarize_history
@@ -104,8 +106,8 @@ class HistoryAnalyticsTests(unittest.TestCase):
         self.assertNotEqual(path, printer_history_path("192.168.1.52"))
 
     def test_print_notifications_dedupe_updates_and_announce_resume(self):
-        app = object.__new__(__import__("kobra_osd").GtkOSD)
-        app.args = SimpleNamespace(mode="lan", notifications=True)
+        app = object.__new__(GtkOSD)
+        app.args = SimpleNamespace(mode="lan", ip="", notifications=True, notify_job_events=True)
         app._history_lock = threading.Lock()
         app.history_tracker = PrintHistoryTracker()
         app._last_notified_event = None
@@ -133,6 +135,63 @@ class HistoryAnalyticsTests(unittest.TestCase):
             except queue.Empty:
                 break
         self.assertEqual([item[0] for item in notifications], ["printing", "paused", "resumed"])
+        app.args.notify_job_events = False
+        app._last_notified_event = None
+        app.update(snapshot("printing", "start"))
+        self.assertTrue(app._notification_updates.empty())
+
+    def test_low_spool_notifications_repeat_only_after_configured_cooldown(self):
+        app = object.__new__(GtkOSD)
+        app._closing = False
+        app.args = SimpleNamespace(
+            notifications=True,
+            spool_low_threshold_grams=50,
+            alert_cooldown_minutes=30,
+            ip="printer",
+        )
+        app._last_low_spool_check_at = None
+        app._low_spool_last_fired = {}
+        app.history_store = SimpleNamespace(records=[])
+        app.labels = {
+            "notification_spool_low": "Low spool",
+            "notification_spool_low_body": "{spool}: {grams:.0f} g",
+            "spool_title": "Spool",
+        }
+        sent = []
+        app._desktop_notifier = SimpleNamespace(notify=lambda *args, **kwargs: sent.append((args, kwargs)))
+        estimated_spool = {
+            "id": "spool-1",
+            "remaining_source": "estimate",
+            "remaining_grams": 22,
+            "low": True,
+            "material": "PLA",
+        }
+        with (
+            patch("kobra_osd.list_spools", return_value=[estimated_spool]),
+            patch("kobra_osd.time.monotonic", side_effect=[100, 130, 1900]),
+        ):
+            app._check_low_spool_notifications()
+            app._check_low_spool_notifications()
+            app._check_low_spool_notifications()
+        self.assertEqual(len(sent), 2)
+
+    def test_confirmed_stale_telemetry_alert_is_queued_without_printer_commands(self):
+        app = object.__new__(GtkOSD)
+        app._closing = False
+        app.args = SimpleNamespace(notifications=True)
+        app.snapshot = Snapshot(connected=True, phase="printing", job="part.gcode.3mf", task_id="42")
+        app._last_snapshot_at = 100.0
+        app._alert_rule_engine = AlertRuleEngine()
+        app._notification_updates = queue.SimpleQueue()
+        app.labels = UI_TEXT["en"]
+
+        with patch("kobra_osd.time.monotonic", return_value=200.0):
+            app._check_alert_rule_notifications()
+
+        phase, body, message = app._notification_updates.get_nowait()
+        self.assertEqual(phase, "stale_telemetry")
+        self.assertEqual(body, "part.gcode.3mf: telemetry has not updated for 90 sec.")
+        self.assertEqual(message, "")
 
 
 if __name__ == "__main__":

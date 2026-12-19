@@ -247,6 +247,15 @@ ID одного имени файла недостаточно для возоб
 графической сессии Linux. Механизм не привязан к конкретной оболочке рабочего
 стола и работает с LAN- и Cloud-телеметрией. Уведомления можно отключить в
 расширенных настройках или флагом `--no-notifications`.
+В «Настройки → Дополнительно → Правила уведомлений» отдельно включаются
+события задания, длительная пауза, потеря свежей телеметрии и отклонение
+температуры сопла/стола. По умолчанию пауза считается длительной через 10 минут,
+телеметрия устаревает через 90 секунд; температурное правило выключено и
+срабатывает только во время печати при известной цели и устойчивом отклонении
+не менее 10 °C в течение 5 минут. Повторный сигнал ограничивается общим
+интервалом 30 минут, в том числе для оценочного остатка катушки. Предпросмотр
+показывает выбранные условия, но не отправляет уведомление. Пропущенные показания
+не превращаются в ноль.
 
 История хранится отдельно от настроек в
 `~/.local/share/kobra-osd/print-history.sqlite3` с доступом только владельцу.
@@ -1008,6 +1017,13 @@ the Linux desktop session. The mechanism is not tied to a specific desktop
 shell and works with LAN and Cloud telemetry. Disable notifications in Advanced
 Settings or with `--no-notifications`. Printer IPs, tokens, and raw network
 payloads are not stored in the history file.
+In Settings → Advanced options → Alert rules, you can separately enable job
+events, long pauses, stale telemetry, and nozzle/bed temperature deviations.
+The defaults are a 10-minute pause and 90 seconds without telemetry; temperature
+alerts are off and require a known target, active printing, and a sustained
+10 °C difference for 5 minutes. A shared 30-minute cooldown also limits repeated
+estimated low-spool alerts. Preview lists the selected conditions without
+sending a notification. Missing readings remain unknown.
 The local physical spool ID is retained only when OSD observed the print start
 and the spool assignment stayed unchanged through completion.
 

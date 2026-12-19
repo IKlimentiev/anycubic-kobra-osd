@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from camera import CameraStream, build_camera_command, capture_camera_snapshot, read_ppm_frame  # noqa: F401 - compatibility re-exports
+from alert_rules import AlertNotice, AlertRuleEngine, alert_policy, preview_alert_rules
 from cloud_history import MAX_CLOUD_HISTORY_PAGES, fetch_cloud_files, fetch_completed_cloud_records
 from config import (
     CONFIG_KEYS,
@@ -524,9 +525,15 @@ class GtkSettingsDialog:
             "history_retention_days": str(getattr(owner.args, "history_retention_days", 180)),
             "telemetry_retention_days": str(getattr(owner.args, "telemetry_retention_days", 30)),
             "telemetry_max_mb": str(getattr(owner.args, "telemetry_max_mb", 32)),
+            "alert_pause_minutes": str(getattr(owner.args, "alert_pause_minutes", 10)),
+            "alert_stale_seconds": str(getattr(owner.args, "alert_stale_seconds", 90)),
+            "alert_temperature_delta_c": str(float(getattr(owner.args, "alert_temperature_delta_c", 10.0))),
+            "alert_temperature_minutes": str(getattr(owner.args, "alert_temperature_minutes", 5)),
+            "alert_cooldown_minutes": str(getattr(owner.args, "alert_cooldown_minutes", 30)),
         }
         self._entries: dict[str, Any] = {}
         self._combos: dict[str, Any] = {}
+        self._alert_checks: dict[str, Any] = {}
         self._lan_visibility: list[Any] = []
         self._cloud_visibility: list[Any] = []
         self._advanced_visibility: list[Any] = []
@@ -830,6 +837,67 @@ class GtkSettingsDialog:
         self._check_save_window_position = save_position_check
         self._advanced_visibility.append(checks)
         body.attach(checks, 0, row, 2, 1)
+        row += 1
+
+        alerts_heading = self.Gtk.Label(label=self.text["alerts_section"], xalign=0)
+        alerts_heading.get_style_context().add_class("kobra-section")
+        alerts_separator = self.Gtk.Separator(orientation=self.Gtk.Orientation.HORIZONTAL)
+        self._advanced_visibility.extend((alerts_heading, alerts_separator))
+        body.attach(alerts_heading, 0, row, 2, 1)
+        row += 1
+        body.attach(alerts_separator, 0, row, 2, 1)
+        row += 1
+        alert_checks = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=self.G.CONTROL_GAP)
+        for key in (
+            "notify_job_events",
+            "notify_long_pause",
+            "notify_stale_telemetry",
+            "notify_temperature_deviation",
+        ):
+            check = self.Gtk.CheckButton(label=self.text[key])
+            check.set_active(bool(getattr(self.owner.args, key, key != "notify_temperature_deviation")))
+            check.get_style_context().add_class("kobra-check")
+            self._alert_checks[key] = check
+            alert_checks.pack_start(check, False, False, 0)
+        self._advanced_visibility.append(alert_checks)
+        body.attach(alert_checks, 0, row, 2, 1)
+        row += 1
+        pause_combo = self._combo(
+            "alert_pause_minutes",
+            tuple((str(value), f"{value} {self.text['minutes_short']}") for value in (5, 10, 15, 30, 60, 120)),
+        )
+        row = self._row(body, row, self.text["alert_pause_threshold"], pause_combo, self._advanced_visibility)
+        stale_combo = self._combo(
+            "alert_stale_seconds",
+            tuple((str(value), f"{value} {self.text['seconds_short']}") for value in (30, 60, 90, 120, 300, 600)),
+        )
+        row = self._row(body, row, self.text["alert_stale_threshold"], stale_combo, self._advanced_visibility)
+        delta_values = (5, 10, 15, 20, 25, 30)
+        configured_delta = float(self._vars["alert_temperature_delta_c"])
+        if configured_delta not in delta_values:
+            delta_values = tuple(sorted((*delta_values, configured_delta)))
+        delta_combo = self._combo(
+            "alert_temperature_delta_c",
+            tuple((str(float(value)), f"{value:g} °C") for value in delta_values),
+        )
+        row = self._row(body, row, self.text["alert_temperature_delta"], delta_combo, self._advanced_visibility)
+        temperature_duration = self._combo(
+            "alert_temperature_minutes",
+            tuple((str(value), f"{value} {self.text['minutes_short']}") for value in (1, 2, 3, 5, 10, 15, 30)),
+        )
+        row = self._row(
+            body, row, self.text["alert_temperature_duration"], temperature_duration, self._advanced_visibility
+        )
+        cooldown_combo = self._combo(
+            "alert_cooldown_minutes",
+            tuple((str(value), f"{value} {self.text['minutes_short']}") for value in (5, 10, 15, 30, 45, 60, 120, 180)),
+        )
+        row = self._row(body, row, self.text["alert_cooldown"], cooldown_combo, self._advanced_visibility)
+        preview_button = self.Gtk.Button(label=self.text["alert_preview"])
+        preview_button.get_style_context().add_class("kobra-secondary")
+        preview_button.connect("clicked", self._preview_alert_rules)
+        self._advanced_visibility.append(preview_button)
+        body.attach(preview_button, 1, row, 1, 1)
         row += 1
 
         data_heading = self.Gtk.Label(label=self.text["data_section"], xalign=0)
@@ -1197,6 +1265,32 @@ class GtkSettingsDialog:
             move_window(dialog, parent_x + 90, parent_y + 100, wayland=False)
         dialog.present()
 
+    def _preview_alert_rules(self, *_args: Any) -> None:
+        values = {key: button.get_active() for key, button in self._alert_checks.items()}
+        values.update(
+            alert_pause_minutes=int(self._combos["alert_pause_minutes"].get_active_id() or "10"),
+            alert_stale_seconds=int(self._combos["alert_stale_seconds"].get_active_id() or "90"),
+            alert_temperature_delta_c=float(self._combos["alert_temperature_delta_c"].get_active_id() or "10"),
+            alert_temperature_minutes=int(self._combos["alert_temperature_minutes"].get_active_id() or "5"),
+            alert_cooldown_minutes=int(self._combos["alert_cooldown_minutes"].get_active_id() or "30"),
+        )
+        enabled = self._check_notifications.get_active()
+        if not enabled:
+            values.update(
+                notify_job_events=False,
+                notify_long_pause=False,
+                notify_stale_telemetry=False,
+                notify_temperature_deviation=False,
+            )
+        try:
+            low_spool = float(self._entries["spool_low_threshold_grams"].get_text().strip().replace(",", "."))
+        except ValueError:
+            self._notice(self.text["notice_check"], self.text["notice_numbers"], "warning")
+            return
+        policy = alert_policy(values)
+        details = preview_alert_rules(policy, self.text, low_spool_grams=max(0.0, low_spool) if enabled else 0.0)
+        self._notice(self.text["alert_preview_title"], "\n".join(f"• {line}" for line in details), "info")
+
     def _save(self) -> None:
         mode = self._vars["mode"]
         ip = self._entries["ip"].get_text().strip()
@@ -1249,6 +1343,15 @@ class GtkSettingsDialog:
             "save_window_position": self._check_save_window_position.get_active(),
             "camera_quality": self._combos["camera_quality"].get_active_id() or "high",
             "notifications": self._check_notifications.get_active(),
+            "notify_job_events": self._alert_checks["notify_job_events"].get_active(),
+            "notify_long_pause": self._alert_checks["notify_long_pause"].get_active(),
+            "notify_stale_telemetry": self._alert_checks["notify_stale_telemetry"].get_active(),
+            "notify_temperature_deviation": self._alert_checks["notify_temperature_deviation"].get_active(),
+            "alert_pause_minutes": int(self._combos["alert_pause_minutes"].get_active_id() or "10"),
+            "alert_stale_seconds": int(self._combos["alert_stale_seconds"].get_active_id() or "90"),
+            "alert_temperature_delta_c": float(self._combos["alert_temperature_delta_c"].get_active_id() or "10"),
+            "alert_temperature_minutes": int(self._combos["alert_temperature_minutes"].get_active_id() or "5"),
+            "alert_cooldown_minutes": int(self._combos["alert_cooldown_minutes"].get_active_id() or "30"),
             "language": self._combos["language"].get_active_id() or "ru",
             "log_level": self._combos["log_level"].get_active_id() or "INFO",
             "history_retention_days": int(self._combos["history_retention_days"].get_active_id() or "180"),
@@ -1387,7 +1490,8 @@ class GtkOSD:
         self._history_updates: queue.SimpleQueue[tuple[PrintRecord | None, dict[str, Any] | None]] = queue.SimpleQueue()
         self._timeline_updates: queue.SimpleQueue[Any] = queue.SimpleQueue()
         self._notification_updates: queue.SimpleQueue[tuple[str, str, str]] = queue.SimpleQueue()
-        self._low_spool_notified: set[str] = set()
+        self._alert_rule_engine = AlertRuleEngine()
+        self._low_spool_last_fired: dict[str, float] = {}
         self._last_low_spool_check_at: float | None = None
         self._maintenance_notified: set[str] = set()
         self._last_maintenance_check_at: float | None = None
@@ -2085,7 +2189,13 @@ class GtkOSD:
                             "",
                         )
                     )
-            if notifications_enabled and event is not None and event.kind in {"print", "project"} and event.meaningful:
+            if (
+                notifications_enabled
+                and bool(getattr(self.args, "notify_job_events", True))
+                and event is not None
+                and event.kind in {"print", "project"}
+                and event.meaningful
+            ):
                 signature = (
                     snapshot.task_id if snapshot.task_id != "—" else snapshot.job,
                     event.phase or event.job_state.lower(),
@@ -2209,6 +2319,7 @@ class GtkOSD:
             self._update_accessible_summary()
             self._sync_taskbar_progress()
             self._sync_activity_animation()
+        self._check_alert_rule_notifications()
         if history_changed and self.history_window is not None:
             self.history_window.refresh()
         if history_changed:
@@ -2290,9 +2401,50 @@ class GtkOSD:
             body += f" · {message[:160]}"
         self._desktop_notifier.notify(title, body, urgent=phase == "failed")
 
+    def _check_alert_rule_notifications(self) -> None:
+        if getattr(self, "_closing", False):
+            return
+        engine = getattr(self, "_alert_rule_engine", None)
+        if engine is None:
+            return
+        if not getattr(self.args, "notifications", False):
+            engine.clear_conditions()
+            return
+        now = time.monotonic()
+        received_at = getattr(self, "_last_snapshot_at", None)
+        stale_age = None if received_at is None else max(0.0, now - received_at)
+        policy = alert_policy(self.args)
+        notices = engine.evaluate(
+            getattr(self, "snapshot", None),
+            policy=policy,
+            now=now,
+            stale_age_seconds=stale_age,
+        )
+        for notice in notices:
+            body = self._alert_notice_body(notice)
+            if body:
+                self._notification_updates.put((notice.rule, body, ""))
+
+    def _alert_notice_body(self, notice: AlertNotice) -> str:
+        if notice.rule == "long_pause":
+            return self.labels["notification_long_pause_body"].format(job=notice.job, minutes=int(notice.threshold))
+        if notice.rule == "stale_telemetry":
+            return self.labels["notification_stale_telemetry_body"].format(
+                job=notice.job, seconds=int(notice.threshold)
+            )
+        if notice.rule == "temperature_deviation" and notice.actual is not None and notice.target is not None:
+            return self.labels["notification_temperature_deviation_body"].format(
+                job=notice.job,
+                source=self.labels[f"alert_source_{notice.source}"],
+                actual=notice.actual,
+                target=notice.target,
+                delta=notice.threshold,
+                minutes=max(1, round(notice.duration_seconds / 60)),
+            )
+        return ""
+
     def _check_low_spool_notifications(self, *, force: bool = False) -> None:
         if self._closing or not getattr(self.args, "notifications", False):
-            self._low_spool_notified.clear()
             return
         checked_at = time.monotonic()
         if not force and self._last_low_spool_check_at is not None and checked_at - self._last_low_spool_check_at < 30:
@@ -2300,7 +2452,6 @@ class GtkOSD:
         self._last_low_spool_check_at = checked_at
         threshold = float(getattr(self.args, "spool_low_threshold_grams", 50.0))
         if threshold <= 0:
-            self._low_spool_notified.clear()
             return
         try:
             spools = list_spools(
@@ -2316,12 +2467,13 @@ class GtkOSD:
             for item in spools
             if item.get("remaining_source") == "estimate" and item.get("low")
         }
-        already_notified = self._low_spool_notified & low_spool_ids
+        cooldown = int(getattr(self.args, "alert_cooldown_minutes", 30)) * 60
         for spool in spools:
             spool_id = str(spool.get("id") or "")
             if not spool_id or spool.get("remaining_source") != "estimate" or not spool.get("low"):
                 continue
-            if spool_id in already_notified:
+            last_fired = self._low_spool_last_fired.get(spool_id, float("-inf"))
+            if checked_at - last_fired < cooldown:
                 continue
             title = self.labels["notification_spool_low"]
             name = spool.get("label_code") or spool.get("material") or self.labels["spool_title"]
@@ -2331,10 +2483,15 @@ class GtkOSD:
             )
             try:
                 self._desktop_notifier.notify(title, body, urgent=False)
-                already_notified.add(spool_id)
+                self._low_spool_last_fired[spool_id] = checked_at
             except Exception as exc:
                 LOGGER.debug("Cannot send low spool notification: %s", type(exc).__name__)
-        self._low_spool_notified = already_notified
+        expired_before = checked_at - max(cooldown * 2, 3600)
+        self._low_spool_last_fired = {
+            spool_id: fired_at
+            for spool_id, fired_at in self._low_spool_last_fired.items()
+            if fired_at >= expired_before or spool_id in low_spool_ids
+        }
 
     def _check_maintenance_notifications(self, *, force: bool = False) -> None:
         if self._closing or not getattr(self.args, "notifications", False):
@@ -4173,6 +4330,15 @@ class GtkOSD:
             self.window.unfullscreen()
             self._apply_window_geometry()
         self._last_snapshot_at = None
+        if hasattr(self, "_alert_rule_engine"):
+            self._alert_rule_engine.clear_conditions()
+        notification_updates = getattr(self, "_notification_updates", None)
+        if notification_updates is not None:
+            while True:
+                try:
+                    notification_updates.get_nowait()
+                except queue.Empty:
+                    break
         self._start_workers()
         self._check_low_spool_notifications(force=True)
         self.area.queue_draw()
@@ -4500,6 +4666,17 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     notifications.add_argument("--notifications", dest="notifications", action="store_true")
     notifications.add_argument("--no-notifications", dest="notifications", action="store_false")
     parser.set_defaults(notifications=bool(default("notifications", True)))
+    parser.set_defaults(
+        notify_job_events=bool(default("notify_job_events", True)),
+        notify_long_pause=bool(default("notify_long_pause", True)),
+        notify_stale_telemetry=bool(default("notify_stale_telemetry", True)),
+        notify_temperature_deviation=bool(default("notify_temperature_deviation", False)),
+        alert_pause_minutes=default("alert_pause_minutes", 10),
+        alert_stale_seconds=default("alert_stale_seconds", 90),
+        alert_temperature_delta_c=default("alert_temperature_delta_c", 10.0),
+        alert_temperature_minutes=default("alert_temperature_minutes", 5),
+        alert_cooldown_minutes=default("alert_cooldown_minutes", 30),
+    )
     parser.set_defaults(history_retention_days=default("history_retention_days", 180))
     parser.set_defaults(telemetry_retention_days=default("telemetry_retention_days", 30))
     parser.set_defaults(telemetry_max_mb=default("telemetry_max_mb", 32))

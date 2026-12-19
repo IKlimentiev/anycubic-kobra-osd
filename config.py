@@ -40,6 +40,15 @@ class AppConfig:
     fullscreen: bool = False
     camera: bool = False
     notifications: bool = True
+    notify_job_events: bool = True
+    notify_long_pause: bool = True
+    notify_stale_telemetry: bool = True
+    notify_temperature_deviation: bool = False
+    alert_pause_minutes: int = 10
+    alert_stale_seconds: int = 90
+    alert_temperature_delta_c: float = 10.0
+    alert_temperature_minutes: int = 5
+    alert_cooldown_minutes: int = 30
     history_retention_days: int = 180
     telemetry_retention_days: int = 30
     telemetry_max_mb: int = 32
@@ -68,6 +77,15 @@ ENVIRONMENT_KEYS = {
     "fullscreen": "KOBRA_FULLSCREEN",
     "camera": "KOBRA_CAMERA",
     "notifications": "KOBRA_NOTIFICATIONS",
+    "notify_job_events": "KOBRA_NOTIFY_JOB_EVENTS",
+    "notify_long_pause": "KOBRA_NOTIFY_LONG_PAUSE",
+    "notify_stale_telemetry": "KOBRA_NOTIFY_STALE_TELEMETRY",
+    "notify_temperature_deviation": "KOBRA_NOTIFY_TEMPERATURE_DEVIATION",
+    "alert_pause_minutes": "KOBRA_ALERT_PAUSE_MINUTES",
+    "alert_stale_seconds": "KOBRA_ALERT_STALE_SECONDS",
+    "alert_temperature_delta_c": "KOBRA_ALERT_TEMPERATURE_DELTA_C",
+    "alert_temperature_minutes": "KOBRA_ALERT_TEMPERATURE_MINUTES",
+    "alert_cooldown_minutes": "KOBRA_ALERT_COOLDOWN_MINUTES",
     "telemetry_retention_days": "KOBRA_TELEMETRY_RETENTION_DAYS",
     "telemetry_max_mb": "KOBRA_TELEMETRY_MAX_MB",
     "spool_low_threshold_grams": "KOBRA_SPOOL_LOW_THRESHOLD_GRAMS",
@@ -165,9 +183,40 @@ def coerce_setting(key: str, value: Any) -> Any:
         if result not in {8, 16, 32, 64}:
             raise ValueError("telemetry storage limit must be 8, 16, 32, or 64 MB")
         return result
+    if key == "alert_pause_minutes":
+        result = _int_value(value, minimum=1, maximum=120)
+        if result not in {5, 10, 15, 30, 60, 120}:
+            raise ValueError("long pause threshold must be 5, 10, 15, 30, 60, or 120 minutes")
+        return result
+    if key == "alert_stale_seconds":
+        result = _int_value(value, minimum=15, maximum=600)
+        if result not in {30, 60, 90, 120, 300, 600}:
+            raise ValueError("stale telemetry threshold must be 30, 60, 90, 120, 300, or 600 seconds")
+        return result
+    if key == "alert_temperature_delta_c":
+        return _float_value(value, minimum=1.0, maximum=50.0)
+    if key == "alert_temperature_minutes":
+        result = _int_value(value, minimum=1, maximum=30)
+        if result not in {1, 2, 3, 5, 10, 15, 30}:
+            raise ValueError("temperature deviation duration must be 1, 2, 3, 5, 10, 15, or 30 minutes")
+        return result
+    if key == "alert_cooldown_minutes":
+        result = _int_value(value, minimum=5, maximum=180)
+        if result not in {5, 10, 15, 30, 45, 60, 120, 180}:
+            raise ValueError("alert cooldown must be 5, 10, 15, 30, 45, 60, 120, or 180 minutes")
+        return result
     if key == "spool_low_threshold_grams":
         return _float_value(value, minimum=0.0, maximum=10_000.0)
-    if key in {"fullscreen", "camera", "notifications", "save_window_position"}:
+    if key in {
+        "fullscreen",
+        "camera",
+        "notifications",
+        "notify_job_events",
+        "notify_long_pause",
+        "notify_stale_telemetry",
+        "notify_temperature_deviation",
+        "save_window_position",
+    }:
         return _bool_value(value)
     raise KeyError(key)
 

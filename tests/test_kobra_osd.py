@@ -1098,6 +1098,26 @@ class FormattingTests(unittest.TestCase):
         with patch.dict("os.environ", {"KOBRA_POLL": "7"}, clear=False):
             self.assertEqual(setting_default("poll", {"poll": 30}), 7)
 
+    def test_alert_settings_use_validated_environment_and_parser_defaults(self):
+        environment = {
+            "KOBRA_NOTIFY_JOB_EVENTS": "no",
+            "KOBRA_ALERT_PAUSE_MINUTES": "15",
+            "KOBRA_ALERT_STALE_SECONDS": "120",
+            "KOBRA_ALERT_TEMPERATURE_DELTA_C": "12.5",
+            "KOBRA_ALERT_TEMPERATURE_MINUTES": "3",
+            "KOBRA_ALERT_COOLDOWN_MINUTES": "45",
+        }
+        with patch.dict("os.environ", environment, clear=False):
+            args = build_parser({}).parse_args([])
+        self.assertFalse(args.notify_job_events)
+        self.assertEqual(args.alert_pause_minutes, 15)
+        self.assertEqual(args.alert_stale_seconds, 120)
+        self.assertEqual(args.alert_temperature_delta_c, 12.5)
+        self.assertEqual(args.alert_temperature_minutes, 3)
+        self.assertEqual(args.alert_cooldown_minutes, 45)
+        with self.assertRaises(ValueError):
+            config_from_mapping({"alert_pause_minutes": 7})
+
     def test_keyring_keeps_cloud_token_out_of_settings_file(self):
         stored = {}
         keyring = SimpleNamespace(

@@ -60,6 +60,12 @@ class GtkSmokeTests(unittest.TestCase):
                 self.assertEqual(settings.text["save"], expected)
                 self.assertTrue(settings._mode_buttons["lan"].get_active())
                 self.assertFalse(settings._mode_buttons["cloud"].get_active())
+                previews = []
+                settings._notice = lambda title, message, tone: previews.append((title, message, tone))
+                settings._preview_alert_rules()
+                self.assertEqual(previews[0][0], settings.text["alert_preview_title"])
+                self.assertIn(settings.text["alert_preview_job_events"], previews[0][1])
+                self.assertIn(settings.text["alert_preview_cooldown"].format(minutes=30), previews[0][1])
                 settings._mode_buttons["cloud"].clicked()
                 self.assertEqual(settings._vars["mode"], "cloud")
                 self.assertTrue(settings._mode_buttons["cloud"].get_active())
