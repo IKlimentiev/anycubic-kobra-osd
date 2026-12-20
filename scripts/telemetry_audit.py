@@ -11,15 +11,17 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+from collections import deque
 from collections.abc import Mapping
-from dataclasses import fields, is_dataclass
+from dataclasses import fields, is_dataclass, replace
 from enum import Enum
 from typing import Any
 
 import aiohttp
-from anycubic_lan import AnycubicLanClient, __version__ as LAN_VERSION, handshake
+from anycubic_lan import __version__ as LAN_VERSION, handshake
 
-from domain import Snapshot, lan_snapshot
+from domain import Snapshot, TelemetryEvent, lan_snapshot, report_event
+from telemetry import _ObservedLanClient
 
 
 SENSITIVE_FIELDS = frozenset({"token", "password", "file_upload_url", "fileUploadurl"})
@@ -91,11 +93,15 @@ def _state_summary(state: Any) -> dict[str, Any]:
 
 async def collect(ip: str, timeout: float) -> dict[str, Any]:
     state_holder: list[Any] = []
+    observed_events: deque[TelemetryEvent] = deque(maxlen=64)
     ready = asyncio.Event()
 
     async with aiohttp.ClientSession() as session:
         connection = await handshake(session, ip, request_timeout=timeout)
-        client = AnycubicLanClient(connection)
+        client = _ObservedLanClient(
+            connection,
+            report_listener=lambda report: observed_events.append(report_event(report)),
+        )
 
         def on_state(state: Any) -> None:
             state_holder.append(state)
@@ -123,10 +129,26 @@ async def collect(ip: str, timeout: float) -> dict[str, Any]:
         raise RuntimeError("anycubic-lan returned no PrinterState after query_all")
     state = max(enumerate(state_holder), key=lambda item: (_state_score(item[1]), item[0]))[1]
     snapshot: Snapshot = lan_snapshot(state)
+    current_job = getattr(state, "job", None)
+    task_id = getattr(current_job, "task_id", None)
+    if current_job is not None and task_id not in (None, 0) and not getattr(current_job, "is_finished", False):
+        cached_speed: tuple[str, float] | None = None
+        for event in observed_events:
+            if event.kind == "print" and event.action == "start":
+                cached_speed = None
+            if event.reported_speed_percent is not None and event.job_task_id:
+                cached_speed = (event.job_task_id, event.reported_speed_percent)
+        if cached_speed is not None and cached_speed[0] == str(task_id) and snapshot.speed_percent == "—":
+            snapshot = replace(snapshot, speed_percent=f"{cached_speed[1]:g}%")
     return {
         "library": {"name": "anycubic-lan", "version": LAN_VERSION},
         "observed_state_updates": len(state_holder),
         "state_update_summaries": [_state_summary(item) for item in state_holder],
+        "observed_print_speed_reports": [
+            {"action": event.action, "speed_percent": event.reported_speed_percent}
+            for event in observed_events
+            if event.kind == "print" and event.reported_speed_percent is not None
+        ],
         "state_schema": _schema(state),
         "observed_state": _safe(state),
         "snapshot": _safe(snapshot),

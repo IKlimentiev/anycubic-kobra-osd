@@ -115,6 +115,8 @@ class TelemetryEvent:
     topic: str = ""
     payload_keys: tuple[str, ...] = ()
     payload_schema: tuple[tuple[str, str], ...] = ()
+    job_task_id: str = ""
+    reported_speed_percent: float | None = None
     received_at: float = 0.0
 
     @property

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import queue
 import re
 import time
@@ -616,14 +617,44 @@ def report_event(report: Any) -> TelemetryEvent:
     feed = pick(report, "feed")
     feed_source = str(pick(feed, "source", default="") or "")
     payload = pick(envelope, "data", default={})
+    kind = str(pick(envelope, "kind", default=pick(report, "kind", default="")) or "")
+    action = str(pick(envelope, "action", default="") or "")
+    raw_speed_percent = pick(payload, "settings.print_speed_pct")
+    reported_speed_percent = None
+    if (
+        kind == "print"
+        and action in {"start", "update"}
+        and isinstance(raw_speed_percent, (int, float))
+        and not isinstance(raw_speed_percent, bool)
+    ):
+        try:
+            speed_percent = float(raw_speed_percent)
+        except (OverflowError, ValueError):
+            pass
+        else:
+            if math.isfinite(speed_percent) and speed_percent >= 0:
+                reported_speed_percent = speed_percent
+    raw_task_id = pick(report, "job.task_id")
+    if raw_task_id is None:
+        raw_task_id = pick(payload, "taskid", "task_id")
+    if isinstance(raw_task_id, int) and not isinstance(raw_task_id, bool) and raw_task_id != 0:
+        task_id = str(raw_task_id)
+    elif (
+        isinstance(raw_task_id, str)
+        and re.fullmatch(r"-?[0-9]+", raw_task_id.strip()) is not None
+        and int(raw_task_id.strip()) != 0
+    ):
+        task_id = str(int(raw_task_id.strip()))
+    else:
+        task_id = ""
     payload_keys = (
         tuple(key for raw_key in islice(payload.keys(), 32) if (key := str(raw_key)) and _SCHEMA_KEY.fullmatch(key))
         if isinstance(payload, Mapping)
         else ()
     )
     event = TelemetryEvent(
-        kind=str(pick(envelope, "kind", default=pick(report, "kind", default="")) or ""),
-        action=str(pick(envelope, "action", default="") or ""),
+        kind=kind,
+        action=action,
         state=envelope_state,
         code=_int_value(pick(envelope, "code")),
         message=str(pick(envelope, "msg", default="") or ""),
@@ -639,6 +670,8 @@ def report_event(report: Any) -> TelemetryEvent:
         topic=_safe_string(pick(envelope, "topic"), ""),
         payload_keys=payload_keys,
         payload_schema=_payload_schema(payload),
+        job_task_id=task_id,
+        reported_speed_percent=reported_speed_percent,
     )
     return event
 

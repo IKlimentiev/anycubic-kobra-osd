@@ -763,7 +763,7 @@ RU/EN-снимки компактного OSD 520×470 px; нижний прос
 
 #### Sprint 15 — ревизия Anycubic-библиотек и новые Cloud-функции (P1/P2)
 
-Сверка актуальных библиотек выполнена 15 декабря 2026. Новые зависимости
+Сверка актуальных библиотек выполнена 20 декабря 2026. Новые зависимости
 пока не добавлены: текущая LAN-библиотека остаётся на последней опубликованной
 версии, а новый Cloud SDK требует отдельной проверки credentials, зрелости и
 совместимости.
@@ -776,13 +776,15 @@ RU/EN-снимки компактного OSD 520×470 px; нижний прос
   PyPI](https://pypi.org/project/anycubic-lan/), [anycubic-cloud-api 0.4.38 на
   PyPI](https://pypi.org/project/anycubic-cloud-api/0.4.38/), [исходники Cloud
   API](https://github.com/Nino6689/anycubic-cloud-api/tree/main/src/anycubic_cloud_api).
-- [x] Оценить новый `anycubic-cloud-client 0.1.4`: MIT, Python 3.13+, HTTP,
-  MQTT, команды, файлы и Cloud camera signalling. Пакет остаётся alpha с одним
-  сопровождающим; PyPI не публикует provenance. Он не включает клиентские
-  credentials и требует `CloudSecrets`; Anycubic не публикует открытый
-  developer API. Camera signalling не передаёт видеопоток и сам по себе не
-  добавляет декодер WebRTC. Поэтому SDK не является drop-in заменой текущему
-  адаптеру. Источники: [релиз 0.1.4 на PyPI](https://pypi.org/project/anycubic-cloud-client/),
+- [x] Оценить актуальный `anycubic-cloud-client 0.1.5`: MIT, Python 3.13+,
+  HTTP job/sliced-file detail, MQTT, файлы и Cloud camera signalling. PyPI
+  помечает пакет как alpha; у релиза нет provenance attestation. SDK не
+  включает Anycubic credentials и требует `CloudSecrets`; Anycubic не
+  публикует открытый developer API. Camera signalling не передаёт
+  видеопоток. Документированные job/file методы ещё не подтверждены на Cloud
+  аккаунте и не доказывают новые измеренные поля сверх уже установленного
+  `anycubic-cloud-api`; SDK не является заменой адаптеру и зависимостью не
+  добавлен. Источники: [релиз 0.1.5 на PyPI](https://pypi.org/project/anycubic-cloud-client/),
   [README и ограничения SDK](https://github.com/Nino6689/anycubic-cloud-client).
 - [x] Просмотреть `kobra-connect` как сторонний LAN-вариант. Он дублирует
   Anycubic MQTT-клиент и включает Moonraker bridge с командами запуска,
@@ -1131,6 +1133,12 @@ examples](https://matplotlib.org/stable/gallery/user_interfaces/index.html).
   values; сохраняются безопасные envelope metadata и payload field names.
 - [x] Составить матрицу покрытия источников в `TELEMETRY_COVERAGE.md`.
 - [x] Сохранять meaningful raw LAN events до merge в `PrinterState`.
+- [x] Сохранять allowlisted `settings.print_speed_pct` из `print/start|update`
+  в Snapshot активного задания, сопоставляя task ID и очищая кэш при старте,
+  завершении или смене задания. Raw payload не сохраняется; наличие поля на
+  конкретном принтере требует live capture. Повторный аудит 20 декабря не
+  дошёл до принтера: локальная среда запретила socket connect (`Operation not
+  permitted`), это не свидетельство состояния устройства.
 - [x] Добавить bounded history, unknown report visibility и коды ошибок
   принтера.
 - [x] Расширить Snapshot данными chamber, fan, position, capabilities,

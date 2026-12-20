@@ -65,13 +65,17 @@ warning, and Cloud freshness remains covered by the overall snapshot age.
 
 LAN report field names and primitive/container types are summarized in memory
 for the current connection only. The bounded schema view counts observations
-and their latest time, but never stores values, full MQTT payloads, upload URLs
-or credentials. It retains up to 256 distinct field/type combinations, samples
-only the first two items of nested arrays, and applies fixed depth and node
-limits. The details window shows a recent, per-report-kind selection for
+and their latest time, but never stores raw values, full MQTT payloads, upload
+URLs or credentials. It retains up to 256 distinct field/type combinations,
+samples only the first two items of nested arrays, and applies fixed depth and
+node limits. The details window shows a recent, per-report-kind selection for
 review alongside the coverage matrix without pretending every field is new or
-unmapped. Cloud mode has no equivalent raw LAN envelope; it reports the last
-API update time only.
+unmapped. One explicitly allowlisted value is retained separately: numeric
+`data.settings.print_speed_pct` from a LAN `print` start/update report is
+attached to the active job's in-memory snapshot when its task ID matches. It
+is cleared on a new start, a terminal/idle state or a different task ID; no
+raw payload is copied. Cloud mode has no equivalent raw LAN envelope; it
+reports the last API update time only.
 
 The detail view makes recent ACE feed events explicit, including the reported
 source, unit/box and slot when those fields are available. Printer-specific
@@ -158,7 +162,7 @@ busy. The raw value remains available in the detail view and debug log.
 | current `Job` filename/progress/layers/time | yes | job, progress, remaining, layers, print-time hint | job text + progress chart | `name` is shortened visually; full filename stays in `Snapshot` |
 | `Job.local_task` and `last_job` | yes | no | yes | added after audit |
 | `Job.supplies_usage` | yes | no live metric | print history | LAN value is aggregate millimetres; conversion to grams requires known spool density and diameter |
-| `speed_mode_raw` / derived speed preset | yes | preset | preset + raw | LAN has no speed percentage field |
+| `speed_mode_raw` / derived speed preset | yes | preset | preset + raw | A separate percentage is read only from `print` start/update `data.settings.print_speed_pct`; it is shown for the matching current job. |
 | nozzle/bed/chamber temperatures | yes | nozzle/bed | all | chamber is `—` when `has_chamber` is false |
 | fans | yes | main fan | all | auxiliary and box values retained |
 | axis position | yes | no | yes | may be absent until axis report |
@@ -175,13 +179,20 @@ busy. The raw value remains available in the detail view and debug log.
 
 The following are not LAN-library fields and therefore remain `—` in LAN
 mode: download percentage, signal strength and a separate camera streaming
-state. They are cloud/API concepts, not losses in the LAN adapter.
+state. They are cloud/API concepts, not losses in the LAN adapter. The
+percentage from a print settings report is transient: if the printer does not
+send a start/update report with that setting during the observed job, the OSD
+leaves it unknown.
 
 The file-upload URL is deliberately redacted and not exposed by the OSD. Raw
 MQTT envelope `data` values are also intentionally not persisted in the UI:
 the event keeps safe envelope metadata and payload field names, while typed
-state fields carry the supported values. This avoids leaking credentials or
-large protocol payloads while making coverage gaps auditable.
+state fields and the single allowlisted print percentage carry supported
+values. This avoids leaking credentials or large protocol payloads while
+making coverage gaps auditable. The upstream protocol notes that this
+percentage appears only on `print` start/update reports; it has not yet been
+captured from this physical printer in this run. See the [LAN protocol
+notes](https://github.com/Nino6689/anycubic-lan/blob/main/docs/PROTOCOL.md#72-commands).
 
 ## Live read-only audit
 
@@ -276,6 +287,16 @@ not invent a live usage unit.
   protocol evidence does not establish a safe file-download operation, so the
   OSD does not fetch files or remote previews. It can extract an embedded PNG
   preview from a sliced `.3mf` already on the computer.
+- Cloud project/file details are already read through the installed Cloud API
+  adapter and read-only `--list-cloud-files`. Cloud/slicer G-code metadata can
+  include estimated time and per-material usage, but these are planned values,
+  not measurements from the active print. Local `.3mf` inspection has the same
+  provenance boundary and does not change inventory or print history.
+- Klipper/Moonraker objects may add motion, heater, fan and print-stat fields
+  only when a Moonraker server is already exposed by the printer. The current
+  optional `:7125` integration reads ACEPRO status; availability of general
+  Moonraker objects on this Kobra S1 has not been confirmed. A firmware mod is
+  not installed for this telemetry audit.
 - Captured reason codes are mapped only for 10401 (user pause), 10601 (user
   stop), and 11518 (filament stuck). The last was observed on a Kobra 3 in
   community hardware reports and is not yet revalidated on this Kobra S1.

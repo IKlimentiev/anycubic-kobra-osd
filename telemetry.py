@@ -132,6 +132,18 @@ def _pick(obj: Any, *names: str, default: Any = None) -> Any:
     return default
 
 
+def _task_id_key(value: Any) -> str | None:
+    """Normalize a nonzero task id, including firmware's reusable ``-1`` id."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value) if value != 0 else None
+    if isinstance(value, str):
+        normalized = value.strip()
+        if normalized.isdecimal() or (normalized.startswith("-") and normalized[1:].isdecimal()):
+            numeric = int(normalized)
+            return str(numeric) if numeric != 0 else None
+    return None
+
+
 def _int_or_none(value: Any) -> int | None:
     try:
         return int(value) if value is not None else None
@@ -419,6 +431,7 @@ class Monitor:
                 events: deque[TelemetryEvent] = deque(maxlen=40)
                 latest_event: list[TelemetryEvent | None] = [None]
                 latest_path: list[FilamentPath] = [FilamentPath()]
+                latest_speed_percent: list[tuple[str, float] | None] = [None]
                 ace_palette_cache: dict[tuple[int | None, int, int], tuple[tuple[int, int, int], ...]] = {}
                 report_received_at: dict[str, float] = {}
                 report_schema = _ReportSchemaTracker()
@@ -443,6 +456,16 @@ class Monitor:
                 def report_listener(report: Any) -> None:
                     event = replace(report_event(report), received_at=time.monotonic())
                     with observation_lock:
+                        if event.kind == "print" and event.action == "start":
+                            latest_speed_percent[0] = None
+                        if event.reported_speed_percent is not None:
+                            task_key = event.job_task_id
+                            if not task_key and event.action == "update":
+                                current_job = _pick(getattr(client, "state", None), "job", "print")
+                                current_id = _pick(current_job, "task_id", "job_id")
+                                task_key = _task_id_key(current_id) or ""
+                            if task_key:
+                                latest_speed_percent[0] = (task_key, event.reported_speed_percent)
                         _remember_ace_color_groups(ace_palette_cache, report)
                         if event.kind:
                             report_kind = event.kind[:48]
@@ -458,6 +481,29 @@ class Monitor:
                             events.append(event)
                             latest_event[0] = event
 
+                def normalized_lan_snapshot(
+                    state: Any,
+                    event: TelemetryEvent | None,
+                    event_history: tuple[TelemetryEvent, ...],
+                    palette_cache: dict[tuple[int | None, int, int], tuple[tuple[int, int, int], ...]],
+                ) -> Any:
+                    snapshot = _apply_ace_color_groups(_lan_snapshot(state, event, event_history), palette_cache)
+                    job = _pick(state, "job", "print")
+                    task_key = _task_id_key(_pick(job, "task_id", "job_id")) if job is not None else None
+                    job_finished = bool(_pick(job, "is_finished", default=False)) if job is not None else True
+                    with observation_lock:
+                        if job_finished:
+                            latest_speed_percent[0] = None
+                        elif latest_speed_percent[0] is not None and task_key is not None:
+                            cached_task, _ = latest_speed_percent[0]
+                            if cached_task != task_key:
+                                latest_speed_percent[0] = None
+                        cached_speed = latest_speed_percent[0]
+                    if snapshot.speed_percent == "—" and cached_speed is not None and cached_speed[0] == task_key:
+                        snapshot = replace(snapshot, speed_percent=f"{cached_speed[1]:g}%")
+                    snapshot = with_report_observations(snapshot)
+                    return replace(snapshot, filament_path=latest_path[0])
+
                 if AnycubicLanClient is _ORIGINAL_LAN_CLIENT:
                     client = _ObservedLanClient(info, report_listener=report_listener)
                 else:
@@ -470,9 +516,7 @@ class Monitor:
                     if _lan_snapshot is None:
                         raise RuntimeError("LAN snapshot normalizer is not configured")
                     event, event_history, palette_cache = report_context()
-                    snapshot = _lan_snapshot(state, event, event_history)
-                    snapshot = with_report_observations(_apply_ace_color_groups(snapshot, palette_cache))
-                    snapshot = replace(snapshot, filament_path=latest_path[0])
+                    snapshot = normalized_lan_snapshot(state, event, event_history, palette_cache)
                     # Keep protocol state words visible in DEBUG logs while
                     # the normalized UI remains fully localized. This makes
                     # firmware-specific phases discoverable without logging
@@ -516,17 +560,7 @@ class Monitor:
                     state = getattr(client, "state", None)
                     if state is not None and _lan_snapshot is not None:
                         event, event_history, palette_cache = report_context()
-                        self.publish(
-                            replace(
-                                with_report_observations(
-                                    _apply_ace_color_groups(
-                                        _lan_snapshot(state, event, event_history),
-                                        palette_cache,
-                                    )
-                                ),
-                                filament_path=latest_path[0],
-                            )
-                        )
+                        self.publish(normalized_lan_snapshot(state, event, event_history, palette_cache))
                     await self._wait(self.poll)
             except Exception as exc:  # connection failures must not kill the OSD
                 if self.stop_event.is_set():
