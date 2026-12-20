@@ -7,6 +7,8 @@ from argparse import Namespace
 from typing import Any, Callable
 
 from camera import CameraStream
+from collector_ipc import CollectorSnapshotMonitor, collector_socket_path
+from collector_lock import CollectorLock
 from domain import Snapshot
 from observability import RuntimeMetrics
 from telemetry import CloudMonitor, Monitor
@@ -25,13 +27,25 @@ class PrinterSession:
         *,
         monitor_factory: Callable[[threading.Event, Callable[[Snapshot], None]], Any] | None = None,
         camera_factory: Callable[[threading.Event, Callable[[bytes], None]], Any] | None = None,
+        acquire_collector_lock: bool = True,
     ) -> None:
         self.args = args
         self._camera_ready = threading.Event()
+        self._publish = publish
+        self._missing_snapshot = missing_snapshot
+        self._backend = str(getattr(args, "backend", "legacy"))
+        self._collector_lock = (
+            CollectorLock(str(getattr(args, "profile_id", "") or self._default_profile_id(args)))
+            if self._backend == "direct" and acquire_collector_lock
+            else None
+        )
 
         def make_monitor(stop_event: threading.Event, callback: Callable[[Snapshot], None]) -> Any:
             if monitor_factory is not None:
                 return monitor_factory(stop_event, callback)
+            if self._backend == "service":
+                profile_id = str(getattr(args, "profile_id", "") or self._default_profile_id(args))
+                return CollectorSnapshotMonitor(collector_socket_path(profile_id), callback, stop_event)
             if args.mode == "cloud":
                 return CloudMonitor(
                     token=args.cloud_token,
@@ -73,6 +87,12 @@ class PrinterSession:
             missing_snapshot,
         )
 
+    @staticmethod
+    def _default_profile_id(args: Namespace) -> str:
+        if getattr(args, "mode", "lan") == "cloud":
+            return f"cloud:{getattr(args, 'cloud_printer_id', None) or getattr(args, 'cloud_printer_name', '')}"
+        return f"lan:{getattr(args, 'ip', '')}"
+
     @property
     def monitor(self) -> Any:
         return self._workers.monitor
@@ -94,10 +114,16 @@ class PrinterSession:
         return self._workers.running
 
     def start(self) -> bool:
+        if self._collector_lock is not None and not self._collector_lock.acquire():
+            self._publish(self._missing_snapshot("collector_already_running"))
+            return False
         return self._workers.start()
 
     def stop(self, *, timeout: float = 10.0) -> bool:
-        return self._workers.stop(timeout=timeout)
+        stopped = self._workers.stop(timeout=timeout)
+        if stopped and self._collector_lock is not None:
+            self._collector_lock.release()
+        return stopped
 
     def record_camera_drop(self) -> None:
         self._workers.metrics.record_camera_drop()

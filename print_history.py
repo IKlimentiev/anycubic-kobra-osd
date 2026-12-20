@@ -966,6 +966,11 @@ class PrintHistoryStore:
     def records(self) -> tuple[PrintRecord, ...]:
         return tuple(self._records)
 
+    def reload(self) -> tuple[PrintRecord, ...]:
+        """Refresh the in-memory view after another local process writes history."""
+        self._records = self._read()
+        return tuple(self._records)
+
     def active_session_checkpoint(self) -> dict[str, Any] | None:
         """Load a validated active-job checkpoint from the SQLite history store."""
         if not self._is_database() or not self.path.exists():

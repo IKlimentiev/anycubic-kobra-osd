@@ -214,3 +214,4 @@ class Snapshot:
     error_code: int | None = None
     error_message: str = ""
     error: str = ""
+    collector_history_revision: int = 0

@@ -41,6 +41,7 @@ def test_cli_builds_separate_profiles_and_frontends(monkeypatch):
     )
     monkeypatch.setattr(cli, "load_settings", lambda: {})
     monkeypatch.setattr(cli, "load_saved_printer_profiles", lambda: ())
+    monkeypatch.setattr(cli, "collector_socket_path", lambda _profile_id: Path("missing-collector.sock"))
     windows = []
 
     class FakeGtk:
@@ -68,7 +69,30 @@ def test_cli_builds_separate_profiles_and_frontends(monkeypatch):
     assert windows[0].history_path is None
     assert windows[1].history_path is not None
     assert windows[1].launcher_progress == "shared-launcher"
+    assert [window.args.backend for window in windows] == ["direct", "direct"]
     assert windows[0].Gtk.called
+
+
+def test_cli_auto_selects_running_collector_and_disables_service_camera(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, "argv", ["kobra-osd", "--ip", "192.0.2.31", "--camera"])
+    monkeypatch.setattr(cli, "load_settings", lambda: {})
+    monkeypatch.setattr(cli, "load_saved_printer_profiles", lambda: ())
+    path = tmp_path / "collector.sock"
+    path.touch()
+    monkeypatch.setattr(cli, "collector_socket_path", lambda _profile_id: path)
+    windows = []
+
+    def frontend_factory(args, **_kwargs):
+        window = SimpleNamespace(args=args, close=Mock())
+        window.Gtk = SimpleNamespace(main=lambda: None)
+        windows.append(window)
+        return window
+
+    cli.main(**_dependencies(frontend_factory))
+
+    assert len(windows) == 1
+    assert windows[0].args.backend == "service"
+    assert windows[0].args.camera is False
 
 
 def test_read_only_cli_action_does_not_load_gtk_frontend(monkeypatch, capsys):

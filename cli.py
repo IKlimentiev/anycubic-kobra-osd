@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from camera import capture_camera_snapshot
+from collector_ipc import collector_socket_path
 from cloud_history import MAX_CLOUD_HISTORY_PAGES, fetch_cloud_files, fetch_completed_cloud_records
 from config import CONFIG_KEYS, coerce_setting, config_from_mapping, load_settings, setting_default
 from data_archive import ArchiveError, create_archive, inspect_archive, restore_archive
@@ -423,6 +424,12 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         "--log-level", choices=("DEBUG", "INFO", "WARNING", "ERROR"), default=default("log_level", "INFO")
     )
     parser.add_argument("--language", choices=("ru", "en"), default=default("language", "ru"), help="язык интерфейса")
+    parser.add_argument(
+        "--backend",
+        choices=("auto", "direct", "service"),
+        default="auto",
+        help="источник телеметрии: фоновая служба, прямое подключение или автоматический выбор",
+    )
     # The token is deliberately not a CLI option: it is loaded from Secret
     # Service/environment by the configuration layer.  Keep it on the
     # namespace so main() can pass the complete CONFIG_KEYS mapping through
@@ -1166,6 +1173,13 @@ def main(
         launcher_connect = launcher_connect or UnityLauncherProgress.connect
     saved_profiles = load_saved_printer_profiles()
     profiles = build_runtime_profiles(args, tuple(additional_ips), saved_profiles)
+    for profile in profiles:
+        if args.backend == "auto":
+            profile.args.backend = "service" if collector_socket_path(profile.profile_id).exists() else "direct"
+        else:
+            profile.args.backend = args.backend
+        if profile.args.backend == "service":
+            profile.args.camera = False
     _, gdk, _, glib, _, _ = gtk_loader()
     app_profile = icon_profile(args.icon_model)
     setup_desktop_identity(glib, args.icon_model, gdk)

@@ -152,3 +152,46 @@ def test_two_lan_profiles_and_one_cloud_profile_keep_events_and_workers_isolated
     assert sessions[1].running and sessions[2].running
     assert sessions[1].stop(timeout=1)
     assert sessions[2].stop(timeout=1)
+
+
+def test_direct_sessions_for_same_profile_cannot_open_two_monitor_workers(tmp_path, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path / "runtime"))
+    updates: list[object] = []
+    args = SimpleNamespace(
+        mode="lan",
+        ip="192.0.2.20",
+        cloud_token="",
+        camera=False,
+        backend="direct",
+        profile_id="shared-profile",
+    )
+    options = {
+        "monitor_factory": lambda event, publish: _FakeMonitor(event, publish),
+        "camera_factory": lambda event, publish: _FakeCamera(event, publish, threading.Event(), threading.Event()),
+    }
+    first = PrinterSession(args, updates.append, lambda _frame: None, lambda error: error, **options)
+    second = PrinterSession(args, updates.append, lambda _frame: None, lambda error: error, **options)
+
+    assert first.start()
+    assert not second.start()
+    assert updates == ["collector_already_running"]
+    assert first.stop(timeout=1)
+    assert second.start()
+    assert second.stop(timeout=1)
+
+
+def test_service_client_does_not_require_printer_credentials_in_gui_process():
+    args = SimpleNamespace(mode="cloud", ip="", cloud_token="", camera=False, backend="service")
+    updates: list[object] = []
+    session = PrinterSession(
+        args,
+        updates.append,
+        lambda _frame: None,
+        lambda error: error,
+        monitor_factory=lambda event, publish: _FakeMonitor(event, publish),
+    )
+
+    assert session.start()
+    session.monitor.publish("service-connected")
+    assert updates == ["service-connected"]
+    assert session.stop(timeout=1)

@@ -107,11 +107,12 @@ class WorkerController:
         self.stop_event = threading.Event()
         self._accept_updates = True
         self.metrics.reset()
-        if self.args.mode == "lan" and not self.args.ip:
+        service_backend = str(getattr(self.args, "backend", "direct")) == "service"
+        if not service_backend and self.args.mode == "lan" and not self.args.ip:
             self._publish_target(self._missing_snapshot("missing_ip"))
             self._set_state(WorkerState.WAITING_CONFIG)
             return False
-        if self.args.mode == "cloud" and not self.args.cloud_token:
+        if not service_backend and self.args.mode == "cloud" and not self.args.cloud_token:
             self._publish_target(self._missing_snapshot("missing_cloud_token"))
             self._set_state(WorkerState.WAITING_CONFIG)
             return False

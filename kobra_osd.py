@@ -46,13 +46,13 @@ from domain import (
     ace_statuses,  # noqa: F401 - compatibility re-export
     ace_temperatures,  # noqa: F401 - compatibility re-export
     cloud_ace_boxes,  # noqa: F401 - compatibility re-export
-    cloud_snapshot,
+    cloud_snapshot,  # noqa: F401 - compatibility re-export
     duration,  # noqa: F401 - compatibility re-export
     fan_text,  # noqa: F401 - compatibility re-export
     filament_color,  # noqa: F401 - compatibility re-export
     filament_material,  # noqa: F401 - compatibility re-export
     format_telemetry_details,  # noqa: F401 - compatibility re-export
-    lan_snapshot,
+    lan_snapshot,  # noqa: F401 - compatibility re-export
     lan_status,  # noqa: F401 - compatibility re-export
     number,  # noqa: F401 - compatibility re-export
     pick,  # noqa: F401 - compatibility re-export
@@ -82,16 +82,17 @@ from print_history import (
     PrintHistoryTracker,
     PrintRecord,
 )
+from print_session_recorder import PrintSessionRecorder, printer_storage_scope, timeline_printer_scope
 from print_annotations import PrintAnnotationStore, annotation_database_path, attachment_root
 from printer_session import PrinterSession
 from printer_profiles import load_saved_printer_profiles, save_named_printer_profile, save_saved_printer_profiles
-from redaction import SLICER_TOKEN_PATTERN, redact_message
+from redaction import SLICER_TOKEN_PATTERN, redact_message  # noqa: F401 - compatibility re-export
 from spool_catalog import (
     annotate_material_cost,
     list_spools,
     spool_assignment_snapshot,
 )
-from telemetry import CloudMonitor, Monitor, ReconnectBackoff, configure_runtime  # noqa: F401 - compatibility re-export
+from telemetry import CloudMonitor, Monitor, ReconnectBackoff  # noqa: F401 - compatibility re-export
 from telemetry_timeline import (
     TelemetryTimelineStore,
     TelemetryTimelineTracker,
@@ -101,6 +102,7 @@ from telemetry_timeline import (
 from timelapse import TimelapseManager
 from ui_tokens import GridRect, OSD, ThemePalette
 from window_platform import is_wayland_session, move_window, request_keep_above
+from telemetry_runtime import configure_telemetry_runtime
 
 
 LOGGER = logging.getLogger(__name__)
@@ -452,7 +454,7 @@ def load_xapp_module() -> Any | None:
 
 # The transport module stays UI-independent, while the public helpers and
 # Snapshot remain importable from kobra_osd for existing integrations.
-configure_runtime(Snapshot, lan_snapshot, cloud_snapshot, redact_message)
+configure_telemetry_runtime()
 
 
 class GtkSettingsDialog:
@@ -1864,6 +1866,7 @@ class GtkOSD:
         self._activity_animation_source: int | None = None
         self._desktop_notifier = DesktopNotifier()
         self._history_lock = threading.Lock()
+        self._service_history_revision: int | None = None
         self._last_notified_event: tuple[Any, ...] | None = None
         self._notification_connection_state: bool | None = None
         self._notification_ever_connected = False
@@ -1912,7 +1915,7 @@ class GtkOSD:
         )
         self.annotation_store.prune(record.record_id for record in self.history_store.records)
         self.history_tracker = PrintHistoryTracker(
-            assignment_provider=lambda: spool_assignment_snapshot(printer_key=self._printer_storage_scope()),
+            assignment_provider=lambda: spool_assignment_snapshot(printer_key=printer_storage_scope(self.args)),
             checkpoint=self.history_store.active_session_checkpoint(),
         )
         self.timelapse_manager = None
@@ -1926,6 +1929,7 @@ class GtkOSD:
             except OSError as exc:
                 LOGGER.warning("Cannot initialize local timelapse storage (%s)", type(exc).__name__)
         self.timeline_tracker = TelemetryTimelineTracker()
+        self.print_session_recorder = PrintSessionRecorder(self.history_tracker, self.timeline_tracker)
         self.area = self.Gtk.DrawingArea()
         self.area.set_size_request(self.WIDTH, self._area_height)
         self.area.set_can_focus(True)
@@ -2569,14 +2573,21 @@ class GtkOSD:
 
     def update(self, snapshot: Snapshot) -> None:
         event = snapshot.last_event
+        service_backend = str(getattr(self.args, "backend", "direct")) == "service"
         with self._history_lock:
             previous_energy_session = self.history_tracker.active_session_id
-            printer_scope = self._timeline_printer_scope(snapshot)
-            completed_print = self.history_tracker.observe(
+            printer_scope = timeline_printer_scope(self.args, snapshot)
+            recorder = getattr(self, "print_session_recorder", None)
+            if recorder is None:
+                recorder = PrintSessionRecorder(self.history_tracker, getattr(self, "timeline_tracker", None))
+                self.print_session_recorder = recorder
+            session_update = recorder.observe(
                 snapshot,
                 usage_source=self.args.mode,
                 identity_scope=printer_scope,
+                printer_scope=printer_scope,
             )
+            completed_print = session_update.completed_record
             energy_start_session = self.history_tracker.take_energy_start_transition()
             capture_sessions = getattr(self, "_energy_capture_sessions", set())
             energy_monitor = getattr(self, "_ha_energy_monitor", None)
@@ -2593,7 +2604,12 @@ class GtkOSD:
                             home_assistant_energy_config(self.args),
                         )
             energy_config = home_assistant_energy_config(self.args)
-            if energy_start_session and energy_config is not None and energy_monitor is not None:
+            if (
+                not service_backend
+                and energy_start_session
+                and energy_config is not None
+                and energy_monitor is not None
+            ):
                 self._energy_capture_sessions.add(energy_start_session)
                 energy_monitor.begin(energy_start_session, energy_config)
             timelapse_manager = getattr(self, "timelapse_manager", None)
@@ -2604,42 +2620,6 @@ class GtkOSD:
                     job=str(snapshot.job or ""),
                     completed_record=completed_print,
                 )
-            timeline_tracker = getattr(self, "timeline_tracker", None)
-            timeline_updates: list[Any] = []
-            timeline_recovery = self.history_tracker.take_timeline_recovery()
-            if timeline_tracker is not None and timeline_recovery is not None:
-                timeline_key, started_at, resumed = timeline_recovery
-                if resumed:
-                    timeline_tracker.restore_active(
-                        snapshot,
-                        printer_scope=printer_scope,
-                        job_key=timeline_key,
-                        started_at=started_at,
-                    )
-                elif completed_print is not None:
-                    recovered_finish = timeline_tracker.finish_recovered_record(timeline_key, completed_print)
-                    if recovered_finish is not None:
-                        timeline_updates.append(recovered_finish)
-            if (
-                timeline_tracker is not None
-                and completed_print is not None
-                and completed_print.outcome == "interrupted"
-                and timeline_recovery is None
-                and timeline_tracker.job_key
-            ):
-                live_finish = timeline_tracker.finish_record(completed_print)
-                if live_finish is not None:
-                    timeline_updates.append(live_finish)
-            if timeline_tracker is not None:
-                timeline_update = timeline_tracker.observe(
-                    snapshot,
-                    printer_scope=printer_scope,
-                    completed_record=completed_print,
-                )
-                if timeline_update is not None:
-                    timeline_updates.append(timeline_update)
-                self.history_tracker.set_timeline_job_key(timeline_tracker.job_key)
-            checkpoint_update, checkpoint = self.history_tracker.take_checkpoint_update()
             connected = bool(snapshot.connected)
             previous_connection_state = getattr(self, "_notification_connection_state", None)
             self._notification_connection_state = connected
@@ -2686,29 +2666,22 @@ class GtkOSD:
                         (notification_phase, snapshot.job, event.message or snapshot.error_message)
                     )
         history_updates = getattr(self, "_history_updates", None)
-        if history_updates is not None and (completed_print is not None or checkpoint_update):
-            history_updates.put((completed_print, checkpoint))
-        for timeline_update in timeline_updates:
-            self._timeline_updates.put(timeline_update)
+        if (
+            not service_backend
+            and history_updates is not None
+            and (completed_print is not None or session_update.checkpoint_update)
+        ):
+            history_updates.put((completed_print, session_update.checkpoint))
+        if not service_backend:
+            for timeline_update in session_update.timeline_updates:
+                self._timeline_updates.put(timeline_update)
         put_latest(self._updates, snapshot)
 
     def _timeline_printer_scope(self, snapshot: Snapshot) -> str:
-        mode = str(getattr(self.args, "mode", "lan"))
-        if mode == "cloud":
-            identity = getattr(self.args, "cloud_printer_id", None)
-            identity = identity or getattr(snapshot, "printer_name", "") or getattr(snapshot, "model", "")
-        else:
-            identity = getattr(self.args, "ip", "") or getattr(snapshot, "ip", "")
-            identity = identity or getattr(snapshot, "printer_name", "") or getattr(snapshot, "model", "")
-        return f"{mode}:{identity}"
+        return timeline_printer_scope(self.args, snapshot)
 
     def _printer_storage_scope(self) -> str:
-        mode = str(getattr(self.args, "mode", "lan"))
-        if mode == "cloud":
-            identity = getattr(self.args, "cloud_printer_id", None)
-            identity = identity or getattr(self.args, "profile_id", "cloud:unselected")
-            return f"cloud:{identity}"
-        return str(getattr(self.args, "ip", "") or getattr(self.args, "profile_id", ""))
+        return printer_storage_scope(self.args)
 
     def _request_close(self, *_args: Any) -> None:
         if self._fleet_managed:
@@ -2813,6 +2786,16 @@ class GtkOSD:
         if latest is not None:
             changed = True
             self.snapshot = latest
+            if str(getattr(self.args, "backend", "direct")) == "service":
+                revision = int(getattr(latest, "collector_history_revision", 0) or 0)
+                if self._service_history_revision != revision:
+                    self._service_history_revision = revision
+                    try:
+                        self.history_store.reload()
+                        self.annotation_store.prune(record.record_id for record in self.history_store.records)
+                        history_changed = True
+                    except (OSError, sqlite3.DatabaseError, ValueError) as exc:
+                        LOGGER.warning("Cannot refresh service-owned print history: %s", type(exc).__name__)
             self._set_printer_icon(latest)
             self._sync_display_size()
             sample_time = time.monotonic()
