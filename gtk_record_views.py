@@ -421,6 +421,7 @@ class GtkPrintHistory:
     """Scrollable local print log with a summary and explicit clear action."""
 
     CHART_DAYS = 14
+    CHART_PERIODS = (14, 30, 90)
 
     def __init__(self, owner: Any):
         self.owner = owner
@@ -477,7 +478,9 @@ class GtkPrintHistory:
         self.history_spool_area.set_size_request(-1, 24)
         self.history_spool_area.connect("draw", self._draw_history_spools)
         summary.pack_start(self.history_spool_area, False, False, 0)
-        self.chart_expander = self.Gtk.Expander(label=owner.labels["history_analytics"])
+        self.chart_expander = self.Gtk.Expander(
+            label=owner.labels["history_analytics_period"].format(days=self.CHART_DAYS)
+        )
         self.chart_expander.set_expanded(False)
         chart_content = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
         self.chart = self.Gtk.DrawingArea()
@@ -485,7 +488,7 @@ class GtkPrintHistory:
         self.chart.connect("draw", self._draw_history)
         self.chart.set_has_tooltip(True)
         self.chart.connect("query-tooltip", self._history_chart_tooltip)
-        self.chart.get_accessible().set_name(owner.labels["history_analytics"])
+        self.chart.get_accessible().set_name(owner.labels["history_analytics_period"].format(days=self.CHART_DAYS))
         chart_content.pack_start(self.chart, False, False, 0)
         self.chart_text_summary = self.Gtk.Label(xalign=0, yalign=0)
         self.chart_text_summary.set_line_wrap(True)
@@ -498,7 +501,8 @@ class GtkPrintHistory:
         self._layout_has_records: bool | None = None
         root.pack_start(summary, False, False, 0)
 
-        self._chart_day: datetime.date | None = None
+        self._chart_selection: tuple[datetime.date, datetime.date] | None = None
+        self._chart_period_days = self.CHART_DAYS
         self._updating_filters = False
         self._filtered_records: tuple[PrintRecord, ...] = ()
         filters = self.Gtk.Box(orientation=self.Gtk.Orientation.VERTICAL, spacing=6)
@@ -548,11 +552,19 @@ class GtkPrintHistory:
         filters.pack_start(self.filters_expander, False, False, 0)
 
         self.chart_day_combo = self.Gtk.ComboBoxText()
-        self.chart_day_combo.get_accessible().set_name(owner.labels["history_chart_pick_day"])
-        self.chart_day_combo.set_tooltip_text(owner.labels["history_chart_pick_day"])
+        self.chart_day_combo.get_accessible().set_name(owner.labels["history_chart_pick_interval"])
+        self.chart_day_combo.set_tooltip_text(owner.labels["history_chart_pick_interval"])
         day_row = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
-        day_label = self.Gtk.Label(label=owner.labels["history_chart_pick_day"], xalign=0)
-        day_row.pack_start(day_label, False, False, 0)
+        period_label = self.Gtk.Label(label=owner.labels["history_chart_period_label"], xalign=0)
+        self.chart_period_combo = self.Gtk.ComboBoxText()
+        for days in self.CHART_PERIODS:
+            self.chart_period_combo.append(str(days), owner.labels["history_chart_period_days"].format(days=days))
+        self.chart_period_combo.set_active_id(str(self.CHART_DAYS))
+        self.chart_period_combo.get_accessible().set_name(owner.labels["history_chart_period_label"])
+        day_row.pack_start(period_label, False, False, 0)
+        day_row.pack_start(self.chart_period_combo, False, False, 0)
+        interval_label = self.Gtk.Label(label=owner.labels["history_chart_pick_interval"], xalign=0)
+        day_row.pack_start(interval_label, False, False, 0)
         day_row.pack_start(self.chart_day_combo, False, False, 0)
         chart_content.pack_start(day_row, False, False, 0)
         self.chart.add_events(self.owner.Gdk.EventMask.BUTTON_PRESS_MASK)
@@ -572,6 +584,7 @@ class GtkPrintHistory:
         ):
             widget.connect(signal, self._filter_changed)
         self.chart_day_combo.connect("changed", self._chart_day_changed)
+        self.chart_period_combo.connect("changed", self._chart_period_changed)
 
         self.listbox = self.Gtk.ListBox()
         self.listbox.set_name("kobra-history-list")
@@ -623,18 +636,33 @@ class GtkPrintHistory:
     def _filter_changed(self, widget: Any, *_args: Any) -> None:
         if not self._updating_filters:
             if widget in (self.since_entry, self.until_entry):
-                self._chart_day = None
+                self._chart_selection = None
                 self._updating_filters = True
                 self.chart_day_combo.set_active(0)
                 self._updating_filters = False
             self.refresh()
 
+    def _chart_period_changed(self, combo: Any) -> None:
+        if self._updating_filters:
+            return
+        try:
+            self._chart_period_days = int(combo.get_active_id() or self.CHART_DAYS)
+        except ValueError:
+            self._chart_period_days = self.CHART_DAYS
+        self._chart_selection = None
+        self._updating_filters = True
+        self.since_entry.set_text("")
+        self.until_entry.set_text("")
+        self.chart_day_combo.set_active(0)
+        self._updating_filters = False
+        self.refresh()
+
     def _chart_day_changed(self, combo: Any) -> None:
         if self._updating_filters:
             return
-        day_text = combo.get_active_id()
-        if not day_text:
-            self._chart_day = None
+        interval_text = combo.get_active_id()
+        if not interval_text or interval_text == "all":
+            self._chart_selection = None
             self._updating_filters = True
             self.since_entry.set_text("")
             self.until_entry.set_text("")
@@ -642,15 +670,15 @@ class GtkPrintHistory:
             self.refresh()
             return
         try:
-            selected = datetime.fromisoformat(day_text).date()
-        except ValueError:
+            start_text, end_text = interval_text.split("/", maxsplit=1)
+            start = datetime.fromisoformat(start_text).date()
+            end = datetime.fromisoformat(end_text).date()
+        except (ValueError, TypeError):
             return
-        self._chart_day = selected
-        day_start = datetime.combine(selected, datetime.min.time()).astimezone()
-        day_end = datetime.combine(selected, datetime.max.time()).astimezone()
+        self._chart_selection = (start, end)
         self._updating_filters = True
-        self.since_entry.set_text(day_start.date().isoformat())
-        self.until_entry.set_text(day_end.date().isoformat())
+        self.since_entry.set_text(start.isoformat())
+        self.until_entry.set_text(end.isoformat())
         self._updating_filters = False
         self.filters_expander.set_expanded(True)
         self.refresh()
@@ -666,13 +694,13 @@ class GtkPrintHistory:
         dated = [item[1] for item in parsed if item[1] is not None]
         if not dated:
             return False
-        days = self._chart_days(max(dated))
-        step = (plot_right - plot_left) / len(days)
+        buckets = self._chart_buckets(max(dated), self._chart_period_days)
+        step = (plot_right - plot_left) / len(buckets)
         index = int((event.x - plot_left) / step)
-        if not 0 <= index < len(days):
+        if not 0 <= index < len(buckets):
             return False
-        day = days[index]
-        self.chart_day_combo.set_active_id(day.isoformat())
+        start, end = buckets[index]
+        self.chart_day_combo.set_active_id(f"{start.isoformat()}/{end.isoformat()}")
         return True
 
     @staticmethod
@@ -704,7 +732,7 @@ class GtkPrintHistory:
         return selected
 
     def _reset_filters(self, *_args: Any) -> None:
-        self._chart_day = None
+        self._chart_selection = None
         self._updating_filters = True
         self.since_entry.set_text("")
         self.until_entry.set_text("")
@@ -859,19 +887,22 @@ class GtkPrintHistory:
         if not dated_days:
             return self.owner.labels["history_chart_empty"]
 
-        days = self._chart_days(max(dated_days))
+        period_days = self._chart_period_days
+        start, end, previous_start, previous_end = self._chart_window(max(dated_days), period_days)
+        buckets = self._chart_buckets(max(dated_days), period_days)
         undated_count = sum(item[1] is None for item in parsed)
         lines = [
             self.owner.labels["history_chart_accessible_header"].format(
-                start=days[0].isoformat(),
-                end=days[-1].isoformat(),
+                start=start.isoformat(),
+                end=end.isoformat(),
                 undated=undated_count,
             )
         ]
-        for day in days:
-            subset = [item for item in parsed if item[1] == day]
+        for bucket_start, bucket_end in buckets:
+            subset = [item for item in parsed if item[1] is not None and bucket_start <= item[1] <= bucket_end]
+            bucket_label = self._chart_bucket_label(bucket_start, bucket_end)
             if not subset:
-                lines.append(self.owner.labels["history_chart_accessible_empty_day"].format(date=day.isoformat()))
+                lines.append(self.owner.labels["history_chart_accessible_empty_day"].format(date=bucket_label))
                 continue
             completed = sum(item[0].outcome == "completed" for item in subset)
             cancelled = sum(item[0].outcome == "cancelled" for item in subset)
@@ -882,7 +913,7 @@ class GtkPrintHistory:
             millimeters = [item[3] for item in subset if item[3] is not None and item[4] == "mm"]
             lines.append(
                 self.owner.labels["history_chart_accessible_day"].format(
-                    date=day.isoformat(),
+                    date=bucket_label,
                     jobs=len(subset),
                     completed=completed,
                     cancelled=cancelled,
@@ -901,7 +932,123 @@ class GtkPrintHistory:
                     millimeters_coverage=f"{len(millimeters)}/{len(subset)}",
                 )
             )
+        lines.extend(self._format_period_comparison(parsed, start, end, previous_start, previous_end))
         return "\n".join(lines)
+
+    @classmethod
+    def _chart_window(
+        cls, last_day: datetime.date, period_days: int
+    ) -> tuple[datetime.date, datetime.date, datetime.date, datetime.date]:
+        end = last_day
+        start = end - timedelta(days=period_days - 1)
+        previous_end = start - timedelta(days=1)
+        previous_start = previous_end - timedelta(days=period_days - 1)
+        return start, end, previous_start, previous_end
+
+    @classmethod
+    def _chart_buckets(cls, last_day: datetime.date, period_days: int) -> list[tuple[datetime.date, datetime.date]]:
+        start, end, _previous_start, _previous_end = cls._chart_window(last_day, period_days)
+        buckets = []
+        bucket_start = start
+        while bucket_start <= end:
+            if period_days == cls.CHART_DAYS:
+                bucket_end = bucket_start
+            else:
+                days_until_sunday = 6 - bucket_start.weekday()
+                bucket_end = min(end, bucket_start + timedelta(days=days_until_sunday))
+            buckets.append((bucket_start, bucket_end))
+            bucket_start = bucket_end + timedelta(days=1)
+        return buckets
+
+    @staticmethod
+    def _chart_bucket_label(start: datetime.date, end: datetime.date) -> str:
+        if start == end:
+            return start.isoformat()
+        return f"{start.isoformat()}–{end.isoformat()}"
+
+    def _period_metrics(
+        self,
+        parsed: list[tuple[PrintRecord, datetime.date | None, int | None, float | None, str | None]],
+        start: datetime.date,
+        end: datetime.date,
+    ) -> dict[str, Any]:
+        subset = [item for item in parsed if item[1] is not None and start <= item[1] <= end]
+        durations = [item[2] for item in subset if item[2] is not None]
+        grams = [item[3] for item in subset if item[3] is not None and item[4] == "g"]
+        millimeters = [item[3] for item in subset if item[3] is not None and item[4] == "mm"]
+        return {
+            "records": len(subset),
+            "duration_count": len(durations),
+            "duration_average": sum(durations) / len(durations) if durations else None,
+            "grams_count": len(grams),
+            "grams_total": sum(grams) if grams else None,
+            "mm_count": len(millimeters),
+            "mm_total": sum(millimeters) if millimeters else None,
+        }
+
+    def _format_period_comparison(
+        self,
+        parsed: list[tuple[PrintRecord, datetime.date | None, int | None, float | None, str | None]],
+        start: datetime.date,
+        end: datetime.date,
+        previous_start: datetime.date,
+        previous_end: datetime.date,
+    ) -> list[str]:
+        labels = self.owner.labels
+        current = self._period_metrics(parsed, start, end)
+        previous = self._period_metrics(parsed, previous_start, previous_end)
+        lines = []
+        for period, heading_key, period_start, period_end in (
+            (current, "history_chart_comparison_current", start, end),
+            (previous, "history_chart_comparison_previous", previous_start, previous_end),
+        ):
+            lines.append(
+                labels[heading_key].format(
+                    start=period_start.isoformat(),
+                    end=period_end.isoformat(),
+                    records=period["records"],
+                )
+            )
+            metric_lines = []
+            for name, value_key, count_key, unit in (
+                (labels["history_chart_comparison_duration"], "duration_average", "duration_count", " min"),
+                (labels["history_chart_comparison_grams"], "grams_total", "grams_count", " g"),
+                (labels["history_chart_comparison_mm"], "mm_total", "mm_count", " mm"),
+            ):
+                value = period[value_key]
+                formatted = (
+                    f"{value / 60:.1f}{unit}"
+                    if value_key == "duration_average" and value is not None
+                    else (f"{value:.1f}{unit}" if value is not None else "—")
+                )
+                metric_lines.append(
+                    labels["history_chart_comparison_metric"].format(
+                        name=name,
+                        value=formatted,
+                        known=period[count_key],
+                        total=period["records"],
+                    )
+                )
+            lines.append(" · ".join(metric_lines))
+
+        changes = []
+        for name_key, value_key, count_key in (
+            ("history_chart_change_jobs", "records", None),
+            ("history_chart_change_duration", "duration_average", "duration_count"),
+            ("history_chart_change_grams", "grams_total", "grams_count"),
+            ("history_chart_change_mm", "mm_total", "mm_count"),
+        ):
+            current_value = current[value_key]
+            previous_value = previous[value_key]
+            if count_key is not None and (current[count_key] == 0 or previous[count_key] == 0):
+                continue
+            if current_value is None or previous_value is None or previous_value <= 0:
+                continue
+            percent = (current_value - previous_value) * 100 / previous_value
+            changes.append(labels[name_key].format(change=f"{percent:+.1f}%"))
+        if changes:
+            lines.append(labels["history_chart_comparison_change"].format(items=" · ".join(changes)))
+        return lines
 
     def _sync_window_height(self, has_records: bool) -> None:
         if self._layout_has_records == has_records:
@@ -918,7 +1065,13 @@ class GtkPrintHistory:
         current_material = self.material_combo.get_active_id() or ""
         parsed_all = self._parse_chart_records(list(all_records))
         dated_chart = sorted({item[1] for item in parsed_all if item[1] is not None})
-        chart_days = self._chart_days(dated_chart[-1]) if dated_chart else []
+        chart_days = self._chart_buckets(dated_chart[-1], self._chart_period_days) if dated_chart else []
+        self.chart_expander.set_label(
+            self.owner.labels["history_analytics_period"].format(days=self._chart_period_days)
+        )
+        self.chart.get_accessible().set_name(
+            self.owner.labels["history_analytics_period"].format(days=self._chart_period_days)
+        )
         self._updating_filters = True
         self.material_combo.remove_all()
         self.material_combo.append("", self.owner.labels["history_any_material"])
@@ -930,11 +1083,16 @@ class GtkPrintHistory:
             current_material if current_material in {r.material for r in all_records} else ""
         )
         self.chart_day_combo.remove_all()
-        self.chart_day_combo.append("", self.owner.labels["history_chart_all_days"])
-        for day in chart_days:
-            self.chart_day_combo.append(day.isoformat(), day.strftime("%Y-%m-%d"))
-        selected_chart_day = self._chart_day.isoformat() if self._chart_day in chart_days else ""
-        self.chart_day_combo.set_active_id(selected_chart_day)
+        self.chart_day_combo.append("all", self.owner.labels["history_chart_all_days"])
+        for start, end in chart_days:
+            bucket_id = f"{start.isoformat()}/{end.isoformat()}"
+            self.chart_day_combo.append(bucket_id, self._chart_bucket_label(start, end))
+        selected_chart_interval = (
+            f"{self._chart_selection[0].isoformat()}/{self._chart_selection[1].isoformat()}"
+            if self._chart_selection in chart_days
+            else "all"
+        )
+        self.chart_day_combo.set_active_id(selected_chart_interval)
         self._updating_filters = False
 
         selected = self._selected_records(all_records)
@@ -956,7 +1114,7 @@ class GtkPrintHistory:
                 or self.outcome_combo.get_active_id()
                 or self.material_combo.get_active_id()
                 or self.job_entry.get_text().strip()
-                or self._chart_day
+                or self._chart_selection
             )
         )
         self.history_scrolled.set_visible(bool(all_records))
@@ -970,8 +1128,18 @@ class GtkPrintHistory:
         self._sync_window_height(bool(all_records))
         self.chart.set_size_request(-1, 232 if dated_records else 72)
         chart_summary = self._format_chart_accessible_summary(list(all_records))
-        self.chart_text_summary.set_text(chart_summary)
-        self.chart.get_accessible().set_description(chart_summary.splitlines()[0])
+        comparison_summary = self.owner.labels["history_chart_empty"]
+        if dated_chart:
+            comparison_start, comparison_end, previous_start, previous_end = self._chart_window(
+                dated_chart[-1], self._chart_period_days
+            )
+            comparison_summary = "\n".join(
+                self._format_period_comparison(
+                    parsed_all, comparison_start, comparison_end, previous_start, previous_end
+                )
+            )
+        self.chart_text_summary.set_text(comparison_summary)
+        self.chart.get_accessible().set_description(chart_summary)
         self.summary_text.set_text(
             self._format_summary(records[0])
             if records
@@ -1343,8 +1511,11 @@ class GtkPrintHistory:
             self._history_chart_text(area, cr, self.owner.labels["history_chart_empty"], 10, height / 2)
             return False
         last_day = max(dated)
-        days = self._chart_days(last_day)
-        chart_period = {"start": days[0].isoformat(), "end": days[-1].isoformat()}
+        period_days = self._chart_period_days
+        start, end, _previous_start, _previous_end = self._chart_window(last_day, period_days)
+        buckets = self._chart_buckets(last_day, period_days)
+        period_records = [item for item in parsed if item[1] is not None and start <= item[1] <= end]
+        chart_period = {"start": start.isoformat(), "end": end.isoformat()}
         plot_left, plot_right = 122, width - 18
         row_height = 56
         sections = (
@@ -1356,13 +1527,22 @@ class GtkPrintHistory:
         colors = (self.owner.GREEN, self.owner.AMBER, self.owner.RED)
         for row, (title_key, section) in enumerate(sections):
             y0 = row * row_height
-            subset = [item for item in parsed if item[1] in days]
+            subset = period_records
             if section == 0:
                 known = len(subset)
                 unknown = sum(item[1] is None for item in parsed)
                 missing = f"{unknown} ({unknown * 100 / max(1, len(parsed)):.0f}%)"
                 title = self.owner.labels[title_key].format(known=known, unknown=missing, **chart_period)
-                maxima = max(1, max((sum(1 for item in subset if item[1] == day) for day in days), default=0))
+                maxima = max(
+                    1,
+                    max(
+                        (
+                            sum(1 for item in subset if bucket_start <= item[1] <= bucket_end)
+                            for bucket_start, bucket_end in buckets
+                        ),
+                        default=0,
+                    ),
+                )
             elif section == 1:
                 valid = [item for item in subset if item[2] is not None]
                 unknown = len(subset) - len(valid)
@@ -1376,7 +1556,20 @@ class GtkPrintHistory:
                 unknown_usage = sum(item[3] is None for item in subset)
                 missing = f"{unknown_usage} ({unknown_usage * 100 / max(1, len(subset)):.0f}%)"
                 title = self.owner.labels[title_key].format(known=len(valid), unknown=missing, **chart_period)
-                maxima = max(1, max((sum(item[3] or 0 for item in valid if item[1] == day) for day in days), default=0))
+                maxima = max(
+                    1,
+                    max(
+                        (
+                            sum(
+                                item[3]
+                                for item in valid
+                                if bucket_start <= item[1] <= bucket_end and item[4] == target_unit
+                            )
+                            for bucket_start, bucket_end in buckets
+                        ),
+                        default=0,
+                    ),
+                )
             self._history_chart_text(area, cr, title, 4, y0 + 5, size=8)
             chart_top, chart_bottom = y0 + 22, y0 + row_height - 12
             self.owner._set_source(cr, self.owner.BORDER)
@@ -1388,11 +1581,11 @@ class GtkPrintHistory:
             max_label = f"{maxima:g}"
             self._history_chart_text(area, cr, max_label, 82, chart_top, size=8)
             self._history_chart_text(area, cr, "0", 98, chart_bottom - 8, size=8)
-            step = (plot_right - plot_left) / len(days)
+            step = (plot_right - plot_left) / len(buckets)
             bar_width = max(2, step * 0.62)
-            for index, day in enumerate(days):
+            for index, (bucket_start, bucket_end) in enumerate(buckets):
                 x = plot_left + (index + 0.5) * step
-                if day == self._chart_day:
+                if (bucket_start, bucket_end) == self._chart_selection:
                     red, green, blue, _alpha = self.owner._hex_rgba(self.owner.ACCENT)
                     cr.set_source_rgba(red, green, blue, 0.12)
                     cr.rectangle(x - step / 2, y0, step, row_height)
@@ -1400,14 +1593,18 @@ class GtkPrintHistory:
                 if section == 0:
                     base = chart_bottom
                     for color, outcome in zip(colors, ("completed", "cancelled", "failed")):
-                        value = sum(1 for item in subset if item[1] == day and item[0].outcome == outcome)
+                        value = sum(
+                            1 for item in subset if bucket_start <= item[1] <= bucket_end and item[0].outcome == outcome
+                        )
                         bar_height = (chart_bottom - chart_top) * value / maxima
                         self.owner._set_source(cr, color)
                         cr.rectangle(x - bar_width / 2, base - bar_height, bar_width, bar_height)
                         cr.fill()
                         base -= bar_height
                 elif section == 1:
-                    values = [item[2] for item in subset if item[1] == day and item[2] is not None]
+                    values = [
+                        item[2] for item in subset if bucket_start <= item[1] <= bucket_end and item[2] is not None
+                    ]
                     if values:
                         value = sum(values) / len(values)
                         bar_height = (chart_bottom - chart_top) * (value / 60) / maxima
@@ -1416,15 +1613,27 @@ class GtkPrintHistory:
                         cr.fill()
                 else:
                     target_unit = "g" if section == 2 else "mm"
-                    value = sum(item[3] or 0 for item in subset if item[1] == day and item[4] == target_unit)
-                    if value:
+                    values = [
+                        item[3]
+                        for item in subset
+                        if bucket_start <= item[1] <= bucket_end and item[3] is not None and item[4] == target_unit
+                    ]
+                    if values:
+                        value = sum(values)
                         bar_height = (chart_bottom - chart_top) * value / maxima
                         self.owner._set_source(cr, self.owner.ACCENT if section == 2 else self.owner.MUTED)
                         cr.rectangle(x - bar_width / 2, chart_bottom - bar_height, bar_width, bar_height)
                         cr.fill()
-                if index % 2 == 0:
+                label_every = 1 if len(buckets) <= 5 else 2
+                if index % label_every == 0:
                     self._history_chart_text(
-                        area, cr, day.strftime("%m-%d"), x, chart_bottom + 1, size=8, centered=True
+                        area,
+                        cr,
+                        bucket_start.strftime("%m-%d"),
+                        x,
+                        chart_bottom + 1,
+                        size=8,
+                        centered=True,
                     )
         return False
 
@@ -1446,11 +1655,12 @@ class GtkPrintHistory:
         dated = [item[1] for item in parsed if item[1] is not None]
         if not dated:
             return False
-        days = self._chart_days(max(dated))
-        step = (plot_right - plot_left) / len(days)
-        day_index = min(len(days) - 1, int((x - plot_left) / step))
-        day = days[day_index]
-        subset = [item for item in parsed if item[1] == day]
+        buckets = self._chart_buckets(max(dated), self._chart_period_days)
+        step = (plot_right - plot_left) / len(buckets)
+        bucket_index = min(len(buckets) - 1, int((x - plot_left) / step))
+        start, end = buckets[bucket_index]
+        bucket_label = self._chart_bucket_label(start, end)
+        subset = [item for item in parsed if item[1] is not None and start <= item[1] <= end]
 
         if row == 0:
             counts = {
@@ -1458,7 +1668,7 @@ class GtkPrintHistory:
                 for outcome in ("completed", "cancelled", "failed")
             }
             text = self.owner.labels["history_chart_tooltip_jobs"].format(
-                date=day.isoformat(),
+                date=bucket_label,
                 jobs=len(subset),
                 completed=counts["completed"],
                 cancelled=counts["cancelled"],
@@ -1472,16 +1682,14 @@ class GtkPrintHistory:
                 else "—"
             )
             text = self.owner.labels["history_chart_tooltip_duration"].format(
-                date=day.isoformat(), value=average, known=len(values), total=len(subset)
+                date=bucket_label, value=average, known=len(values), total=len(subset)
             )
         else:
             unit = "g" if row == 2 else "mm"
             values = [item[3] for item in subset if item[3] is not None and item[4] == unit]
             value = f"{sum(values):.1f}" if values else "—"
             key = "history_chart_tooltip_grams" if row == 2 else "history_chart_tooltip_mm"
-            text = self.owner.labels[key].format(
-                date=day.isoformat(), value=value, known=len(values), total=len(subset)
-            )
+            text = self.owner.labels[key].format(date=bucket_label, value=value, known=len(values), total=len(subset))
 
         tooltip.set_text(text)
         return True

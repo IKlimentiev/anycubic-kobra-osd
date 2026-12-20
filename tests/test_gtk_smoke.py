@@ -115,6 +115,27 @@ class GtkSmokeTests(unittest.TestCase):
                 app.annotation_store.update("gtk-journal-fixture", note="Clean surface", tags="PLA, repeat")
                 history = GtkPrintHistory(app)
                 self.assertFalse(history.chart_expander.get_expanded())
+                self.assertEqual(history.chart_day_combo.get_active_id(), "all")
+                history.chart_period_combo.set_active_id("30")
+                self.assertEqual(history.chart_day_combo.get_active_id(), "all")
+                self.assertEqual(history.since_entry.get_text(), "")
+                self.assertEqual(history.until_entry.get_text(), "")
+                self.assertEqual(
+                    history.chart_expander.get_label(), UI_TEXT[language]["history_analytics_period"].format(days=30)
+                )
+                self.assertEqual(
+                    history.chart.get_accessible().get_name(),
+                    UI_TEXT[language]["history_analytics_period"].format(days=30),
+                )
+                parsed_history = history._parse_chart_records(app.history_store.records)
+                latest_day = max(item[1] for item in parsed_history if item[1] is not None)
+                first_bucket = GtkPrintHistory._chart_buckets(latest_day, 30)[0]
+                history.chart_day_combo.set_active_id(f"{first_bucket[0].isoformat()}/{first_bucket[1].isoformat()}")
+                self.assertEqual(history.since_entry.get_text(), first_bucket[0].isoformat())
+                self.assertEqual(history.until_entry.get_text(), first_bucket[1].isoformat())
+                history._reset_filters()
+                self.assertEqual(history.chart_day_combo.get_active_id(), "all")
+                history.chart_period_combo.set_active_id("90")
                 row = history.listbox.get_children()[0]
                 card = row.get_child()
                 journal_button = next(

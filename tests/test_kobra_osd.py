@@ -4,7 +4,7 @@ import io
 import json
 import queue
 import threading
-from datetime import date
+from datetime import date, datetime, timedelta
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -74,6 +74,7 @@ class FormattingTests(unittest.TestCase):
     def test_history_chart_text_alternative_lists_daily_units_and_coverage(self):
         history = object.__new__(GtkPrintHistory)
         history.owner = SimpleNamespace(labels=UI_TEXT["en"])
+        history._chart_period_days = GtkPrintHistory.CHART_DAYS
         records = [
             SimpleNamespace(
                 completed_at="2026-12-15T12:00:00+00:00",
@@ -149,9 +150,91 @@ class FormattingTests(unittest.TestCase):
                 known=2,
                 unknown="0 (0%)",
             )
-            self.assertIn(dates[0].isoformat(), title)
-            self.assertIn(dates[-1].isoformat(), title)
+            chart_header = UI_TEXT[language]["history_chart_accessible_header"].format(
+                start=dates[0].isoformat(), end=dates[-1].isoformat(), undated=0
+            )
+            self.assertIn("2", title)
+            self.assertIn(dates[0].isoformat(), chart_header)
+            self.assertIn(dates[-1].isoformat(), chart_header)
             self.assertNotIn("Last 14 days", title)
+
+    def test_history_chart_long_periods_use_equal_week_buckets(self):
+        thirty = GtkPrintHistory._chart_buckets(date(2026, 12, 15), 30)
+        self.assertEqual(len(thirty), 5)
+        self.assertEqual((thirty[0][0].isoformat(), thirty[0][1].isoformat()), ("2026-11-16", "2026-11-22"))
+        self.assertEqual((thirty[-1][0].isoformat(), thirty[-1][1].isoformat()), ("2026-12-14", "2026-12-15"))
+        self.assertEqual(sum((end - start).days + 1 for start, end in thirty), 30)
+
+        ninety = GtkPrintHistory._chart_buckets(date(2026, 12, 15), 90)
+        self.assertEqual(len(ninety), 14)
+        self.assertEqual((ninety[0][0].isoformat(), ninety[0][1].isoformat()), ("2026-09-17", "2026-09-20"))
+        self.assertEqual((ninety[-1][0].isoformat(), ninety[-1][1].isoformat()), ("2026-12-14", "2026-12-15"))
+        self.assertEqual(sum((end - start).days + 1 for start, end in ninety), 90)
+        self.assertTrue(all(left[1] + timedelta(days=1) == right[0] for left, right in zip(ninety, ninety[1:])))
+
+        start, end, previous_start, previous_end = GtkPrintHistory._chart_window(date(2026, 12, 15), 30)
+        self.assertEqual((start.isoformat(), end.isoformat()), ("2026-11-16", "2026-12-15"))
+        self.assertEqual((previous_start.isoformat(), previous_end.isoformat()), ("2026-10-17", "2026-11-15"))
+        self.assertEqual((end - start).days, (previous_end - previous_start).days)
+
+    def test_history_chart_comparison_keeps_units_and_missing_coverage_separate(self):
+        history = object.__new__(GtkPrintHistory)
+        history.owner = SimpleNamespace(labels=UI_TEXT["en"])
+        history._chart_period_days = 30
+
+        def chart_record(day, duration, usage, unit, outcome="completed"):
+            return SimpleNamespace(
+                completed_at=f"{day}T12:00:00+00:00",
+                print_time=duration,
+                material_usage=usage,
+                material_usage_unit=unit,
+                outcome=outcome,
+            )
+
+        records = [
+            chart_record("2026-11-16", "00:10:00", "15 g", "g"),
+            chart_record("2026-12-14", "unknown", "100 mm", "mm"),
+            chart_record("2026-12-15", "00:20:00", "—", "", outcome="failed"),
+            chart_record("2026-11-15", "00:10:00", "30 g", "g"),
+            chart_record("2026-11-14", "00:10:00", "—", ""),
+            chart_record("2026-10-16", "00:40:00", "500 g", "g"),
+        ]
+
+        summary = history._format_chart_accessible_summary(records)
+
+        self.assertIn("Current period 2026-11-16–2026-12-15: 3 records", summary)
+        self.assertIn("Previous equal period 2026-10-17–2026-11-15: 2 records", summary)
+        self.assertIn("Average duration: 15.0 min; coverage 2/3", summary)
+        self.assertIn("Usage in grams: 15.0 g; coverage 1/3", summary)
+        self.assertIn("Usage in millimeters: 100.0 mm; coverage 1/3", summary)
+        self.assertIn("Average duration: 10.0 min; coverage 2/2", summary)
+        self.assertIn("Usage in grams: 30.0 g; coverage 1/2", summary)
+        self.assertIn("prints +50.0%", summary)
+        self.assertIn("duration +50.0%", summary)
+        self.assertIn("grams -50.0%", summary)
+        self.assertNotIn("millimeters +", summary)
+        self.assertNotIn("500.0 g", summary)
+
+        zero_denominator_records = [
+            chart_record("2026-12-15", "00:10:00", "10 g", "g"),
+            chart_record("2026-11-15", "00:10:00", "0 g", "g"),
+        ]
+        zero_denominator_summary = history._format_chart_accessible_summary(zero_denominator_records)
+        self.assertNotIn("grams +", zero_denominator_summary)
+
+    def test_history_chart_completion_date_uses_local_calendar_day(self):
+        history = object.__new__(GtkPrintHistory)
+        record = SimpleNamespace(
+            completed_at="2026-12-16T00:30:00+12:00",
+            print_time="00:10:00",
+            material_usage="—",
+            material_usage_unit="",
+        )
+
+        parsed = history._parse_chart_records([record])
+
+        expected = datetime.fromisoformat(record.completed_at).astimezone().date()
+        self.assertEqual(parsed[0][1], expected)
 
     def test_printer_display_name_prefers_model_and_handles_unknown_identity(self):
         self.assertEqual(printer_display_name(SimpleNamespace(model="Kobra X")), "Kobra X")
