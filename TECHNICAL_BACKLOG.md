@@ -1398,21 +1398,25 @@ GTK-снимки и пассивные LAN-проверки описаны вы�
 - [x] Зафиксировать разрешённые версии и distribution hashes для dev, GUI,
   Cloud и WebRTC extras в `requirements-ci.lock`; CI требует hashes при
   установке, затем ставит checkout editable без повторного разрешения версий.
-  Lock разрешён pip-tools 7.7.0 на Python 3.14. Матрица Python 3.13.18/3.14.4
-  прошла локально через `act`; hosted jobs ещё требуют запуска на GitHub.
+  Lock разрешён pip-tools 7.7.0 на Python 3.14. Матрица Python 3.13.18/3.14.10
+  прошла локально и в GitHub-hosted CI.
 - [x] Усилить GitHub workflows: pin actions по SHA, использовать фиксированный
   runner Ubuntu 24.04, ограничить CI token read-only, запускать полный набор
   гейтов перед draft release и выдавать `contents: write` только отдельному
   job публикации.
-- [ ] Подтвердить GitHub-hosted CI и upload-artifact после push. В `act` CI
-  прошёл на Python 3.13/3.14 и release build прошёл до upload; локальный
-  artifact server не совместим с текущими `upload-artifact@v7` и
+- [x] GitHub-hosted CI для `ff0e33c`: обе job `test (3.13)` и `test (3.14)`
+  завершились успешно ([run 50649129127](https://github.com/IKlimentiev/anycubic-kobra-osd/actions/runs/50649129127)).
+- [ ] Проверить hosted release artifact upload/download на релизном теге. В `act`
+  release build прошёл до upload; локальный artifact server не совместим с
+  текущими `upload-artifact@v7` и
   `download-artifact@v8`: [issue #6114 в act](https://github.com/nektos/act/issues/6114)
   описывает неподдерживаемое поле `mime_type` и ошибку проверки подписи blob.
   В pinned [v7.0.2 action metadata](https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/action.yml)
   подтверждены используемые workflow inputs `compression-level` и
   `if-no-files-found`; это проверяет конфигурацию action, но не заменяет
-  успешный hosted upload и передачу wheel между jobs.
+  успешный hosted upload и передачу wheel между jobs. Запуск release workflow
+  требует versioned tag и создаёт draft GitHub Release; тег в этой работе не
+  отправлялся.
 - [ ] Проверить Cloud media bridge с совместимым Anycubic signalling provider
   и аккаунтом. Установленный SDK camera-signalling API не предоставляет;
   community-проект [hass-anycubic](https://github.com/Nino6689/hass-anycubic)

@@ -40,8 +40,9 @@ signalling. Есть локальная история, headless collector дл�
 Офлайн-галерея 3MF остаётся отдельным пунктом технического списка
 ([действующий список](TECHNICAL_BACKLOG.md#следующая-волна--локальные-функции-и-визуализации-без-принтера)).
 Проверка Cloud-событий, Kobra X, Anycubic Slicer Next 3MF, Cloud camera
-signalling, других рабочих столов и hosted CI — отдельные незакрытые условия
-приёмки, а не реализованные функции.
+signalling и других рабочих столов остаётся отдельным условием приёмки.
+GitHub-hosted test matrix прошла для текущего push; release artifact transfer
+остаётся непроверенным до запуска workflow по versioned tag.
 
 ## Приоритет и последовательность
 

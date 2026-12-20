@@ -2,7 +2,8 @@
 
 Короткий checklist перед переносом Kobra S1 OSD на другую машину. Команды
 запускаются из корня checkout и используют `./.venv/bin/python`. Полный suite,
-lint и dependency audit прошли локально; hosted GitHub jobs ещё не запускались.
+lint и dependency audit прошли локально; GitHub-hosted test matrix для текущего
+push тоже прошла. Release artifact workflow ещё не запускался.
 
 ## Подтверждено в текущем checkout
 
@@ -20,9 +21,11 @@ lint и dependency audit прошли локально; hosted GitHub jobs ещ�
 - [x] Python 3.13.18/3.14.10 матрица прошла локально с тем же hash-pinned
   `requirements-ci.lock`. Более ранний прогон workflow через `act` использовал
   Ubuntu 24.04.
-- [ ] Запустить hosted GitHub CI и подтвердить upload-artifact после push.
-  Текущий artifact server `act` не принимает поле `mime_type` pinned action,
-  поэтому локальный запуск release job остановился на загрузке артефакта.
+- [x] GitHub-hosted `checks` для `ff0e33c`: Python 3.13 и 3.14 jobs успешны
+  ([run 50649129127](https://github.com/IKlimentiev/anycubic-kobra-osd/actions/runs/50649129127)).
+- [ ] Подтвердить release `upload-artifact`/`download-artifact` при запуске
+  workflow по versioned tag. `act` local artifact server не принимает поле
+  `mime_type` pinned action; релизный тег не отправлялся.
 - [ ] Проверить авто-палитру реальными GTK-снимками в Cinnamon, GNOME и KDE:
   светлая/тёмная схемы, изменение темы во время работы, portal backend включён
   и недоступен. Эта матрица смены тем не подтверждена.
