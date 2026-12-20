@@ -827,6 +827,7 @@ IP можно задать через `KOBRA_IP`. URL камеры можно п
 Полезные параметры:
 
 - `--mode lan|cloud` — источник телеметрии;
+- `--backend auto|service|direct` — источник снимков для GTK;
 - `--cloud-auth-mode web|slicer|android` — тип облачного токена;
 - `--cloud-region international|china` — регион облачной учётной записи;
 - `--cloud-printer-id ID` или `--cloud-printer-name NAME` — выбор принтера в облаке;
@@ -881,6 +882,45 @@ GTK smoke-тест в CI запускается под Xvfb, поэтому PyGO
 tests/test_gtk_smoke.py`.
 
 ### Автозапуск в Linux
+
+Чтобы собирать историю при закрытом GTK-окне, установите отдельный headless
+сервис:
+
+```bash
+bash scripts/install-collector-service.sh
+systemctl --user status kobra-osd-collector.service
+journalctl --user -u kobra-osd-collector.service -f
+```
+
+Сервис запускается через `default.target`, читает текущие настройки и все
+сохранённые профили, не загружает GTK и сохраняет print history, checkpoints и
+временную линию телеметрии в уже используемые SQLite-базы. При открытии GTK он
+автоматически подключается к сервису через owner-private Unix socket. Если
+сервис не запущен, GTK использует прямое подключение; per-profile lock не
+позволяет одновременно открыть два соединения к принтеру. Сокет только отдаёт
+снимки телеметрии и не принимает команды управления. Сборщик не запускает
+камеру: при подключении к сервису камера и элементы управления принтером
+отключены, чтобы сервис оставался пассивным.
+
+Для ручного выбора доступны `--backend=auto`, `--backend=service` (ждать
+службу) и `--backend=direct`. После изменения адреса, режима или набора
+профилей перезапустите collector unit. Cloud-сбору нужна установленная группа
+`.[cloud]` и доступный сервису Cloud token. Настроенный Home Assistant energy
+sensor измеряется backend’ом только на новой границе idle→active и при
+завершении. Запуск службы посреди печати не создаёт фиктивную стартовую точку;
+без доступного токена и свежих показаний результат остаётся неизвестным.
+
+User-сервисы обычно работают пока активен пользовательский systemd manager.
+Чтобы запускать сборщик после перезагрузки до входа в графический сеанс,
+включите lingering для пользователя, если это разрешено политикой системы:
+
+```bash
+loginctl enable-linger "$USER"
+```
+
+Этот collector unit отдельный от `kobra-osd.service`, который запускает GUI.
+Установку и остановку можно выполнять командами `systemctl --user enable --now`
+и `systemctl --user disable --now` для `kobra-osd-collector.service`.
 
 Файл `kobra-osd.service.example` можно скопировать в
 `~/.config/systemd/user/kobra-osd.service`; скрипт установки подставит путь к

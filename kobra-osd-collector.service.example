@@ -1,0 +1,19 @@
+[Unit]
+Description=Anycubic Kobra S1 OSD background collector
+
+[Service]
+Type=simple
+WorkingDirectory=%h/kobra-s1-osd
+# Uses saved OSD settings and Secret Service. Optional environment overrides
+# can be placed in this owner-private file (mode 0600).
+EnvironmentFile=-%h/.config/kobra-osd/environment
+Environment=PYTHONUNBUFFERED=1
+UMask=0077
+ExecStart=%h/kobra-s1-osd/.venv/bin/kobra-osd-collector
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+KillSignal=SIGTERM
+
+[Install]
+WantedBy=default.target

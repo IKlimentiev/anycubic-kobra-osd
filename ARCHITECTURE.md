@@ -22,6 +22,31 @@ CLI actions: cloud_history.py, support_bundle.py, printer_discovery.py,
 
 GTK — единственный frontend приложения.
 
+## Background collector
+
+```text
+kobra-osd-collector (systemd --user, no GTK imports)
+  ├── one PrinterSession per configured profile
+  │     └── telemetry.Monitor / telemetry.CloudMonitor
+  ├── PrintSessionRecorder
+  │     ├── PrintHistoryStore → print-history*.sqlite3
+  │     └── TelemetryTimelineStore → telemetry-timeline.sqlite3
+  └── CollectorSnapshotServer → owner-private Unix socket
+
+GtkOSD --backend=auto|service → CollectorSnapshotMonitor → normalized Snapshot
+```
+
+The collector is the only printer connection owner when installed. The GUI
+connects to its read-only socket and does not write service-owned checkpoints or
+timeline samples. Without a running collector, the GUI uses its existing direct
+mode and holds the same per-profile process lock; this prevents a service and a
+standalone window from connecting to the printer at once. The service persists
+the existing normalized print records and sparse active-print timeline. It does
+not retain unfiltered MQTT payloads or accept printer commands. Camera streaming
+and controls remain outside this read-only backend. Socket messages are
+versioned JSON snapshots under the owner's runtime directory, protected by
+directory and socket permissions.
+
 Границы, которые уже зафиксированы кодом:
 
 - `config.py` отвечает за нормализацию, приоритеты и безопасное сохранение;
@@ -143,6 +168,13 @@ GTK — единственный frontend приложения.
   reconnect diagnostics;
 - `worker_runtime.py` владеет поколением worker’ов, их состояниями и
   инвалидизацией устаревших callback’ов;
+- `print_session_recorder.py` owns shared active-print checkpoint recovery and
+  sparse timeline logic for GTK and the background collector;
+- `collector_service.py` starts the headless per-profile telemetry runtime;
+  `collector_ipc.py` exposes latest normalized snapshots over a read-only local
+  socket, and `collector_lock.py` prevents duplicate direct printer clients;
+- `telemetry_runtime.py` registers shared domain normalizers without importing
+  GTK, keeping the collector entry point usable on headless Linux;
 - `printer_session.py` владеет одним `WorkerController`, readiness локальной
   камеры и метриками конкретного профиля; остановка сессии инвалидирует её
   callback’и и не затрагивает соседние окна;

@@ -21,8 +21,34 @@ LAN MQTT report
 Cloud API + MQTT
   -> AnycubicPrinter + AnycubicProject
   -> Snapshot + last successful API update time
+  -> headless collector -> SQLite history/timeline -> read-only Unix socket
   -> compact HUD / detail window
 ```
+
+`kobra-osd-collector` can own this data flow without loading GTK. It uses the
+same `telemetry.Monitor`/`CloudMonitor`, domain normalizers, print-session
+checkpoint and timeline stores as the GUI. A GUI started while its profile
+socket exists subscribes to snapshots; direct GUI mode and service mode share a
+per-profile process lock so they cannot create two printer connections.
+
+The durable process history remains normalized: print outcomes, crash-recovery
+checkpoints and a sparse sample about every 30 seconds during active connected
+prints. The sample retains the fields listed in the timeline schema below;
+short-lived LAN events and raw report values remain bounded in-memory evidence,
+not an unbounded payload archive. Unknown and absent fields stay unknown.
+
+## Background-collection protocol audit
+
+The headless service deliberately reuses `anycubic-lan` instead of opening a
+second MQTT connection or adding another protocol dependency. The library's
+[protocol notes](https://github.com/Nino6689/anycubic-lan/blob/main/docs/PROTOCOL.md)
+describe a subscribe-plus-query flow: the printer does not continuously publish
+all state without requests. They also record that `print_speed_pct` may arrive
+only inside a `print` start/update report. The existing monitor already queries
+the reports and observes those envelopes before state merge, and the normalized
+speed percentage is retained only for the matching task. Consequently, this
+backend change moves ownership and persistence; it does not claim that every
+unmapped protocol value is now captured.
 
 LAN raw reports are observed before the library merges them. This preserves
 short-lived events such as filament feeding and nozzle purging, which are not
