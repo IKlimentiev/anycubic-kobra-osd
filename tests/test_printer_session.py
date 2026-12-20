@@ -195,3 +195,29 @@ def test_service_client_does_not_require_printer_credentials_in_gui_process():
     session.monitor.publish("service-connected")
     assert updates == ["service-connected"]
     assert session.stop(timeout=1)
+
+
+def test_service_client_keeps_local_lan_camera_worker_available():
+    args = SimpleNamespace(
+        mode="lan",
+        ip="192.0.2.21",
+        cloud_token="",
+        camera=True,
+        backend="service",
+    )
+    camera_started, camera_stopped = threading.Event(), threading.Event()
+    session = PrinterSession(
+        args,
+        lambda _snapshot: None,
+        lambda _frame: None,
+        lambda error: error,
+        monitor_factory=lambda event, publish: _FakeMonitor(event, publish),
+        camera_factory=lambda event, publish: _FakeCamera(event, publish, camera_started, camera_stopped),
+    )
+
+    assert session.start()
+    session._camera_ready.set()
+    assert camera_started.wait(0.2)
+    assert session.camera is not None
+    assert session.stop(timeout=1)
+    assert camera_stopped.is_set()

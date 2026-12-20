@@ -1,4 +1,4 @@
-"""Owner-private, read-only snapshot IPC for the background collector."""
+"""Owner-private snapshot IPC with a narrowly scoped camera request."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import logging
 import os
 from pathlib import Path
 import queue
+import select
 import socket
 import threading
 from typing import Any, Callable
@@ -72,6 +73,21 @@ def encode_snapshot(snapshot: Snapshot) -> bytes:
     if len(encoded) > MAX_MESSAGE_BYTES:
         raise ValueError("collector snapshot exceeds the local IPC limit")
     return encoded + b"\n"
+
+
+def encode_camera_start_request() -> bytes:
+    """Encode the sole camera activation request accepted from a local GUI."""
+    return b'{"version":1,"type":"request","action":"camera_start"}\n'
+
+
+def _encode_camera_start_ack(accepted: bool) -> bytes:
+    return (
+        json.dumps(
+            {"version": IPC_VERSION, "type": "control_ack", "action": "camera_start", "accepted": accepted},
+            separators=(",", ":"),
+        ).encode("utf-8")
+        + b"\n"
+    )
 
 
 def _tuple(value: Any) -> tuple[Any, ...]:
@@ -188,8 +204,9 @@ def _decode_event(value: dict[str, Any]) -> TelemetryEvent:
 class CollectorSnapshotServer:
     """Broadcast latest snapshots over a private Unix-domain socket."""
 
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, request_handler: Callable[[str], bool] | None = None):
         self.path = path
+        self.request_handler = request_handler
         self._listener: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stopping = threading.Event()
@@ -292,15 +309,49 @@ class CollectorSnapshotServer:
             ).start()
 
     def _serve_client(self, connection: socket.socket, pending: queue.Queue[bytes]) -> None:
+        request_buffer = bytearray()
         try:
-            connection.settimeout(1.0)
+            connection.settimeout(None)
             while not self._stopping.is_set():
                 try:
-                    message = pending.get(timeout=0.5)
+                    message = pending.get(timeout=0.1)
                 except queue.Empty:
+                    pass
+                else:
+                    connection.sendall(message)
+                readable, _writable, _exceptional = select.select([connection], [], [], 0.1)
+                if not readable:
                     continue
-                connection.sendall(message)
-        except OSError:
+                chunk = connection.recv(4096)
+                if not chunk:
+                    break
+                request_buffer.extend(chunk)
+                if len(request_buffer) > 4096:
+                    break
+                while b"\n" in request_buffer:
+                    line, _, remaining = request_buffer.partition(b"\n")
+                    request_buffer = bytearray(remaining)
+                    if len(line) > 1024:
+                        break
+                    try:
+                        request = json.loads(line)
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        continue
+                    if (
+                        not isinstance(request, dict)
+                        or request.get("version") != IPC_VERSION
+                        or request.get("type") != "request"
+                        or request.get("action") != "camera_start"
+                    ):
+                        continue
+                    accepted = False
+                    if self.request_handler is not None:
+                        try:
+                            accepted = bool(self.request_handler("camera_start"))
+                        except Exception:
+                            LOGGER.warning("Cannot handle local camera request", exc_info=True)
+                    connection.sendall(_encode_camera_start_ack(accepted))
+        except (OSError, ValueError):
             pass
         finally:
             with self._lock:
@@ -312,12 +363,22 @@ class CollectorSnapshotServer:
 
 
 class CollectorSnapshotMonitor:
-    """Monitor-compatible read-only client for a running collector service."""
+    """Monitor-compatible client for normalized snapshots and camera activation."""
 
-    def __init__(self, path: Path, publish: Callable[[Snapshot], None], stop_event: threading.Event):
+    def __init__(
+        self,
+        path: Path,
+        publish: Callable[[Snapshot], None],
+        stop_event: threading.Event,
+        *,
+        camera_enabled: bool = False,
+        camera_ready: threading.Event | None = None,
+    ):
         self.path = path
         self.publish = publish
         self.stop_event = stop_event
+        self.camera_enabled = camera_enabled
+        self.camera_ready = camera_ready
         self.last_error: str | None = None
 
     async def run(self) -> None:
@@ -329,6 +390,7 @@ class CollectorSnapshotMonitor:
                     timeout=1.0,
                 )
                 self.last_error = None
+                camera_start_requested = False
                 while not self.stop_event.is_set():
                     try:
                         line = await asyncio.wait_for(reader.readline(), timeout=0.5)
@@ -337,7 +399,24 @@ class CollectorSnapshotMonitor:
                     if not line:
                         break
                     try:
-                        self.publish(decode_snapshot_message(line))
+                        message = json.loads(line)
+                        if (
+                            isinstance(message, dict)
+                            and message.get("version") == IPC_VERSION
+                            and message.get("type") == "control_ack"
+                            and message.get("action") == "camera_start"
+                        ):
+                            accepted = message.get("accepted") is True
+                            if accepted and self.camera_ready is not None:
+                                self.camera_ready.set()
+                            camera_start_requested = accepted
+                            continue
+                        snapshot = decode_snapshot_message(line)
+                        self.publish(snapshot)
+                        if self.camera_enabled and snapshot.connected and not camera_start_requested:
+                            writer.write(encode_camera_start_request())
+                            await writer.drain()
+                            camera_start_requested = True
                     except (ValueError, TypeError, KeyError) as exc:
                         self.last_error = type(exc).__name__
                         LOGGER.warning("Ignoring invalid local collector update (%s)", type(exc).__name__)

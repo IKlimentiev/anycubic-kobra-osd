@@ -50,20 +50,22 @@ def test_snapshot_round_trip_keeps_normalized_nested_records_and_revision() -> N
     assert restored.collector_history_revision == 7
 
 
-def test_snapshot_server_broadcasts_latest_record_to_read_only_client(tmp_path: Path) -> None:
+def test_snapshot_server_broadcasts_snapshot_and_accepts_camera_start_request(tmp_path: Path) -> None:
     path = tmp_path / "collector.sock"
-    server = CollectorSnapshotServer(path)
+    requests: list[str] = []
+    camera_ready = threading.Event()
+    server = CollectorSnapshotServer(path, lambda action: requests.append(action) or True)
     received: list[Snapshot] = []
     stop = threading.Event()
     server.start()
     server.publish(_snapshot())
-    monitor = CollectorSnapshotMonitor(path, received.append, stop)
+    monitor = CollectorSnapshotMonitor(path, received.append, stop, camera_enabled=True, camera_ready=camera_ready)
 
     async def consume() -> None:
         task = asyncio.create_task(monitor.run())
         try:
             for _ in range(20):
-                if received:
+                if received and camera_ready.is_set():
                     return
                 await asyncio.sleep(0.05)
             raise AssertionError("collector snapshot did not arrive")
@@ -74,6 +76,7 @@ def test_snapshot_server_broadcasts_latest_record_to_read_only_client(tmp_path: 
     try:
         asyncio.run(consume())
         assert received == [_snapshot()]
+        assert requests == ["camera_start"]
         assert os.stat(path).st_mode & 0o777 == 0o600
     finally:
         stop.set()

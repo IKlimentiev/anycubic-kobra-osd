@@ -21,15 +21,17 @@ LAN MQTT report
 Cloud API + MQTT
   -> AnycubicPrinter + AnycubicProject
   -> Snapshot + last successful API update time
-  -> headless collector -> SQLite history/timeline -> read-only Unix socket
+  -> headless collector -> SQLite history/timeline -> private local IPC
   -> compact HUD / detail window
 ```
 
 `kobra-osd-collector` can own this data flow without loading GTK. It uses the
 same `telemetry.Monitor`/`CloudMonitor`, domain normalizers, print-session
 checkpoint and timeline stores as the GUI. A GUI started while its profile
-socket exists subscribes to snapshots; direct GUI mode and service mode share a
-per-profile process lock so they cannot create two printer connections.
+socket exists subscribes to snapshots; if its camera setting is enabled, it can
+request camera activation and open the LAN video stream independently. Direct
+GUI mode and service mode share a per-profile process lock so they cannot create
+two telemetry connections.
 
 The durable process history remains normalized: print outcomes, crash-recovery
 checkpoints and a sparse sample about every 30 seconds during active connected

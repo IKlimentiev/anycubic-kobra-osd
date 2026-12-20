@@ -1178,8 +1178,6 @@ def main(
             profile.args.backend = "service" if collector_socket_path(profile.profile_id).exists() else "direct"
         else:
             profile.args.backend = args.backend
-        if profile.args.backend == "service":
-            profile.args.camera = False
     _, gdk, _, glib, _, _ = gtk_loader()
     app_profile = icon_profile(args.icon_model)
     setup_desktop_identity(glib, args.icon_model, gdk)

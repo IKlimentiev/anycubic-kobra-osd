@@ -73,7 +73,7 @@ def test_cli_builds_separate_profiles_and_frontends(monkeypatch):
     assert windows[0].Gtk.called
 
 
-def test_cli_auto_selects_running_collector_and_disables_service_camera(monkeypatch, tmp_path):
+def test_cli_auto_selects_running_collector_and_preserves_service_camera(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "argv", ["kobra-osd", "--ip", "192.0.2.31", "--camera"])
     monkeypatch.setattr(cli, "load_settings", lambda: {})
     monkeypatch.setattr(cli, "load_saved_printer_profiles", lambda: ())
@@ -92,7 +92,7 @@ def test_cli_auto_selects_running_collector_and_disables_service_camera(monkeypa
 
     assert len(windows) == 1
     assert windows[0].args.backend == "service"
-    assert windows[0].args.camera is False
+    assert windows[0].args.camera is True
 
 
 def test_read_only_cli_action_does_not_load_gtk_frontend(monkeypatch, capsys):

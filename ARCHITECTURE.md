@@ -37,15 +37,17 @@ GtkOSD --backend=auto|service → CollectorSnapshotMonitor → normalized Snapsh
 ```
 
 The collector is the only printer connection owner when installed. The GUI
-connects to its read-only socket and does not write service-owned checkpoints or
+connects to its owner-private socket and does not write service-owned checkpoints or
 timeline samples. Without a running collector, the GUI uses its existing direct
 mode and holds the same per-profile process lock; this prevents a service and a
 standalone window from connecting to the printer at once. The service persists
 the existing normalized print records and sparse active-print timeline. It does
-not retain unfiltered MQTT payloads or accept printer commands. Camera streaming
-and controls remain outside this read-only backend. Socket messages are
-versioned JSON snapshots under the owner's runtime directory, protected by
-directory and socket permissions.
+not retain unfiltered MQTT payloads or accept general printer commands. The
+collector does not stream video; when GTK has the camera setting enabled, IPC
+allows only its camera-start request, and GTK opens the LAN video stream itself.
+Printer controls remain unavailable in service mode. Socket messages are
+versioned JSON snapshots and the narrow camera request under the owner's runtime
+directory, protected by directory and socket permissions.
 
 Границы, которые уже зафиксированы кодом:
 
@@ -171,8 +173,9 @@ directory and socket permissions.
 - `print_session_recorder.py` owns shared active-print checkpoint recovery and
   sparse timeline logic for GTK and the background collector;
 - `collector_service.py` starts the headless per-profile telemetry runtime;
-  `collector_ipc.py` exposes latest normalized snapshots over a read-only local
-  socket, and `collector_lock.py` prevents duplicate direct printer clients;
+  `collector_ipc.py` exposes latest normalized snapshots and the camera-start
+  request over a private local socket, and `collector_lock.py` prevents duplicate
+  direct printer clients;
 - `telemetry_runtime.py` registers shared domain normalizers without importing
   GTK, keeping the collector entry point usable on headless Linux;
 - `printer_session.py` владеет одним `WorkerController`, readiness локальной

@@ -386,6 +386,18 @@ class Monitor:
 
         return asyncio.run_coroutine_threadsafe(send(), loop)
 
+    def request_camera_start(self) -> bool:
+        """Request the normal LAN camera activation on the monitor's loop."""
+        loop = self._loop
+        client = self._client
+        if loop is None or client is None or self.stop_event.is_set():
+            return False
+        try:
+            asyncio.run_coroutine_threadsafe(self._start_camera_capture(client), loop)
+        except RuntimeError:
+            return False
+        return True
+
     async def _wait(self, seconds: float) -> None:
         # Do not use asyncio.to_thread here: asyncio.run() waits for its
         # default executor during shutdown, which can keep a worker alive

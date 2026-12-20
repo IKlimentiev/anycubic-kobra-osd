@@ -45,7 +45,13 @@ class PrinterSession:
                 return monitor_factory(stop_event, callback)
             if self._backend == "service":
                 profile_id = str(getattr(args, "profile_id", "") or self._default_profile_id(args))
-                return CollectorSnapshotMonitor(collector_socket_path(profile_id), callback, stop_event)
+                return CollectorSnapshotMonitor(
+                    collector_socket_path(profile_id),
+                    callback,
+                    stop_event,
+                    camera_enabled=bool(getattr(args, "camera", False)) and args.mode == "lan",
+                    camera_ready=self._camera_ready,
+                )
             if args.mode == "cloud":
                 return CloudMonitor(
                     token=args.cloud_token,

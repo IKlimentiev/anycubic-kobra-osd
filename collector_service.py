@@ -77,7 +77,7 @@ class ProfileCollector:
             checkpoint=self.history_store.active_session_checkpoint(),
         )
         self.recorder = PrintSessionRecorder(tracker)
-        self.server = CollectorSnapshotServer(collector_socket_path(self.profile_id))
+        self.server = CollectorSnapshotServer(collector_socket_path(self.profile_id), self._handle_client_request)
         self._stop = threading.Event()
         self._write_lock = threading.RLock()
         self._history_revision = 0
@@ -99,6 +99,15 @@ class ProfileCollector:
             acquire_collector_lock=True,
             **kwargs,
         )
+
+    def _handle_client_request(self, action: str) -> bool:
+        if action != "camera_start" or str(getattr(self.args, "mode", "lan")) != "lan":
+            return False
+        monitor = self.session.monitor
+        request_camera_start = getattr(monitor, "request_camera_start", None)
+        if not callable(request_camera_start):
+            return False
+        return bool(request_camera_start())
 
     @property
     def latest_snapshot(self) -> Snapshot | None:
