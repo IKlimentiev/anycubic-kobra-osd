@@ -44,6 +44,12 @@ cloud-camera = [
     "aiortc>=1.17,<2",
     "av>=19,<20",
 ]
+reports = [
+    "matplotlib>=3.10,<4",
+]
+xlsx = [
+    "XlsxWriter>=3.2,<4",
+]
 home-assistant = [
     "paho-mqtt>=2.0,<3",
 ]
@@ -134,7 +140,10 @@ py-modules = [
     "gtk_fleet_overview",
     "home_assistant_mqtt",
     "home_assistant_energy",
+    "history_pdf",
+    "history_xlsx",
     "kobra_osd",
+    "reporting",
 ]
 
 [tool.setuptools.data-files]

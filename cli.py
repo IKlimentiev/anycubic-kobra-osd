@@ -20,6 +20,8 @@ from config import CONFIG_KEYS, coerce_setting, config_from_mapping, load_settin
 from data_archive import ArchiveError, create_archive, inspect_archive, restore_archive
 from domain import pick
 from eta_estimator import replay_completed_timelines
+from history_pdf import export_history_pdf
+from history_xlsx import export_history_xlsx
 from maintenance import maintenance_status, record_service, remove_interval, set_interval
 from material_drying import (
     add_profile,
@@ -71,6 +73,7 @@ from spool_catalog import (
     unassign_spool,
     write_labels_html,
 )
+from reporting import spool_event_rows
 from spool_inventory import set_spool_baseline, spool_summary
 from support_bundle import create_support_bundle
 from telemetry import CloudMonitor
@@ -107,6 +110,22 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
         const="-",
         metavar="CSV",
         help="экспортировать локальную историю в CSV; без CSV выводить в stdout",
+    )
+    history_actions.add_argument(
+        "--export-report",
+        metavar="PDF",
+        help="сформировать локальный PDF-отчет по выбранной истории печати",
+    )
+    history_actions.add_argument(
+        "--export-xlsx",
+        metavar="XLSX",
+        help="сформировать локальную аналитическую книгу XLSX по выбранной истории печати",
+    )
+    parser.add_argument(
+        "--report-3mf",
+        action="append",
+        metavar="3MF",
+        help="добавить оценки пластин из sliced 3MF в PDF/XLSX-отчет; можно повторять",
     )
     history_actions.add_argument(
         "--history-summary", action="store_true", help="вывести JSON-сводку локальной истории и завершить работу"
@@ -453,6 +472,8 @@ def main(
         argument
         in {
             "--export-history",
+            "--export-report",
+            "--export-xlsx",
             "--history-summary",
             "--eta-replay",
             "--backup-data",
@@ -479,6 +500,8 @@ def main(
         or argument.startswith(
             (
                 "--export-history=",
+                "--export-report=",
+                "--export-xlsx=",
                 "--backup-data=",
                 "--inspect-backup=",
                 "--restore-data=",
@@ -550,8 +573,15 @@ def main(
             args.history_printer,
             args.history_job,
         )
-    ) and not (args.export_history is not None or args.history_summary):
-        parser.error("фильтры --history-* используются вместе с --export-history или --history-summary")
+    ) and not (
+        args.export_history is not None
+        or args.export_report is not None
+        or args.export_xlsx is not None
+        or args.history_summary
+    ):
+        parser.error("фильтры --history-* используются вместе с экспортом истории или --history-summary")
+    if args.report_3mf and args.export_report is None and args.export_xlsx is None:
+        parser.error("--report-3mf используется вместе с --export-report или --export-xlsx")
     if (args.restore_components or args.restore_confirm) and not args.restore_data:
         parser.error("--restore-components и --restore-confirm используются только вместе с --restore-data")
 
@@ -702,6 +732,38 @@ def main(
                 export_history_csv(Path(args.export_history), records)
             except (OSError, ValueError) as exc:
                 parser.error(f"не удалось сохранить CSV: {exc}")
+        return
+    if args.export_report is not None:
+        records = selected_history()
+        try:
+            project_estimates = tuple(inspect_3mf_statistics(Path(value)) for value in args.report_3mf or ())
+            export_history_pdf(
+                Path(args.export_report),
+                records,
+                language=args.language,
+                spool_events=spool_event_rows(records, language=args.language),
+                project_estimates=project_estimates,
+            )
+        except ModuleNotFoundError as exc:
+            parser.error(f"PDF-отчет требует optional extra reports: pip install '.[reports]' ({exc.name})")
+        except (OSError, ValueError, RuntimeError) as exc:
+            parser.error(f"не удалось сформировать PDF-отчет: {exc}")
+        return
+    if args.export_xlsx is not None:
+        records = selected_history()
+        try:
+            project_estimates = tuple(inspect_3mf_statistics(Path(value)) for value in args.report_3mf or ())
+            export_history_xlsx(
+                Path(args.export_xlsx),
+                records,
+                language=args.language,
+                spool_events=spool_event_rows(records, language=args.language),
+                project_estimates=project_estimates,
+            )
+        except ModuleNotFoundError as exc:
+            parser.error(f"XLSX-экспорт требует optional extra xlsx: pip install '.[xlsx]' ({exc.name})")
+        except (OSError, ValueError, RuntimeError) as exc:
+            parser.error(f"не удалось сформировать XLSX-книгу: {exc}")
         return
     if args.history_summary:
         summary = summarize_history(selected_history())

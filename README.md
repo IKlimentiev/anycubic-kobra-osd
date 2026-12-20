@@ -381,6 +381,34 @@ CSV включает отдельно `measured_energy_kwh`, `electricity_cost` 
 конвертацией нет. Энергетические поля остаются пустыми, если начальное или
 конечное показание недоступно.
 
+Для локального многостраничного PDF-отчета установите optional extra и выберите
+те же фильтры, что и для CSV. По желанию добавьте один или несколько sliced 3MF:
+оценки слайсера остаются отдельно помеченными и не считаются фактическим
+расходом или назначением катушки.
+
+```bash
+.venv/bin/pip install -e '.[reports]'
+.venv/bin/kobra-osd --export-report january.pdf --history-since 2026-01-01 --history-until 2026-01-31 --history-outcome completed
+.venv/bin/kobra-osd --export-report one-job.pdf --history-job vase --report-3mf sliced-project.3mf
+```
+
+PDF создается с правами только для владельца. Он не содержит IP, сетевых
+payload или внутренних ID заданий; неизвестные значения остаются неизвестными.
+
+Для редактируемой аналитической книги установите extra `xlsx`. Книга содержит
+обзор с диаграммами исходов и печатей по неделям UTC, записи заданий, сводку
+материалов и историю событий катушек. Валюты и единицы остаются раздельными;
+оценки sliced 3MF попадают на отдельный лист.
+
+```bash
+.venv/bin/pip install -e '.[xlsx]'
+.venv/bin/kobra-osd --export-xlsx january.xlsx --history-since 2026-01-01 --history-until 2026-01-31
+.venv/bin/kobra-osd --export-xlsx one-job.xlsx --history-job vase --report-3mf sliced-project.3mf
+```
+
+Строки задания записываются как текст, а не формулы или ссылки. XLSX-файл
+создается с правами только для владельца.
+
 Чтобы получить машинно-читаемые счётчики результатов и длительности, выведите
 JSON-сводку:
 
@@ -1275,6 +1303,34 @@ The CSV keeps `measured_energy_kwh`, `electricity_cost` and currency,
 JSON and CSV summaries total measured energy and each cost separately by
 currency. They never calculate a cross-currency total or apply exchange rates;
 energy fields stay empty when either boundary reading is missing.
+
+For a local multipage PDF report, install the optional extra and apply the same
+filters used by CSV. You can also add one or more sliced 3MF files; slicer
+estimates stay clearly marked and are not treated as actual usage or spool
+assignments.
+
+```bash
+.venv/bin/pip install -e '.[reports]'
+.venv/bin/kobra-osd --export-report january.pdf --history-since 2026-01-01 --history-until 2026-01-31 --history-outcome completed
+.venv/bin/kobra-osd --export-report one-job.pdf --history-job vase --report-3mf sliced-project.3mf
+```
+
+PDF files are created with owner-only permissions. They exclude IP addresses,
+network payloads and internal job IDs; missing values stay unknown.
+
+For an editable analytics workbook, install the `xlsx` extra. It contains an
+overview with outcome and UTC weekly print charts, job records, material
+coverage and spool event history. Currencies and units stay separate; sliced
+3MF estimates go on their own sheet.
+
+```bash
+.venv/bin/pip install -e '.[xlsx]'
+.venv/bin/kobra-osd --export-xlsx january.xlsx --history-since 2026-01-01 --history-until 2026-01-31
+.venv/bin/kobra-osd --export-xlsx one-job.xlsx --history-job vase --report-3mf sliced-project.3mf
+```
+
+Job strings stay text instead of becoming formulas or links. XLSX files are
+created with owner-only permissions.
 
 For machine-readable outcome and duration counts, print a JSON summary:
 

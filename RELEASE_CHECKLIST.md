@@ -1,33 +1,34 @@
 # Release checklist
 
 Короткий checklist перед переносом Kobra S1 OSD на другую машину. Команды
-запускаются из корня checkout и используют `./.venv/bin/python`. Текущие
-автоматические проверки запускались локально через `act`; hosted GitHub jobs
-ещё не запускались.
+запускаются из корня checkout и используют `./.venv/bin/python`. Полный suite,
+lint и dependency audit прошли локально; hosted GitHub jobs ещё не запускались.
 
 ## Подтверждено в текущем checkout
 
 - [x] `py_compile` всех runtime-модулей.
-- [x] Полный текущий suite с hash-pinned lock на Python 3.13.18 и 3.14.4 —
-  по 144 passed, 5 subtests passed, покрытие 72%; GTK smoke прошёл без skip и
-  warnings на доступном X11 display.
+- [x] Полный текущий suite с hash-pinned lock на Python 3.13.18 и 3.14.10 —
+  по 331 passed, 32 subtests passed, покрытие выбранных модулей 73%; GTK smoke
+  прошёл без skip. Прогоны вывели 15 и 14 предупреждений `ResourceWarning` о
+  незакрытых SQLite соединениях при завершении тестов.
 - [x] `python -m pytest -q tests/test_gtk_smoke.py` на текущем коде — 2 passed;
   отдельный X11 smoke подтвердил `WM_CLASS` Kobra X как
   `io.github.kobra_s1_osd-kobra-x` / `KobraXOSD`.
-- [x] `./.venv/bin/ruff format --check .`, `./.venv/bin/ruff check .` и
-  `git diff --check`.
-- [x] `pip check`, `mypy` для трёх типизированных модулей и
-  `pip-audit --skip-editable`; известных уязвимостей в установленных зависимостях
-  не найдено.
-- [x] Текущая Python 3.13.18/3.14.4 матрица прошла локально с тем же lock-файлом;
-  более ранний прогон workflow через `act` использовал Ubuntu 24.04.
+- [x] `./.venv/bin/ruff format --check .`, `./.venv/bin/ruff check .`,
+  `mypy`, `pip check`, `pip-audit --skip-editable` и `git diff --check`;
+  известных уязвимостей не найдено.
+- [x] Python 3.13.18/3.14.10 матрица прошла локально с тем же hash-pinned
+  `requirements-ci.lock`. Более ранний прогон workflow через `act` использовал
+  Ubuntu 24.04.
 - [ ] Запустить hosted GitHub CI и подтвердить upload-artifact после push.
   Текущий artifact server `act` не принимает поле `mime_type` pinned action,
   поэтому локальный запуск release job остановился на загрузке артефакта.
 - [ ] Проверить авто-палитру реальными GTK-снимками в Cinnamon, GNOME и KDE:
   светлая/тёмная схемы, изменение темы во время работы, portal backend включён
-  и недоступен. GTK3 `init_check()` ранее не открыл текущий display; до этой
-  матрицы цветовая приёмка остаётся неподтверждённой.
+  и недоступен. Эта матрица смены тем не подтверждена.
+- [x] Реальный GTK/X11 error-state проверен в RU и EN; приложение явно показывает
+  недоступность тестового адреса. Использован зарезервированный `192.0.2.1`, к
+  физическому принтеру команды не отправлялись.
 - [x] Проверка скопированного в `.service` unit с подставленным абсолютным
   путём checkout через `systemd-analyze verify` и `bash -n
   scripts/install-user-service.sh`.
@@ -41,10 +42,13 @@
   `material_usage_import.py`, Cloud-зависимость осталась только в optional extra.
 - [x] Wheel из чистого коммита `3d51192` собран в `/tmp`; в архив вошёл
   `material_usage_import.py` с отдельной сводкой provenance по источникам.
-- [x] Wheel 0.1.0 из текущего checkout собран через `scripts/build-wheel.sh`,
-  установлен в чистый `/tmp`-target и проверен вне checkout; в архив вошёл
-  `cloud_history.py`, CLI вернул версию `0.1.0`, а Cloud SDK остался в metadata
-  только как optional extra `cloud`.
+- [x] Wheel 0.1.0 текущего checkout собран из изолированной копии в `/tmp`,
+  установлен в отдельный target и CLI `--help` проверен из-за пределов checkout.
+  `history_pdf.py`, `history_xlsx.py` и `reporting.py` вошли в wheel; Matplotlib и
+  XlsxWriter остались только extras `reports` и `xlsx`, без базовых требований.
+- [x] Новые PDF отчёты RU/EN визуально проверены после рендеринга; XLSX книги
+  RU/EN открыты в LibreOffice, обзорная страница вписывается в одну страницу по
+  высоте. Экспортные команды проверены в suite.
 - [x] GTK smoke и реальные RU/EN screenshots в X11: компактный OSD `520×470`, камера `520×780`, настройки `640×480`.
 - [x] Живой LAN/camera smoke на Kobra S1: handshake, печать, температуры, ACE и JPEG preview.
 - [x] user-systemd: `active/running` после установки и `inactive/dead`, `Result=success`, `ExecMainStatus=0` после SIGINT.
@@ -88,3 +92,11 @@
   покрыт отдельным контрактным тестом.
 - [ ] Проверка реальных Cloud-событий и полей: нужны токен и обезличенные
   payload-примеры.
+- [ ] До коммерческой публикации определить адрес/канал security disclosure,
+  условия поддержки, применимую политику приватности и целевые дистрибутивы;
+  repo пока не содержит публичных `SECURITY.md`/`SUPPORT.md` и юридических
+  документов. Не публиковать коммерческие обещания без владельца этих условий.
+- [ ] Проверить клавиатурную навигацию и произносимые подписи с Orca; экранный
+  диктор в текущем окружении не установлен.
+- [ ] Установить собранный wheel на чистую целевую Debian/Ubuntu desktop-машину,
+  проверить GTK/PyGObject, ffmpeg, desktop entry, user service и rollback.
