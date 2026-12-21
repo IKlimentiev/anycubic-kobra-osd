@@ -7,6 +7,7 @@ import math
 import re
 import sqlite3
 import threading
+import time
 import webbrowser
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -83,10 +84,14 @@ class GtkTelemetryDetails:
         self.thermal_chart = self.Gtk.DrawingArea()
         self.thermal_chart.set_size_request(-1, 152)
         self.thermal_chart.connect("draw", lambda area, cr: owner._draw_live_chart(area, cr, "thermal"))
+        self.thermal_chart.set_has_tooltip(True)
+        self.thermal_chart.connect("query-tooltip", self._chart_tooltip, "thermal")
         self.thermal_chart.get_accessible().set_name(owner.labels["live_thermal"])
         self.progress_chart = self.Gtk.DrawingArea()
-        self.progress_chart.set_size_request(-1, 86)
+        self.progress_chart.set_size_request(-1, 102)
         self.progress_chart.connect("draw", lambda area, cr: owner._draw_live_chart(area, cr, "progress"))
+        self.progress_chart.set_has_tooltip(True)
+        self.progress_chart.connect("query-tooltip", self._chart_tooltip, "progress")
         self.progress_chart.get_accessible().set_name(owner.labels["live_progress"])
         charts.pack_start(self.thermal_chart, False, False, 0)
         charts.pack_start(self.progress_chart, False, False, 0)
@@ -134,6 +139,82 @@ class GtkTelemetryDetails:
         )
         self.thermal_chart.queue_draw()
         self.progress_chart.queue_draw()
+        return True
+
+    def _chart_tooltip(
+        self,
+        area: Any,
+        x: float,
+        y: float,
+        keyboard_tooltip: bool,
+        tooltip: Any,
+        chart_kind: str,
+    ) -> bool:
+        thermal_summary, progress_summary = self.owner._live_chart_summaries()
+        if keyboard_tooltip:
+            tooltip.set_text(thermal_summary if chart_kind == "thermal" else progress_summary)
+            return True
+
+        now = time.monotonic()
+        window_seconds = 40 * 60
+        window_start = now - window_seconds
+        samples = tuple(sample for sample in self.owner._live_samples if sample[0] >= window_start)
+        if not samples:
+            return False
+        left, right = (
+            (54.0, max(60.0, area.get_allocated_width() - 10.0))
+            if chart_kind == "thermal"
+            else (
+                40.0,
+                max(45.0, area.get_allocated_width() - 10.0),
+            )
+        )
+        target_time = window_start + max(0.0, min(1.0, (x - left) / max(1.0, right - left))) * window_seconds
+        sample = min(samples, key=lambda item: abs(item[0] - target_time))
+        try:
+            poll_interval = max(1.0, float(getattr(self.owner.args, "poll", 15) or 15))
+        except (AttributeError, TypeError, ValueError):
+            poll_interval = 15.0
+        tooltip_radius = max(15.0, min(self.owner._live_chart_gap_seconds() / 2.0, poll_interval * 1.5))
+        if abs(sample[0] - target_time) > tooltip_radius:
+            return False
+        age_seconds = max(0.0, now - sample[0])
+        sample_time = (
+            self.owner.labels["live_chart_now"]
+            if age_seconds < 30
+            else self.owner.labels["live_chart_time_ago"].format(minutes=max(1, round(age_seconds / 60)))
+        )
+        if chart_kind == "thermal":
+            track_top, track_bottom, track_gap = 22.0, area.get_allocated_height() - 21.0, 6.0
+            track_height = (track_bottom - track_top - track_gap) / len(self.owner.LIVE_THERMAL_TRACKS)
+            track_index = 0 if y < track_top + track_height + track_gap / 2 else 1
+            name_key, _maximum, lines = self.owner.LIVE_THERMAL_TRACKS[track_index]
+            current, target = sample[lines[0][0]], sample[lines[1][0]]
+            if current is None and target is None:
+                return False
+            tooltip.set_text(
+                self.owner.labels["live_chart_tooltip_temperature"].format(
+                    name=self.owner.labels[name_key],
+                    time=sample_time,
+                    current=f"{current:g} °C" if current is not None else self.owner.labels["live_summary_missing"],
+                    target=f"{target:g} °C" if target is not None else self.owner.labels["live_summary_missing"],
+                )
+            )
+            return True
+
+        progress = sample[5]
+        if progress is None:
+            return False
+        phase = self.owner.labels["live_summary_missing"]
+        if len(sample) > 6 and sample[6]:
+            phase = self.owner.labels.get(f"phase_{sample[6]}", phase)
+        tooltip.set_text(
+            self.owner.labels["live_chart_tooltip_progress"].format(
+                time=sample_time,
+                progress=f"{progress:g}%",
+                phase=phase,
+            )
+        )
         return True
 
 

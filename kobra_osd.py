@@ -1758,6 +1758,27 @@ class GtkOSD:
         ("live_nozzle", 300.0, ((1, "ACCENT", False), (2, "ACCENT", True))),
         ("live_bed", 120.0, ((3, "AMBER", False), (4, "AMBER", True))),
     )
+    LIVE_PHASE_COLORS = {
+        "printing": "GREEN",
+        "finished": "GREEN",
+        "paused": "AMBER",
+        "cancelled": "AMBER",
+        "failed": "RED",
+        "feeding": "AMBER",
+        "unfeeding": "AMBER",
+        "nozzle_purging": "AMBER",
+        "drying": "AMBER",
+        "downloading": "ACCENT",
+        "checking": "ACCENT",
+        "preheating": "ACCENT",
+        "slicing": "ACCENT",
+        "bed_leveling": "ACCENT",
+        "flow_calibration": "ACCENT",
+        "preparing": "ACCENT",
+        "heating": "ACCENT",
+        "homing": "ACCENT",
+        "calibrating": "ACCENT",
+    }
     _instances = 0
     BG = OSD.BG
     PANEL = OSD.PANEL
@@ -1881,7 +1902,7 @@ class GtkOSD:
         self._eta_estimator = ProgressEtaEstimator()
         self._eta_display = EtaEstimate()
         self._live_samples: deque[
-            tuple[float, float | None, float | None, float | None, float | None, float | None]
+            tuple[float, float | None, float | None, float | None, float | None, float | None, str]
         ] = deque(maxlen=240)
         self._last_live_sample_at: float | None = None
         self.snapshot = Snapshot()
@@ -2102,7 +2123,19 @@ class GtkOSD:
             return ""
         return event.phase if event.phase in {"feeding", "unfeeding", "nozzle_purging"} else ""
 
+    def _animations_enabled(self) -> bool:
+        gtk = getattr(self, "Gtk", None)
+        if gtk is None:
+            return True
+        try:
+            settings = gtk.Settings.get_default()
+            return True if settings is None else bool(settings.get_property("gtk-enable-animations"))
+        except (AttributeError, TypeError, RuntimeError):
+            return True
+
     def _activity_animation_required(self) -> bool:
+        if not self._animations_enabled():
+            return False
         if self._ace_activity_markers():
             return True
         if self._fresh_feed_event_phase() == "nozzle_purging":
@@ -2126,6 +2159,8 @@ class GtkOSD:
         return True
 
     def _activity_dash_offset(self, phase: str, now: float | None = None) -> float:
+        if not self._animations_enabled():
+            return 0.0
         event = getattr(getattr(self, "snapshot", None), "last_event", None)
         started_at = event.received_at if event is not None else 0.0
         if phase == "flow_calibration":
@@ -2808,6 +2843,7 @@ class GtkOSD:
                         self._chart_number(latest.bed),
                         self._chart_number(latest.bed_target),
                         progress_value(latest.progress),
+                        str(getattr(latest, "phase", "") or ""),
                     )
                 )
                 self._last_live_sample_at = sample_time
@@ -3140,11 +3176,34 @@ class GtkOSD:
                 )
             )
         progress_values = [sample[5] for sample in samples if sample[5] is not None]
+        phases = list(
+            dict.fromkeys(
+                phase_label
+                for sample in samples
+                if len(sample) > 6 and sample[6]
+                if (phase_label := self._display_phase(sample[6]))
+            )
+        )
         progress = self.labels["live_progress_summary"].format(
             current=f"{progress_values[-1]:g}%" if progress_values else missing,
             range=f"{min(progress_values):g}–{max(progress_values):g}%" if progress_values else missing,
+            phases=", ".join(phases) if phases else missing,
         )
-        return "\n".join(temperature_rows), progress
+        gap_seconds = self._live_chart_gap_seconds()
+        gap_count = sum(right[0] - left[0] > gap_seconds for left, right in zip(samples, samples[1:]))
+        quality = self.labels["live_chart_gaps"].format(
+            samples=len(samples),
+            seconds=round(gap_seconds),
+            gaps=gap_count,
+        )
+        return "\n".join((*temperature_rows, quality)), progress
+
+    def _live_chart_gap_seconds(self) -> float:
+        try:
+            poll_interval = max(1.0, float(getattr(self.args, "poll", 15) or 15))
+        except (TypeError, ValueError):
+            poll_interval = 15.0
+        return max(45.0, poll_interval * 3.0)
 
     def _draw_live_chart(self, area: Any, cr: Any, kind: str) -> bool:
         width, height = area.get_allocated_width(), area.get_allocated_height()
@@ -3157,21 +3216,39 @@ class GtkOSD:
         window_start = now - window_seconds
         samples = tuple(sample for sample in samples if sample[0] >= window_start)
 
+        def chart_font(size: int) -> Any:
+            try:
+                description = area.get_style_context().get_font(self.Gtk.StateFlags.NORMAL).copy()
+                description.set_size(size * self.Pango.SCALE)
+                return description
+            except (AttributeError, TypeError, RuntimeError):
+                return self.Pango.FontDescription(f"Sans {size}")
+
         def draw_label(text: str, x: float, y: float, *, size: int = 8, color: str | None = None) -> None:
             layout = area.create_pango_layout(text)
-            layout.set_font_description(self.Pango.FontDescription(f"Sans {size}"))
+            layout.set_font_description(chart_font(size))
             self._set_source(cr, color or self.TEXT)
             cr.move_to(x, y)
+            self.PangoCairo.show_layout(cr, layout)
+
+        def draw_right_label(text: str, right: float, y: float, *, size: int = 8, color: str | None = None) -> None:
+            layout = area.create_pango_layout(text)
+            layout.set_font_description(chart_font(size))
+            text_width, _ = layout.get_pixel_size()
+            self._set_source(cr, color or self.TEXT)
+            cr.move_to(max(4, right - text_width), y)
             self.PangoCairo.show_layout(cr, layout)
 
         def draw_time_labels(left: float, right: float, y: float) -> None:
             draw_label(self.labels["live_chart_start"], left, y, size=8, color=self.MUTED)
             now_layout = area.create_pango_layout(self.labels["live_chart_now"])
-            now_layout.set_font_description(self.Pango.FontDescription("Sans 8"))
+            now_layout.set_font_description(chart_font(8))
             text_width, _ = now_layout.get_pixel_size()
             self._set_source(cr, self.MUTED)
             cr.move_to(right - text_width, y)
             self.PangoCairo.show_layout(cr, now_layout)
+
+        gap_seconds = self._live_chart_gap_seconds()
 
         def draw_series(column: int, color: str, dashed: bool, top: float, bottom: float, maximum: float) -> None:
             cr.new_path()
@@ -3179,7 +3256,12 @@ class GtkOSD:
             self._set_source(cr, color)
             cr.set_line_width(1.5 if not dashed else 1)
             started = False
+            previous_time: float | None = None
             for sample in samples:
+                sample_time = sample[0]
+                if previous_time is not None and sample_time - previous_time > gap_seconds:
+                    started = False
+                previous_time = sample_time
                 value = sample[column]
                 if value is None:
                     started = False
@@ -3195,7 +3277,30 @@ class GtkOSD:
             cr.stroke()
 
         if kind == "thermal":
-            draw_label(self.labels["live_thermal"], 8, 4, size=8)
+            draw_label(self.labels["live_thermal_title"], 8, 4, size=9)
+            actual_label = area.create_pango_layout(self.labels["live_chart_actual"])
+            target_label = area.create_pango_layout(self.labels["live_chart_target"])
+            actual_label.set_font_description(chart_font(8))
+            target_label.set_font_description(chart_font(8))
+            actual_width, _ = actual_label.get_pixel_size()
+            target_width, _ = target_label.get_pixel_size()
+            legend_width = 16 + 5 + actual_width + 12 + 16 + 5 + target_width
+            legend_x = max(8, width - legend_width - 8)
+            self._set_source(cr, self.TEXT)
+            cr.set_line_width(1.5)
+            cr.move_to(legend_x, 9)
+            cr.line_to(legend_x + 14, 9)
+            cr.stroke()
+            draw_label(self.labels["live_chart_actual"], legend_x + 19, 4, size=8, color=self.MUTED)
+            target_x = legend_x + 16 + 5 + actual_width + 12
+            self._set_source(cr, self.TEXT)
+            cr.set_dash((3, 2))
+            cr.set_line_width(1)
+            cr.move_to(target_x, 9)
+            cr.line_to(target_x + 14, 9)
+            cr.stroke()
+            cr.set_dash(())
+            draw_label(self.labels["live_chart_target"], target_x + 19, 4, size=8, color=self.MUTED)
             left, right = 54, max(60, width - 10)
             track_top, track_bottom, track_gap = 22, height - 21, 6
             track_height = (track_bottom - track_top - track_gap) / len(self.LIVE_THERMAL_TRACKS)
@@ -3205,7 +3310,18 @@ class GtkOSD:
                 row_top = track_top + index * (track_height + track_gap)
                 plot_top, plot_bottom = row_top + 12, row_top + track_height - 3
                 draw_label(self.labels[label_key], 5, row_top, size=8)
-                draw_label(f"{maximum:g}", 5, row_top + 12, size=8, color=self.MUTED)
+                actual_values = [sample[lines[0][0]] for sample in samples if sample[lines[0][0]] is not None]
+                target_values = [sample[lines[1][0]] for sample in samples if sample[lines[1][0]] is not None]
+                current = f"{actual_values[-1]:g}°C" if actual_values else self.labels["live_summary_missing"]
+                target = f"{target_values[-1]:g}°C" if target_values else self.labels["live_summary_missing"]
+                draw_right_label(
+                    self.labels["live_chart_current_target"].format(current=current, target=target),
+                    width - 8,
+                    row_top,
+                    size=8,
+                    color=self.MUTED,
+                )
+                draw_label(f"{maximum:g}°C", 5, row_top + 12, size=8, color=self.MUTED)
                 draw_label("0", 29, plot_bottom - 8, size=8, color=self.MUTED)
                 self._set_source(cr, self.BORDER)
                 cr.set_line_width(0.7)
@@ -3226,7 +3342,66 @@ class GtkOSD:
                 )
         else:
             draw_label(self.labels["live_progress"], 8, 4, size=9)
-            left, right, top, bottom = 40, max(45, width - 10), 25, height - 20
+            latest_progress = next((sample[5] for sample in reversed(samples) if sample[5] is not None), None)
+            draw_right_label(
+                f"{latest_progress:g}%" if latest_progress is not None else self.labels["live_summary_missing"],
+                width - 8,
+                4,
+                size=9,
+                color=self.MUTED,
+            )
+            left, right, top, bottom = 40, max(45, width - 10), 36, height - 20
+            phase_top, phase_height = 15.0, 15.0
+            draw_label(self.labels["live_phase"], 4, phase_top, size=8, color=self.MUTED)
+            poll_interval = max(1.0, float(getattr(self.args, "poll", 15) or 15))
+            phase_segments: list[tuple[float, float, str, str]] = []
+            for index, sample in enumerate(samples):
+                if len(sample) <= 6 or not sample[6]:
+                    continue
+                phase = sample[6]
+                phase_label = self.labels.get(f"phase_{phase}", "")
+                phase_color = self.LIVE_PHASE_COLORS.get(phase)
+                if not phase_label or not phase_color:
+                    continue
+                segment_start = sample[0]
+                next_time = samples[index + 1][0] if index + 1 < len(samples) else now
+                if next_time - segment_start > gap_seconds:
+                    segment_end = segment_start + min(gap_seconds, poll_interval * 1.5)
+                else:
+                    segment_end = next_time
+                segment_end = min(now, segment_end)
+                if segment_end <= segment_start:
+                    continue
+                if (
+                    phase_segments
+                    and phase_segments[-1][2:] == (phase_label, phase_color)
+                    and abs(phase_segments[-1][1] - segment_start) < 0.001
+                ):
+                    previous = phase_segments[-1]
+                    phase_segments[-1] = (previous[0], segment_end, phase_label, phase_color)
+                else:
+                    phase_segments.append((segment_start, segment_end, phase_label, phase_color))
+            for segment_start, segment_end, phase_label, phase_color in phase_segments:
+                x_start = left + (right - left) * max(0.0, (segment_start - window_start) / window_seconds)
+                x_end = left + (right - left) * max(0.0, (segment_end - window_start) / window_seconds)
+                segment_width = max(1.0, x_end - x_start)
+                self._set_source(cr, self.CARD)
+                cr.rectangle(x_start, phase_top, segment_width, phase_height)
+                cr.fill()
+                self._set_source(cr, getattr(self, phase_color))
+                cr.rectangle(x_start, phase_top, segment_width, 3)
+                cr.fill()
+                label_layout = area.create_pango_layout(phase_label)
+                label_layout.set_font_description(chart_font(8))
+                label_width, _ = label_layout.get_pixel_size()
+                if segment_width >= label_width + 8:
+                    draw_label(
+                        phase_label,
+                        x_start + (segment_width - label_width) / 2,
+                        phase_top + 2,
+                        size=8,
+                        color=self.MUTED,
+                    )
             self._set_source(cr, self.BORDER)
             cr.set_line_width(0.7)
             for grid_y in (top, (top + bottom) / 2, bottom):
@@ -3390,7 +3565,7 @@ class GtkOSD:
 
     def _draw_nozzle_activity(self, cr: Any, x: float, y: float) -> None:
         """Pulse a small nozzle mark while a fresh purge event is active."""
-        pulse = 0.5 + 0.5 * math.sin(time.monotonic() * math.tau / 1.4)
+        pulse = 0.5 + 0.5 * math.sin(time.monotonic() * math.tau / 1.4) if self._animations_enabled() else 0.5
         cr.save()
         self._set_source(cr, self.AMBER)
         cr.set_line_width(1.3)
@@ -3408,7 +3583,7 @@ class GtkOSD:
 
     def _draw_ace_drying_icon(self, cr: Any, x: float, y: float) -> None:
         """Draw restrained rising heat waves for an ACE drying cycle."""
-        phase = time.monotonic() * math.tau / 2.2
+        phase = time.monotonic() * math.tau / 2.2 if self._animations_enabled() else 0.0
         cr.save()
         self._set_source(cr, self.AMBER)
         cr.set_line_width(1.1)

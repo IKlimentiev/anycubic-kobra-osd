@@ -18,6 +18,7 @@ from kobra_osd import (
     GTK_CSS,
     GtkOSD,
     GtkPrintHistory,
+    GtkTelemetryDetails,
     OSD,
     UI_TEXT,
     ReconnectBackoff,
@@ -59,6 +60,7 @@ class FormattingTests(unittest.TestCase):
     def test_live_chart_text_alternative_reports_ranges_and_targets(self):
         app = object.__new__(GtkOSD)
         app.labels = UI_TEXT["en"]
+        app.args = SimpleNamespace(poll=15)
         now = time.monotonic()
         app._live_samples = [
             (now - 30, 200.0, 210.0, 60.0, 65.0, 20.0),
@@ -69,7 +71,46 @@ class FormattingTests(unittest.TestCase):
 
         self.assertIn("Nozzle: latest 220 °C; target 230 °C; range over 40 min 200–220 °C", thermal)
         self.assertIn("Bed: latest 70 °C; target 75 °C; range over 40 min 60–70 °C", thermal)
+        self.assertIn("Samples: 2 · data gaps longer than 45 s: 0", thermal)
         self.assertIn("Print progress: latest 35%; range over 40 min 20–35%", progress)
+
+    def test_live_chart_text_alternative_reports_missing_intervals(self):
+        app = object.__new__(GtkOSD)
+        app.labels = UI_TEXT["en"]
+        app.args = SimpleNamespace(poll=15)
+        now = time.monotonic()
+        app._live_samples = [
+            (now - 100, 200.0, 210.0, 60.0, 65.0, 20.0),
+            (now - 20, 220.0, 230.0, 70.0, 75.0, 35.0),
+        ]
+
+        thermal, _progress = app._live_chart_summaries()
+
+        self.assertIn("data gaps longer than 45 s: 1", thermal)
+
+    def test_live_chart_tooltip_uses_observed_values_and_skips_gaps(self):
+        app = object.__new__(GtkOSD)
+        app.labels = UI_TEXT["en"]
+        app.args = SimpleNamespace(poll=15)
+        now = time.monotonic()
+        app._live_samples = [
+            (now - 100, 200.0, 210.0, 60.0, 65.0, 20.0, "printing"),
+            (now - 10, 220.0, 230.0, 70.0, 75.0, 35.0, "printing"),
+        ]
+        view = object.__new__(GtkTelemetryDetails)
+        view.owner = app
+        area = SimpleNamespace(get_allocated_width=lambda: 528, get_allocated_height=lambda: 152)
+        tooltip = SimpleNamespace(text="", set_text=lambda text: setattr(tooltip, "text", text))
+
+        shown = view._chart_tooltip(area, 518, 40, False, tooltip, "thermal")
+        self.assertTrue(shown)
+        self.assertIn("Nozzle · now: 220 °C; target 230 °C", tooltip.text)
+        progress_shown = view._chart_tooltip(area, 518, 50, False, tooltip, "progress")
+        self.assertTrue(progress_shown)
+        self.assertIn("Print progress · now: 35%; stage: Printing", tooltip.text)
+
+        in_gap = view._chart_tooltip(area, 507, 40, False, tooltip, "thermal")
+        self.assertFalse(in_gap)
 
     def test_history_chart_text_alternative_lists_daily_units_and_coverage(self):
         history = object.__new__(GtkPrintHistory)
@@ -652,6 +693,14 @@ class FormattingTests(unittest.TestCase):
         retracting = app._activity_dash_offset("unfeeding", now=102)
 
         self.assertAlmostEqual((feeding + retracting) % 5.0, 0.0)
+
+    def test_custom_activity_animation_respects_gtk_animation_setting(self):
+        app = object.__new__(GtkOSD)
+        settings = SimpleNamespace(get_property=lambda name: False if name == "gtk-enable-animations" else True)
+        app.Gtk = SimpleNamespace(Settings=SimpleNamespace(get_default=lambda: settings))
+
+        self.assertFalse(app._activity_animation_required())
+        self.assertEqual(app._activity_dash_offset("feeding", now=102), 0.0)
 
     def test_ace_activity_does_not_mark_external_or_stale_feed(self):
         app = object.__new__(GtkOSD)
