@@ -2507,62 +2507,76 @@ class GtkOSD:
         color = self.AMBER if direction == "heating" else self.ACCENT
         cr.save()
         self._set_source(cr, color)
-        cr.set_line_width(1.2)
+        cr.set_line_width(1.45)
         for column in range(3):
-            base_x = x + (column - 1) * 3.2
+            base_x = x + (column - 1) * 4.0
             cr.new_path()
-            cr.move_to(base_x, y - flow * 5)
-            for step in range(1, 5):
-                vertical = step * 2.2 * flow
-                horizontal = math.sin(phase + column * 0.8 - step * 0.7) * 0.9
-                cr.line_to(base_x + horizontal, y - flow * 5 + vertical)
+            cr.move_to(base_x, y - flow * 6)
+            for step in range(1, 7):
+                vertical = step * 2 * flow
+                horizontal = math.sin(phase + column * 0.8 - step * 0.8) * 1.4
+                cr.line_to(base_x + horizontal, y - flow * 6 + vertical)
             cr.stroke()
         cr.restore()
 
-    def _draw_indeterminate_progress(self, cr: Any, bar: Any) -> None:
-        """Sweep a slim segment along the track without changing the percent label."""
-        track_x = bar.x + 12
-        track_width = bar.width - 24
-        segment_width = 72.0
-        travel = max(0.0, track_width - segment_width)
-        motion = 0.5 + 0.5 * math.sin(time.monotonic() * math.tau / 2.4 - math.pi / 2)
-        segment_x = track_x + travel * motion
-        segment_y = bar.bottom - 6
+    def _draw_indeterminate_activity(self, cr: Any, bar: Any) -> None:
+        """Orbit one bright marker around a calm ring of dots."""
+        enabled = self._animations_enabled()
+        phase = time.monotonic() * math.tau / 1.35 if enabled else 0.0
+        red, green, blue, _alpha = self._hex_rgba(self.ACCENT)
+        center_x = bar.x + bar.width / 2
+        center_y = bar.y + bar.height / 2
         cr.save()
-        self._rounded_path(cr, bar.x, bar.y, bar.width, bar.height, self.CARD_RADIUS)
-        cr.clip()
-        self._rounded_box(
-            cr,
-            segment_x,
-            segment_y,
-            segment_width,
-            2,
-            self.ACCENT,
-            radius=1,
-        )
+        for index in range(8):
+            angle = index * math.tau / 8 - math.pi / 2
+            cr.set_source_rgba(red, green, blue, 0.42)
+            cr.arc(center_x + math.cos(angle) * 14, center_y + math.sin(angle) * 14, 1.7, 0, math.tau)
+            cr.fill()
+        head_x = center_x + math.cos(phase - math.pi / 2) * 14
+        head_y = center_y + math.sin(phase - math.pi / 2) * 14
+        cr.set_source_rgba(red, green, blue, 0.18)
+        cr.arc(head_x, head_y, 4.2, 0, math.tau)
+        cr.fill()
+        cr.set_source_rgba(red, green, blue, 1.0)
+        cr.arc(head_x, head_y, 2.7, 0, math.tau)
+        cr.fill()
         cr.restore()
 
-    def _draw_thermal_progress(self, cr: Any, rect: Any, actual_raw: Any, target_raw: Any, direction: str) -> None:
+    def _draw_thermal_indicator(
+        self,
+        cr: Any,
+        rect: Any,
+        actual_raw: Any,
+        target_raw: Any,
+        heater: str,
+        direction: str,
+    ) -> None:
         actual = self._chart_number(actual_raw)
         target = self._chart_number(target_raw)
-        if actual is None or target is None or target <= 0:
+        if actual is None:
             return
-        bar_x = rect.x + self.G.CARD_TEXT_INSET_X
-        bar_width = rect.width - self.G.CARD_TEXT_INSET_X * 2
-        bar_y = rect.bottom - 6
-        fill_width = bar_width * max(0.0, min(1.0, actual / target))
-        self._rounded_box(cr, bar_x, bar_y, bar_width, 2, self.TRACK, radius=1)
-        if fill_width <= 0:
-            return
-        self._rounded_box(cr, bar_x, bar_y, fill_width, 2, self.PROGRESS_FILL, radius=1)
-        if direction == "heating":
-            pulse = 0.5 + 0.5 * math.sin(time.monotonic() * math.tau / 1.2)
-            radius = 1.5 + pulse
+        center_x = rect.right - 34
+        center_y = rect.y + self.G.CARD_VALUE_TOP + 8
+        color = self.AMBER if heater == "bed" else self.ACCENT
+        if target is not None and target > 0:
+            ratio = max(0.0, min(1.0, actual / target))
             cr.save()
-            self._set_source(cr, self.AMBER)
-            cr.arc(bar_x + fill_width, bar_y + 1, radius, 0, math.tau)
-            cr.fill()
+            self._set_source(cr, self.BORDER)
+            cr.set_line_width(1.2)
+            self._rounded_path(cr, center_x - 3, center_y - 10, 6, 15, 3)
+            cr.stroke()
+            cr.arc(center_x, center_y + 6, 4, 0, math.tau)
+            cr.stroke()
+            if ratio > 0:
+                self._set_source(cr, color)
+                fill_height = 11 * ratio
+                cr.rectangle(center_x - 1, center_y + 3 - fill_height, 2, fill_height)
+                cr.fill()
+                cr.arc(center_x, center_y + 6, 2.3, 0, math.tau)
+                cr.fill()
             cr.restore()
+        if direction:
+            self._draw_thermal_activity_icon(cr, center_x + 16, center_y, direction)
 
     def _activity_dash_offset(self, phase: str, now: float | None = None) -> float:
         if not self._animations_enabled():
@@ -4808,7 +4822,7 @@ class GtkOSD:
             self._draw_progress_label(cr, progress_text, progress_bar, progress_width)
         else:
             if visual_phase in self.INDETERMINATE_VISUAL_PHASES:
-                self._draw_indeterminate_progress(cr, progress_bar)
+                self._draw_indeterminate_activity(cr, progress_bar)
             self._text(
                 cr,
                 progress_text,
@@ -4841,10 +4855,6 @@ class GtkOSD:
             )
             if card_index == 2 and nozzle_activity_phase == "nozzle_purging":
                 self._draw_nozzle_activity(cr, rect.right - 18, rect.y + 14)
-            elif card_index == 2 and (direction := thermal_directions.get("nozzle")):
-                self._draw_thermal_activity_icon(cr, rect.right - 18, rect.y + 14, direction)
-            elif card_index == 3 and (direction := thermal_directions.get("bed")):
-                self._draw_thermal_activity_icon(cr, rect.right - 18, rect.y + 14, direction)
             self._text(
                 cr,
                 value,
@@ -4859,7 +4869,7 @@ class GtkOSD:
                 heater = "nozzle" if card_index == 2 else "bed"
                 actual = snapshot.nozzle if heater == "nozzle" else snapshot.bed
                 target = snapshot.nozzle_target if heater == "nozzle" else snapshot.bed_target
-                self._draw_thermal_progress(cr, rect, actual, target, thermal_directions.get(heater, ""))
+                self._draw_thermal_indicator(cr, rect, actual, target, heater, thermal_directions.get(heater, ""))
 
         bottom_cards = (
             (self.G.BOTTOM_CARDS[0], self.labels["fan_model"], snapshot.fan),
