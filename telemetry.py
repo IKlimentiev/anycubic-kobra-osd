@@ -212,6 +212,60 @@ def _remember_ace_color_groups(
     cache.update(updates)
 
 
+def _ace_feed_status_updates(report: Any) -> dict[int, tuple[str, int] | None]:
+    """Extract explicit, per-box ACE feed/retract activity from raw reports.
+
+    ``anycubic-lan`` currently drops the nested ``feed_status`` object while
+    merging ``multiColorBox`` reports, so read only its documented box id,
+    local slot and operation type before that merge. Type 3 is ACE Finish and
+    is intentionally not presented as Extrude or Retract.
+    """
+    if _pick(report, "envelope.kind") != "multiColorBox":
+        return {}
+    data = _pick(report, "envelope.data")
+    if isinstance(data, list):
+        boxes = data
+    elif isinstance(data, Mapping):
+        boxes = data.get("multi_color_box")
+        if isinstance(boxes, Mapping):
+            boxes = [boxes]
+        elif boxes is None and (data.get("id") is not None or data.get("box_id") is not None):
+            boxes = [data]
+    else:
+        return {}
+    if not isinstance(boxes, list):
+        return {}
+
+    updates: dict[int, tuple[str, int] | None] = {}
+    for box in boxes:
+        if not isinstance(box, Mapping) or "feed_status" not in box:
+            continue
+        box_id = _int_or_none(box.get("id", box.get("box_id")))
+        if box_id is None:
+            continue
+        feed = box.get("feed_status")
+        phase = ""
+        slot = None
+        if isinstance(feed, Mapping):
+            raw_slot = feed.get("slot_index")
+            raw_type = feed.get("type")
+            raw_status = feed.get("current_status")
+            if not any(isinstance(value, bool) for value in (raw_slot, raw_type, raw_status)):
+                slot = _int_or_none(raw_slot)
+                feed_type = _int_or_none(raw_type)
+                current_status = _int_or_none(raw_status)
+                if (
+                    slot is not None
+                    and 0 <= slot < 4
+                    and feed_type in {1, 2}
+                    and current_status is not None
+                    and current_status not in {-1, 10, 11}
+                ):
+                    phase = "feeding" if feed_type == 1 else "unfeeding"
+        updates[box_id] = (phase, slot) if phase and slot is not None else None
+    return updates
+
+
 def _apply_ace_color_groups(snapshot: Any, cache: Mapping) -> Any:
     """Overlay raw slot palettes onto normalized snapshots without mutating state."""
     details = []
@@ -445,14 +499,31 @@ class Monitor:
                 latest_path: list[FilamentPath] = [FilamentPath()]
                 latest_speed_percent: list[tuple[str, float] | None] = [None]
                 ace_palette_cache: dict[tuple[int | None, int, int], tuple[tuple[int, int, int], ...]] = {}
+                ace_feed_activity: dict[int, tuple[str, int, float]] = {}
                 report_received_at: dict[str, float] = {}
                 report_schema = _ReportSchemaTracker()
                 observation_lock = threading.RLock()
 
                 def with_report_observations(snapshot: Any) -> Any:
                     with observation_lock:
+                        current_time = time.monotonic()
+                        details = []
+                        for box in getattr(snapshot, "ace_details", ()) or ():
+                            activity = ace_feed_activity.get(getattr(box, "box_id", None))
+                            if activity is not None and current_time - activity[2] > 10.0:
+                                ace_feed_activity.pop(getattr(box, "box_id", None), None)
+                                activity = None
+                            details.append(
+                                replace(
+                                    box,
+                                    feed_phase=activity[0] if activity is not None else "",
+                                    feed_slot=activity[1] if activity is not None else None,
+                                    feed_activity_received_at=activity[2] if activity is not None else 0.0,
+                                )
+                            )
                         return replace(
                             snapshot,
+                            ace_details=tuple(details),
                             report_received_at=tuple(report_received_at.items()),
                             report_fields=report_schema.snapshot(),
                         )
@@ -466,8 +537,16 @@ class Monitor:
                         return latest_event[0], tuple(events), dict(ace_palette_cache)
 
                 def report_listener(report: Any) -> None:
-                    event = replace(report_event(report), received_at=time.monotonic())
+                    received_at = time.monotonic()
+                    event = replace(report_event(report), received_at=received_at)
+                    feed_updates = _ace_feed_status_updates(report)
                     with observation_lock:
+                        for box_id, activity in feed_updates.items():
+                            if activity is None:
+                                ace_feed_activity.pop(box_id, None)
+                            else:
+                                phase, slot = activity
+                                ace_feed_activity[box_id] = (phase, slot, received_at)
                         if event.kind == "print" and event.action == "start":
                             latest_speed_percent[0] = None
                         if event.reported_speed_percent is not None:

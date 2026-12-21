@@ -2109,8 +2109,41 @@ class GtkOSD:
             or getattr(snapshot, "error", "")
         )
 
+    def _snapshot_allows_feed_activity(self, activity_phase: str) -> bool:
+        if not self._activity_snapshot_is_terminal():
+            return True
+        snapshot = getattr(self, "snapshot", None)
+        status = str(getattr(snapshot, "status", "") or "")
+        phase = str(getattr(snapshot, "phase", "") or "")
+        finished = phase == "finished" or (
+            phase not in {"paused", "cancelled", "failed"}
+            and status in {"Завершено", "Finished", "Completed", "Complete"}
+        )
+        cancelled_or_failed = phase in {"cancelled", "failed"} or status in {
+            "Отменено",
+            "Cancelled",
+            "Canceled",
+            "Ошибка",
+            "Error",
+        }
+        has_error = bool(
+            getattr(snapshot, "error_message", "")
+            or getattr(snapshot, "error_code", None) is not None
+            or getattr(snapshot, "error", "")
+        )
+        # A fresh ACE Retract may outlast the print's finished report. No other
+        # terminal state keeps filament activity visible.
+        return bool(
+            activity_phase == "unfeeding"
+            and finished
+            and not cancelled_or_failed
+            and not has_error
+            and getattr(snapshot, "connected", True) is not False
+        )
+
     def _fresh_feed_event_phase(self, now: float | None = None) -> str:
-        event = getattr(getattr(self, "snapshot", None), "last_event", None)
+        snapshot = getattr(self, "snapshot", None)
+        event = getattr(snapshot, "last_event", None)
         current_time = time.monotonic() if now is None else now
         if (
             event is None
@@ -2119,9 +2152,9 @@ class GtkOSD:
             or event.kind not in {"print", "multiColorBox", "extfilbox"}
         ):
             return ""
-        if self._activity_snapshot_is_terminal():
+        if event.phase not in {"feeding", "unfeeding", "nozzle_purging"}:
             return ""
-        return event.phase if event.phase in {"feeding", "unfeeding", "nozzle_purging"} else ""
+        return event.phase if self._snapshot_allows_feed_activity(event.phase) else ""
 
     def _animations_enabled(self) -> bool:
         gtk = getattr(self, "Gtk", None)
@@ -3965,7 +3998,80 @@ class GtkOSD:
         current_time = time.monotonic() if now is None else now
         return any(kind in received and current_time - received[kind] > stale_limit for kind in critical_kinds)
 
+    def _fresh_ace_box_activities(self) -> tuple[tuple[Any, str, int], ...]:
+        current_time = time.monotonic()
+        activities = []
+        for box in tuple(getattr(self.snapshot, "ace_details", ()) or ())[: self.G.ACE_MAX_UNITS]:
+            phase = str(getattr(box, "feed_phase", "") or "")
+            received_at = getattr(box, "feed_activity_received_at", 0.0)
+            try:
+                received_at = float(received_at)
+                slot_index = int(getattr(box, "feed_slot", -1))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if (
+                phase not in {"feeding", "unfeeding"}
+                or received_at <= 0
+                or current_time - received_at > self.FEED_ACTIVITY_SECONDS
+                or not 0 <= slot_index < 4
+                or not self._snapshot_allows_feed_activity(phase)
+            ):
+                continue
+            activities.append((box, phase, slot_index))
+        return tuple(activities)
+
+    def _feed_event_ace_box(self, event: Any, source: str) -> Any | None:
+        """Resolve an event to an ACE box only from matching reported identity."""
+        if source not in {"", "ace", "multi_color_box", "multicolorbox", "current_filament"}:
+            return None
+        if not source and event.feed_unit is None:
+            return None
+        boxes = tuple(self.snapshot.ace_details or ())[: self.G.ACE_MAX_UNITS]
+        by_id = None
+        if event.feed_box is not None:
+            matches = [box for box in boxes if getattr(box, "box_id", None) == event.feed_box]
+            if len(matches) != 1:
+                return None
+            by_id = matches[0]
+        by_unit = None
+        if event.feed_unit is not None:
+            matches = []
+            for fallback, box in enumerate(boxes, start=1):
+                try:
+                    unit = int(getattr(box, "index", fallback))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                if unit == event.feed_unit:
+                    matches.append(box)
+            if len(matches) != 1:
+                return None
+            by_unit = matches[0]
+        if by_id is not None and by_unit is not None and by_id is not by_unit:
+            return None
+        return by_id or by_unit
+
     def _feed_activity(self) -> str:
+        ace_activities = self._fresh_ace_box_activities()
+        if ace_activities:
+            lines = []
+            for box, phase, slot_index in ace_activities:
+                try:
+                    unit = int(getattr(box, "index", 0))
+                except (TypeError, ValueError, OverflowError):
+                    continue
+                parts = [self.labels["event_extrude" if phase == "feeding" else "event_retract"]]
+                parts.extend((f"ACE {unit}", f"{self.labels['event_slot']} {slot_index + 1}"))
+                slot = next(
+                    (item for item in (getattr(box, "slots", ()) or ()) if getattr(item, "index", None) == slot_index),
+                    None,
+                )
+                material = str(getattr(slot, "material", "") or "").strip() if slot is not None else ""
+                if material not in {"", "—", "-"}:
+                    parts.append(material)
+                lines.append(" · ".join(parts))
+            if lines:
+                return " / ".join(lines)
+
         event = self.snapshot.last_event
         if event is None or event.received_at <= 0 or time.monotonic() - event.received_at > self.FEED_ACTIVITY_SECONDS:
             return ""
@@ -3996,10 +4102,16 @@ class GtkOSD:
             "extruding": "event_extrude",
             "filament_extrude": "event_extrude",
             "filament_extruding": "event_extrude",
+            "ace_filament_feeding": "event_extrude",
+            "extfilbox_filament_feeding": "event_extrude",
             "retract": "event_retract",
             "retracting": "event_retract",
             "filament_retract": "event_retract",
             "filament_retracting": "event_retract",
+            "filament_unfeeding": "event_retract",
+            "ace_filament_unfeeding": "event_retract",
+            "ace_filament_retracting": "event_retract",
+            "extfilbox_filament_unfeeding": "event_retract",
             "nozzle_purging": "event_nozzle_purge",
             "purging": "event_nozzle_purge",
             "nozzle_wiping": "event_nozzle_purge",
@@ -4012,28 +4124,51 @@ class GtkOSD:
             else self.labels["event_filament_feed"]
         )
         parts = [phase]
-        if source == "current_filament":
-            unit = event.feed_box + 1 if event.feed_box is not None else None
-        else:
-            unit = event.feed_unit if event.feed_unit is not None else event.feed_box
-        if source in {"ace", "multi_color_box", "multicolorbox", "current_filament"}:
+        box = self._feed_event_ace_box(event, source)
+        unit = getattr(box, "index", None) if box is not None else None
+        slot_index = event.feed_slot
+        marker_spools = self._ace_activity_markers() if slot_index is None else {}
+        if len(marker_spools) == 1:
+            (marker_unit, marker_slot), _marker_phase = next(iter(marker_spools.items()))
+            if box is None:
+                for fallback, item in enumerate(self.snapshot.ace_details or (), start=1):
+                    try:
+                        item_unit = int(getattr(item, "index", fallback))
+                    except (TypeError, ValueError, OverflowError):
+                        continue
+                    if item_unit == marker_unit:
+                        box = item
+                        break
+            unit = marker_unit
+            slot_index = marker_slot
+        display_source = "ace" if not source and marker_spools else source
+        if display_source in {"ace", "multi_color_box", "multicolorbox", "current_filament"}:
             parts.append(f"ACE {unit}" if unit is not None else self.labels["event_source_ace"])
-        elif source in {"external", "extfilbox", "external_filament"}:
+        elif display_source in {"external", "extfilbox", "external_filament"}:
             parts.append(self.labels["event_source_external"])
         elif unit is not None:
             parts.append(f"{self.labels['event_unit']} {unit}")
-        if event.feed_slot is not None:
-            parts.append(f"{self.labels['event_slot']} {event.feed_slot + 1}")
-            material = self._feed_event_material(event, source)
+        if slot_index is not None:
+            parts.append(f"{self.labels['event_slot']} {slot_index + 1}")
+            material = self._feed_event_material(event, display_source, box=box, slot_index=slot_index)
             if material:
                 parts.append(material)
         return " · ".join(parts)
 
     def _ace_activity_markers(self) -> dict[tuple[int, int], str]:
-        """Return ACE slots with a fresh, unambiguous non-print activity."""
+        """Return ACE slots with a fresh, unambiguous filament activity."""
         boxes = tuple(self.snapshot.ace_details or ())[: self.G.ACE_MAX_UNITS]
         if not boxes:
             return {}
+
+        activity_markers = {}
+        for box, phase, slot_index in self._fresh_ace_box_activities():
+            try:
+                unit = int(getattr(box, "index", 0))
+            except (TypeError, ValueError, OverflowError):
+                continue
+            if unit > 0:
+                activity_markers[(unit, slot_index)] = phase
 
         event = self.snapshot.last_event
         event_is_fresh = self._fresh_feed_event_phase() != ""
@@ -4052,33 +4187,26 @@ class GtkOSD:
             "extruding",
             "filament_extrude",
             "filament_extruding",
+            "ace_filament_feeding",
+            "extfilbox_filament_feeding",
         }
 
         if event is not None and event_is_fresh and event.phase in {"feeding", "unfeeding", "nozzle_purging"}:
             source = str(event.feed_source or "").strip().lower().replace("-", "_")
             if source in {"external", "extfilbox", "external_filament", "printer_feeder"}:
-                return {}
+                return activity_markers
 
-            target_box = None
-            if source == "current_filament" and event.feed_box is not None:
-                target_box = next(
-                    (box for box in boxes if getattr(box, "box_id", None) == event.feed_box),
-                    None,
-                )
-            elif event.feed_unit is not None and source in {"", "ace", "multi_color_box", "multicolorbox"}:
-                target_box = next(
-                    (box for fallback, box in enumerate(boxes, start=1) if box_unit(box, fallback) == event.feed_unit),
-                    None,
-                )
-            elif source in {"ace", "multi_color_box", "multicolorbox"} and len(boxes) == 1:
-                target_box = boxes[0]
-            elif not source and len(boxes) == 1:
+            target_box = self._feed_event_ace_box(event, source)
+            if target_box is None and source in {"ace", "multi_color_box", "multicolorbox"}:
+                if len(boxes) == 1 and event.feed_unit is None and event.feed_box is None:
+                    target_box = boxes[0]
+            elif target_box is None and not source and len(boxes) == 1:
                 target_box = boxes[0]
 
             if event.feed_slot is not None:
                 if target_box is None or not 0 <= event.feed_slot < 4:
-                    return {}
-                return {(box_unit(target_box, 1), event.feed_slot): event.phase}
+                    return activity_markers
+                return {**activity_markers, (box_unit(target_box, 1), event.feed_slot): event.phase}
 
             # Unfeed and purge reports usually omit the slot. Use the selected
             # slot only when the event scopes an ACE unit or one slot is active.
@@ -4092,7 +4220,9 @@ class GtkOSD:
             if event.phase in {"unfeeding", "nozzle_purging"} or is_explicit_extrude:
                 if target_box is not None:
                     slot = selected_slot(target_box)
-                    return {(box_unit(target_box, 1), slot): event.phase} if slot is not None else {}
+                    if slot is not None:
+                        return {**activity_markers, (box_unit(target_box, 1), slot): event.phase}
+                    return activity_markers
                 candidates = [
                     (box_unit(box, fallback), slot)
                     for fallback, box in enumerate(boxes, start=1)
@@ -4100,15 +4230,15 @@ class GtkOSD:
                 ]
                 if len(candidates) == 1:
                     unit, slot = candidates[0]
-                    return {(unit, slot): event.phase}
-            return {}
+                    return {**activity_markers, (unit, slot): event.phase}
+            return activity_markers
 
         if (
             self.snapshot.phase != "flow_calibration"
             or not self._snapshot_is_fresh()
             or self._activity_snapshot_is_terminal()
         ):
-            return {}
+            return activity_markers
         active_slots: list[tuple[int, int]] = []
         unresolved_slot = False
         for fallback, box in enumerate(boxes, start=1):
@@ -4127,23 +4257,28 @@ class GtkOSD:
                 continue
             active_slots.append((unit, slot_index))
         if unresolved_slot or len(active_slots) != 1:
-            return {}
+            return activity_markers
         unit, slot = active_slots[0]
-        return {(unit, slot): "flow_calibration"}
+        return {**activity_markers, (unit, slot): "flow_calibration"}
 
-    def _feed_event_material(self, event: Any, source: str) -> str:
+    def _feed_event_material(
+        self,
+        event: Any,
+        source: str,
+        *,
+        box: Any | None = None,
+        slot_index: int | None = None,
+    ) -> str:
         """Resolve an explicitly reported ACE feed to its known slot material."""
-        boxes = tuple(self.snapshot.ace_details or ())
-        if source == "current_filament" and event.feed_box is not None:
-            box = next((item for item in boxes if getattr(item, "box_id", None) == event.feed_box), None)
-        elif source in {"ace", "multi_color_box", "multicolorbox"} and event.feed_unit is not None:
-            box = next((item for item in boxes if getattr(item, "index", None) == event.feed_unit), None)
-        else:
-            return ""
+        box = box or self._feed_event_ace_box(event, source)
         if box is None:
             return ""
         slot = next(
-            (item for item in (getattr(box, "slots", ()) or ()) if getattr(item, "index", None) == event.feed_slot),
+            (
+                item
+                for item in (getattr(box, "slots", ()) or ())
+                if getattr(item, "index", None) == (event.feed_slot if slot_index is None else slot_index)
+            ),
             None,
         )
         material = str(getattr(slot, "material", "") or "").strip() if slot is not None else ""

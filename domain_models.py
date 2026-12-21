@@ -81,6 +81,9 @@ class AceBoxDetail:
     humidity: str = "—"
     drying: AceStatus = AceStatus()
     feed_status: str = ""
+    feed_phase: str = ""
+    feed_slot: int | None = None
+    feed_activity_received_at: float = 0.0
     slots: tuple[AceSlotDetail, ...] = ()
 
 

@@ -512,6 +512,8 @@ _PHASE_ALIASES = {
     "filament_extruding": "feeding",
     "feeding": "feeding",
     "filament_unfeeding": "unfeeding",
+    "ace_filament_unfeeding": "unfeeding",
+    "ace_filament_retracting": "unfeeding",
     "extfilbox_filament_unfeeding": "unfeeding",
     "filament_unloading": "unfeeding",
     "unload_filament": "unfeeding",
@@ -615,8 +617,28 @@ def report_event(report: Any) -> TelemetryEvent:
     envelope_state = str(pick(envelope, "state", default="") or "")
     job_state = str(pick(report, "job_state", default="") or "")
     feed = pick(report, "feed")
-    feed_source = str(pick(feed, "source", default="") or "")
     payload = pick(envelope, "data", default={})
+    feed_source = str(pick(feed, "source", default="") or "")
+    phase = _phase_from_value(job_state or envelope_state)
+
+    # anycubic-lan resolves the source and channel for feeding reports, but
+    # deliberately leaves unfeed reports as raw protocol data. Preserve their
+    # explicit ACE unit and 1-based channel when present so Retract can be
+    # attached to the same spool without consulting a guessed active slot.
+    feed_unit = _int_value(pick(feed, "unit_no", default=pick(payload, "unit_no")))
+    feed_box = _int_value(pick(feed, "box", default=pick(payload, "box", "box_id")))
+    feed_slot = _int_value(pick(feed, "slot"))
+    channel_no = _int_value(pick(report, "channel_no", default=pick(payload, "channel_no")))
+    if feed_slot is None and phase in {"feeding", "unfeeding"} and channel_no is not None and channel_no > 0:
+        feed_slot = channel_no - 1
+
+    if not feed_source and phase in {"feeding", "unfeeding"}:
+        state_token = _status_text(envelope_state)
+        if feed_unit is not None or state_token.startswith("ace_"):
+            feed_source = "ace"
+        elif state_token.startswith("extfilbox_"):
+            feed_source = "external"
+
     kind = str(pick(envelope, "kind", default=pick(report, "kind", default="")) or "")
     action = str(pick(envelope, "action", default="") or "")
     raw_speed_percent = pick(payload, "settings.print_speed_pct")
@@ -659,13 +681,14 @@ def report_event(report: Any) -> TelemetryEvent:
         code=_int_value(pick(envelope, "code")),
         message=str(pick(envelope, "msg", default="") or ""),
         timestamp=_int_value(pick(envelope, "timestamp")),
-        phase=_phase_from_value(job_state or envelope_state),
+        phase=phase,
         job_state=job_state,
-        filament_step=bool(pick(report, "is_filament_step", default=False)),
+        filament_step=bool(pick(report, "is_filament_step", default=False))
+        or (kind == "print" and phase in {"feeding", "unfeeding", "nozzle_purging"}),
         feed_source=feed_source,
-        feed_slot=_int_value(pick(feed, "slot")),
-        feed_box=_int_value(pick(feed, "box")),
-        feed_unit=_int_value(pick(feed, "unit_no")),
+        feed_slot=feed_slot,
+        feed_box=feed_box,
+        feed_unit=feed_unit,
         message_id=_safe_string(pick(envelope, "msgid"), ""),
         topic=_safe_string(pick(envelope, "topic"), ""),
         payload_keys=payload_keys,
