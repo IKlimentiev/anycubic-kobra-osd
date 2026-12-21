@@ -3638,10 +3638,8 @@ class GtkOSD:
         cr.move_to(x, y)
         self.PangoCairo.show_layout(cr, layout)
 
-    def _draw_progress_label(self, cr: Any, text: str, bar: Any, progress_width: float, eta_text: str = "") -> None:
+    def _draw_progress_label(self, cr: Any, text: str, bar: Any, progress_width: float) -> None:
         label_x, label_y = self.G.PROGRESS_LABEL_CENTER
-        progress_center_y = label_y - 10 if eta_text else label_y
-        progress_font_size = 16 if eta_text else 22
         if progress_width > 0:
             cr.save()
             cr.rectangle(bar.x, bar.y, min(progress_width, bar.width), bar.height)
@@ -3650,8 +3648,8 @@ class GtkOSD:
                 cr,
                 text,
                 label_x,
-                progress_center_y,
-                progress_font_size,
+                label_y,
+                22,
                 self.PROGRESS_TEXT,
                 bold=True,
                 anchor="center",
@@ -3668,42 +3666,38 @@ class GtkOSD:
                 cr,
                 text,
                 label_x,
-                progress_center_y,
-                progress_font_size,
+                label_y,
+                22,
                 self.TEXT,
                 bold=True,
                 anchor="center",
             )
             cr.restore()
-        if eta_text:
-            self._text(
-                cr,
-                eta_text,
-                label_x,
-                label_y + 14,
-                9,
-                self.TEXT,
-                anchor="center",
-            )
 
     def _eta_subline(self) -> str:
         estimate = getattr(self, "_eta_display", EtaEstimate())
-        if estimate.expected_seconds is not None:
+        if (
+            estimate.expected_seconds is not None
+            and estimate.minimum_seconds is not None
+            and estimate.maximum_seconds is not None
+        ):
             minimum = self._display_duration(duration(estimate.minimum_seconds / 60))
             maximum = self._display_duration(duration(estimate.maximum_seconds / 60))
             if estimate.state == "paused":
                 return self.labels["eta_paused_range"].format(minimum=minimum, maximum=maximum)
             key = "eta_osd_range_low" if estimate.confidence == "low" else "eta_osd_range"
             return self.labels[key].format(minimum=minimum, maximum=maximum)
-        state_keys = {
-            "preparing": "eta_warming",
-            "warming_up": "eta_warming",
-            "adjusting": "eta_adjusting",
-            "no_progress": "eta_no_progress",
-            "paused": "eta_paused_unknown",
-        }
-        key = state_keys.get(estimate.state)
-        return self.labels[key] if key else ""
+        return ""
+
+    def _eta_metric_card(self, printer_remaining: Any) -> tuple[str, str]:
+        estimate = getattr(self, "_eta_display", EtaEstimate())
+        if estimate.expected_seconds is None or estimate.minimum_seconds is None or estimate.maximum_seconds is None:
+            return self.labels["remaining"], self._display_duration(printer_remaining)
+        minimum = self._display_duration(duration(estimate.minimum_seconds / 60))
+        maximum = self._display_duration(duration(estimate.maximum_seconds / 60))
+        label = self.labels["remaining_osd"]
+        value = self.labels["eta_metric_range_low" if estimate.confidence == "low" else "eta_metric_range"]
+        return label, value.format(minimum=minimum, maximum=maximum)
 
     def _draw_printer_icon(self, cr: Any, x: float, y: float) -> None:
         self._rounded_box(cr, x - 10, y - 10, 20, 20, self.CARD, self.BORDER, 10)
@@ -4300,7 +4294,7 @@ class GtkOSD:
                 cr.fill()
                 cr.restore()
         if has_progress:
-            self._draw_progress_label(cr, progress_text, progress_bar, progress_width, self._eta_subline())
+            self._draw_progress_label(cr, progress_text, progress_bar, progress_width)
         else:
             self._text(
                 cr,
@@ -4311,8 +4305,9 @@ class GtkOSD:
                 anchor="center",
             )
 
+        remaining_label, remaining_value = self._eta_metric_card(snapshot.remaining)
         metric_cards = (
-            (self.G.METRIC_CARDS[0], self.labels["remaining"], self._display_duration(snapshot.remaining)),
+            (self.G.METRIC_CARDS[0], remaining_label, remaining_value),
             (self.G.METRIC_CARDS[1], self.labels["layers"], snapshot.layers),
             (self.G.METRIC_CARDS[2], self.labels["nozzle_label"], temp_pair(snapshot.nozzle, snapshot.nozzle_target)),
             (self.G.METRIC_CARDS[3], self.labels["bed_label"], temp_pair(snapshot.bed, snapshot.bed_target)),

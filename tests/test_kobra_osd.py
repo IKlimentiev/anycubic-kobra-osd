@@ -51,6 +51,7 @@ from kobra_osd import (
     temp_pair,
 )
 from domain import DeviceError, TelemetryEvent, filament_color_group, report_event
+from eta_estimator import EtaEstimate
 from worker_runtime import WorkerController, WorkerState
 from observability import RuntimeMetrics
 from ui_tokens import ThemePalette
@@ -111,6 +112,41 @@ class FormattingTests(unittest.TestCase):
 
         in_gap = view._chart_tooltip(area, 507, 40, False, tooltip, "thermal")
         self.assertFalse(in_gap)
+
+    def test_eta_warmup_message_is_hidden_and_numeric_range_moves_to_eta_card(self):
+        app = object.__new__(GtkOSD)
+        app.labels = UI_TEXT["ru"]
+        app._display_duration = lambda value: value
+        app._eta_display = EtaEstimate(state="preparing")
+
+        self.assertEqual(app._eta_subline(), "")
+        self.assertEqual(app._eta_metric_card("00:45:00"), ("Осталось · принтер", "00:45:00"))
+
+        app._eta_display = EtaEstimate(
+            state="low_confidence",
+            expected_seconds=1800,
+            minimum_seconds=1200,
+            maximum_seconds=2400,
+            confidence="low",
+        )
+        self.assertEqual(app._eta_metric_card("00:45:00"), ("Осталось · OSD", "≈0:20:00–0:40:00"))
+
+    def test_progress_percentage_keeps_one_size_and_center(self):
+        app = object.__new__(GtkOSD)
+        app.G = SimpleNamespace(PROGRESS_LABEL_CENTER=(260, 134))
+        app.PROGRESS_TEXT = "#000000"
+        app.TEXT = "#ffffff"
+        drawn = []
+        app._text = lambda _cr, *args, **kwargs: drawn.append((args, kwargs))
+        cr = SimpleNamespace(save=lambda: None, rectangle=lambda *_args: None, clip=lambda: None, restore=lambda: None)
+        bar = SimpleNamespace(x=0, y=112, width=460, height=44)
+
+        app._draw_progress_label(cr, "52%", bar, 239.2)
+
+        self.assertEqual(len(drawn), 2)
+        for args, kwargs in drawn:
+            self.assertEqual(args[:4], ("52%", 260, 134, 22))
+            self.assertEqual(kwargs["anchor"], "center")
 
     def test_history_chart_text_alternative_lists_daily_units_and_coverage(self):
         history = object.__new__(GtkPrintHistory)
