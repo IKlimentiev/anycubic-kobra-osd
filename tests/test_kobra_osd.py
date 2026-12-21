@@ -1191,6 +1191,16 @@ class FormattingTests(unittest.TestCase):
             self.assertIn(getattr(palette, token), css)
         self.assertNotIn("__", css)
 
+    def test_terminal_status_colors_match_their_phase_marks(self):
+        app = object.__new__(GtkOSD)
+
+        self.assertEqual(app._status_color("Завершено"), app.GREEN)
+        self.assertEqual(app._status_color("Finished"), app.GREEN)
+        self.assertEqual(app._status_color("Отменено"), app.AMBER)
+        self.assertEqual(app._status_color("Cancelled"), app.AMBER)
+        self.assertEqual(app._status_color("Ошибка"), app.RED)
+        self.assertEqual(app._status_color("Failed"), app.RED)
+
     def test_slicer_token_can_be_found_in_local_logs(self):
         token = "eyJhbGciOiJSUzI1NiJ9abcdefgh." + ("a" * 30) + "." + ("b" * 30)
         with TemporaryDirectory() as directory:

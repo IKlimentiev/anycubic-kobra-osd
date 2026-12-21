@@ -1778,21 +1778,6 @@ class GtkOSD:
             "nozzle_purging",
         }
     )
-    INDETERMINATE_VISUAL_PHASES = frozenset(
-        {
-            "printing",
-            "downloading",
-            "checking",
-            "preheating",
-            "slicing",
-            "bed_leveling",
-            "flow_calibration",
-            "preparing",
-            "heating",
-            "homing",
-            "calibrating",
-        }
-    )
     ONE_SHOT_VISUAL_PHASES = frozenset({"finished", "failed", "cancelled"})
     THERMAL_ACTIVITY_THRESHOLD_C = 4.0
     LIVE_THERMAL_TRACKS = (
@@ -2408,6 +2393,8 @@ class GtkOSD:
             cr.move_to(center_x - 3.5, center_y + sweep)
             cr.line_to(center_x + 2, center_y + sweep)
             cr.stroke()
+            cr.arc(center_x - 1 + sweep, center_y - 1, 0.9, 0, math.tau)
+            cr.fill()
         elif phase == "slicing":
             scan = math.sin(cycle * math.tau / 1.6) * 3.0 if enabled else 0.0
             for index in range(3):
@@ -2472,15 +2459,18 @@ class GtkOSD:
             cr.stroke()
         elif phase in {"feeding", "unfeeding"}:
             direction = -1 if phase == "feeding" else 1
-            travel = (cycle * 7.0) % 8.0 if enabled else 4.0
+            travel = (cycle * 6.0) % 6.0 if enabled else 3.0
             cr.move_to(center_x, center_y - direction * 4.5)
             cr.line_to(center_x, center_y + direction * 4.5)
             cr.move_to(center_x - 2.2, center_y + direction * 2.2)
             cr.line_to(center_x, center_y + direction * 4.5)
             cr.line_to(center_x + 2.2, center_y + direction * 2.2)
             cr.stroke()
-            cr.arc(center_x, center_y - direction * (4 - travel), 0.8, 0, math.tau)
-            cr.fill()
+            for offset in (0.0, 2.0, 4.0):
+                position = (travel + offset) % 6.0
+                particle_y = center_y + direction * (position - 3.0)
+                cr.arc(center_x, particle_y, 0.8, 0, math.tau)
+                cr.fill()
         elif phase == "nozzle_purging":
             pulse = (cycle * 1.4) % 5.0 if enabled else 2.5
             cr.new_path()
@@ -2497,6 +2487,14 @@ class GtkOSD:
             cr.arc(center_x, center_y, 4.5, angle, angle + math.pi * 1.35)
             cr.stroke()
 
+        cr.restore()
+
+    def _draw_scaled_phase_activity_icon(self, cr: Any, x: float, y: float, phase: str, scale: float = 1.0) -> None:
+        """Draw a phase mark at a readable scale without changing the status pill."""
+        cr.save()
+        cr.translate(x, y)
+        cr.scale(scale, scale)
+        self._draw_phase_activity_icon(cr, 0, 0, phase)
         cr.restore()
 
     def _draw_thermal_activity_icon(self, cr: Any, x: float, y: float, direction: str) -> None:
@@ -2517,29 +2515,6 @@ class GtkOSD:
                 horizontal = math.sin(phase + column * 0.8 - step * 0.8) * 1.4
                 cr.line_to(base_x + horizontal, y - flow * 6 + vertical)
             cr.stroke()
-        cr.restore()
-
-    def _draw_indeterminate_activity(self, cr: Any, bar: Any) -> None:
-        """Orbit one bright marker around a calm ring of dots."""
-        enabled = self._animations_enabled()
-        phase = time.monotonic() * math.tau / 1.35 if enabled else 0.0
-        red, green, blue, _alpha = self._hex_rgba(self.ACCENT)
-        center_x = bar.x + bar.width / 2
-        center_y = bar.y + bar.height / 2
-        cr.save()
-        for index in range(8):
-            angle = index * math.tau / 8 - math.pi / 2
-            cr.set_source_rgba(red, green, blue, 0.42)
-            cr.arc(center_x + math.cos(angle) * 14, center_y + math.sin(angle) * 14, 1.7, 0, math.tau)
-            cr.fill()
-        head_x = center_x + math.cos(phase - math.pi / 2) * 14
-        head_y = center_y + math.sin(phase - math.pi / 2) * 14
-        cr.set_source_rgba(red, green, blue, 0.18)
-        cr.arc(head_x, head_y, 4.2, 0, math.tau)
-        cr.fill()
-        cr.set_source_rgba(red, green, blue, 1.0)
-        cr.arc(head_x, head_y, 2.7, 0, math.tau)
-        cr.fill()
         cr.restore()
 
     def _draw_thermal_indicator(
@@ -4207,11 +4182,23 @@ class GtkOSD:
 
     def _status_color(self, status: str) -> str:
         lowered = status.lower()
-        if "печать" in lowered or "онлайн" in lowered or "готов" in lowered:
+        if any(
+            token in lowered
+            for token in (
+                "печат",
+                "онлайн",
+                "готов",
+                "заверш",
+                "print",
+                "ready",
+                "finish",
+                "complete",
+            )
+        ):
             return self.GREEN
-        if "пауз" in lowered or "занят" in lowered:
+        if any(token in lowered for token in ("пауз", "занят", "отмен", "paused", "busy", "cancel")):
             return self.AMBER
-        if "связ" in lowered or "нет" in lowered or "офлайн" in lowered or "ошиб" in lowered or "отмен" in lowered:
+        if any(token in lowered for token in ("связ", "нет", "офлайн", "ошиб", "error", "failed", "offline")):
             return self.RED
         return self.ACCENT_LABEL
 
@@ -4768,7 +4755,7 @@ class GtkOSD:
         )
         visual_phase = self._fresh_visual_phase()
         if visual_phase:
-            self._draw_phase_activity_icon(cr, status.x + 12, self.G.STATUS_CENTER[1], visual_phase)
+            self._draw_scaled_phase_activity_icon(cr, status.x + 12, self.G.STATUS_CENTER[1], visual_phase, scale=1.25)
         self._text(cr, status_text, *self.G.STATUS_CENTER, 9, status_color, bold=True, anchor="center")
         job_title, job_hint = self._job_header(snapshot)
         self._text(
@@ -4821,12 +4808,24 @@ class GtkOSD:
         if has_progress:
             self._draw_progress_label(cr, progress_text, progress_bar, progress_width)
         else:
-            if visual_phase in self.INDETERMINATE_VISUAL_PHASES:
-                self._draw_indeterminate_activity(cr, progress_bar)
+            progress_center_x = progress_bar.x + progress_bar.width / 2
+            progress_center_y = progress_bar.y + progress_bar.height / 2
+            if visual_phase:
+                self._draw_scaled_phase_activity_icon(
+                    cr,
+                    progress_center_x - 17,
+                    progress_center_y,
+                    visual_phase,
+                    scale=1.8,
+                )
+                progress_label_x = progress_center_x + 17
+            else:
+                progress_label_x = progress_center_x
             self._text(
                 cr,
                 progress_text,
-                *self.G.PROGRESS_LABEL_CENTER,
+                progress_label_x,
+                progress_center_y,
                 18,
                 self.MUTED,
                 anchor="center",
