@@ -1754,6 +1754,39 @@ class GtkOSD:
     FEED_ACTIVITY_SECONDS = 10.0
     ACTIVITY_FRAME_MS = 90
     ACTIVITY_DASH_SPEED = 8.0
+    ACTIVE_VISUAL_PHASES = frozenset(
+        {
+            "downloading",
+            "checking",
+            "preheating",
+            "slicing",
+            "bed_leveling",
+            "flow_calibration",
+            "preparing",
+            "heating",
+            "homing",
+            "calibrating",
+            "drying",
+            "feeding",
+            "unfeeding",
+            "nozzle_purging",
+        }
+    )
+    INDETERMINATE_VISUAL_PHASES = frozenset(
+        {
+            "downloading",
+            "checking",
+            "preheating",
+            "slicing",
+            "bed_leveling",
+            "flow_calibration",
+            "preparing",
+            "heating",
+            "homing",
+            "calibrating",
+        }
+    )
+    THERMAL_ACTIVITY_THRESHOLD_C = 4.0
     LIVE_THERMAL_TRACKS = (
         ("live_nozzle", 300.0, ((1, "ACCENT", False), (2, "ACCENT", True))),
         ("live_bed", 120.0, ((3, "AMBER", False), (4, "AMBER", True))),
@@ -2166,9 +2199,40 @@ class GtkOSD:
         except (AttributeError, TypeError, RuntimeError):
             return True
 
+    def _fresh_visual_phase(self) -> str:
+        if not self._snapshot_is_fresh():
+            return ""
+        event_phase = self._fresh_feed_event_phase()
+        if event_phase:
+            return event_phase
+        if self._activity_snapshot_is_terminal():
+            return ""
+        phase = str(getattr(self.snapshot, "phase", "") or "")
+        return phase if phase in self.ACTIVE_VISUAL_PHASES else ""
+
+    def _thermal_activity_directions(self) -> dict[str, str]:
+        if not self._snapshot_is_fresh() or self._activity_snapshot_is_terminal():
+            return {}
+        directions = {}
+        for name, actual_raw, target_raw in (
+            ("nozzle", self.snapshot.nozzle, self.snapshot.nozzle_target),
+            ("bed", self.snapshot.bed, self.snapshot.bed_target),
+        ):
+            actual = self._chart_number(actual_raw)
+            target = self._chart_number(target_raw)
+            if actual is None or target is None:
+                continue
+            if target > 0 and actual < target - self.THERMAL_ACTIVITY_THRESHOLD_C:
+                directions[name] = "heating"
+            elif actual > max(35.0, target + self.THERMAL_ACTIVITY_THRESHOLD_C):
+                directions[name] = "cooling"
+        return directions
+
     def _activity_animation_required(self) -> bool:
         if not self._animations_enabled():
             return False
+        if self._fresh_visual_phase() or self._thermal_activity_directions():
+            return True
         if self._ace_activity_markers():
             return True
         if self._fresh_feed_event_phase() == "nozzle_purging":
@@ -2190,6 +2254,94 @@ class GtkOSD:
             return False
         self.area.queue_draw()
         return True
+
+    def _draw_phase_activity_icon(self, cr: Any, x: float, y: float, phase: str) -> None:
+        """Animate a compact phase cue inside the live status pill."""
+        center_x, center_y = x, y
+        if phase in {"heating", "preheating"}:
+            self._draw_thermal_activity_icon(cr, center_x, center_y, "heating")
+            return
+        cr.save()
+        color = self.AMBER if phase in {"bed_leveling", "flow_calibration", "calibrating", "homing"} else self.ACCENT
+        self._set_source(cr, color)
+        cr.set_line_width(1.25)
+        angle = (
+            time.monotonic()
+            * math.tau
+            / (2.1 if phase in {"bed_leveling", "flow_calibration", "calibrating", "homing"} else 1.5)
+        )
+        cr.new_path()
+        cr.arc(center_x, center_y, 4.5, angle, angle + math.pi * 1.35)
+        cr.stroke()
+        cr.new_path()
+        cr.arc(center_x, center_y, 1.0, 0, math.tau)
+        cr.fill()
+        cr.restore()
+
+    def _draw_thermal_activity_icon(self, cr: Any, x: float, y: float, direction: str) -> None:
+        """Show moving heat waves while a fresh heater target is changing."""
+        active = self._animations_enabled()
+        phase = time.monotonic() * math.tau / 1.8 if active else 0.0
+        flow = -1 if direction == "heating" else 1
+        color = self.AMBER if direction == "heating" else self.ACCENT
+        cr.save()
+        self._set_source(cr, color)
+        cr.set_line_width(1.2)
+        for column in range(3):
+            base_x = x + (column - 1) * 3.2
+            cr.new_path()
+            cr.move_to(base_x, y - flow * 5)
+            for step in range(1, 5):
+                vertical = step * 2.2 * flow
+                horizontal = math.sin(phase + column * 0.8 - step * 0.7) * 0.9
+                cr.line_to(base_x + horizontal, y - flow * 5 + vertical)
+            cr.stroke()
+        cr.restore()
+
+    def _draw_indeterminate_progress(self, cr: Any, bar: Any) -> None:
+        """Sweep a slim segment along the track without changing the percent label."""
+        track_x = bar.x + 12
+        track_width = bar.width - 24
+        segment_width = 72.0
+        travel = max(0.0, track_width - segment_width)
+        motion = 0.5 + 0.5 * math.sin(time.monotonic() * math.tau / 2.4 - math.pi / 2)
+        segment_x = track_x + travel * motion
+        segment_y = bar.bottom - 6
+        cr.save()
+        self._rounded_path(cr, bar.x, bar.y, bar.width, bar.height, self.CARD_RADIUS)
+        cr.clip()
+        self._rounded_box(
+            cr,
+            segment_x,
+            segment_y,
+            segment_width,
+            2,
+            self.ACCENT,
+            radius=1,
+        )
+        cr.restore()
+
+    def _draw_thermal_progress(self, cr: Any, rect: Any, actual_raw: Any, target_raw: Any, direction: str) -> None:
+        actual = self._chart_number(actual_raw)
+        target = self._chart_number(target_raw)
+        if actual is None or target is None or target <= 0:
+            return
+        bar_x = rect.x + self.G.CARD_TEXT_INSET_X
+        bar_width = rect.width - self.G.CARD_TEXT_INSET_X * 2
+        bar_y = rect.bottom - 6
+        fill_width = bar_width * max(0.0, min(1.0, actual / target))
+        self._rounded_box(cr, bar_x, bar_y, bar_width, 2, self.TRACK, radius=1)
+        if fill_width <= 0:
+            return
+        self._rounded_box(cr, bar_x, bar_y, fill_width, 2, self.PROGRESS_FILL, radius=1)
+        if direction == "heating":
+            pulse = 0.5 + 0.5 * math.sin(time.monotonic() * math.tau / 1.2)
+            radius = 1.5 + pulse
+            cr.save()
+            self._set_source(cr, self.AMBER)
+            cr.arc(bar_x + fill_width, bar_y + 1, radius, 0, math.tau)
+            cr.fill()
+            cr.restore()
 
     def _activity_dash_offset(self, phase: str, now: float | None = None) -> float:
         if not self._animations_enabled():
@@ -4379,6 +4531,9 @@ class GtkOSD:
         self._rounded_box(
             cr, status.x, status.y, status.width, status.height, status_surface, status_color, self.PILL_RADIUS
         )
+        visual_phase = self._fresh_visual_phase()
+        if visual_phase:
+            self._draw_phase_activity_icon(cr, status.x + 12, self.G.STATUS_CENTER[1], visual_phase)
         self._text(cr, status_text, *self.G.STATUS_CENTER, 9, status_color, bold=True, anchor="center")
         job_title, job_hint = self._job_header(snapshot)
         self._text(
@@ -4431,6 +4586,8 @@ class GtkOSD:
         if has_progress:
             self._draw_progress_label(cr, progress_text, progress_bar, progress_width)
         else:
+            if visual_phase in self.INDETERMINATE_VISUAL_PHASES:
+                self._draw_indeterminate_progress(cr, progress_bar)
             self._text(
                 cr,
                 progress_text,
@@ -4448,6 +4605,7 @@ class GtkOSD:
             (self.G.METRIC_CARDS[3], self.labels["bed_label"], temp_pair(snapshot.bed, snapshot.bed_target)),
         )
         nozzle_activity_phase = self._fresh_feed_event_phase()
+        thermal_directions = self._thermal_activity_directions()
         for card_index, (rect, label, value) in enumerate(metric_cards):
             self._rounded_box(cr, rect.x, rect.y, rect.width, rect.height, self.CARD, radius=self.CARD_RADIUS)
             self._text(
@@ -4462,6 +4620,10 @@ class GtkOSD:
             )
             if card_index == 2 and nozzle_activity_phase == "nozzle_purging":
                 self._draw_nozzle_activity(cr, rect.right - 18, rect.y + 14)
+            elif card_index == 2 and (direction := thermal_directions.get("nozzle")):
+                self._draw_thermal_activity_icon(cr, rect.right - 18, rect.y + 14, direction)
+            elif card_index == 3 and (direction := thermal_directions.get("bed")):
+                self._draw_thermal_activity_icon(cr, rect.right - 18, rect.y + 14, direction)
             self._text(
                 cr,
                 value,
@@ -4472,6 +4634,11 @@ class GtkOSD:
                 bold=True,
                 width=rect.width - self.G.CARD_TEXT_INSET_X * 2,
             )
+            if self._snapshot_is_fresh() and card_index in {2, 3}:
+                heater = "nozzle" if card_index == 2 else "bed"
+                actual = snapshot.nozzle if heater == "nozzle" else snapshot.bed
+                target = snapshot.nozzle_target if heater == "nozzle" else snapshot.bed_target
+                self._draw_thermal_progress(cr, rect, actual, target, thermal_directions.get(heater, ""))
 
         bottom_cards = (
             (self.G.BOTTOM_CARDS[0], self.labels["fan_model"], snapshot.fan),
