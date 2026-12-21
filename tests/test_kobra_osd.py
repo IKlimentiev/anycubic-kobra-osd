@@ -697,7 +697,7 @@ class FormattingTests(unittest.TestCase):
                 self.assertEqual(app._fresh_feed_event_phase(), "")
                 self.assertEqual(app._feed_activity(), "")
 
-    def test_calibration_activity_stops_for_pause_or_error(self):
+    def test_pause_or_error_does_not_mark_a_calibration_spool(self):
         app = object.__new__(GtkOSD)
         app.args = SimpleNamespace(poll=5)
         app._last_snapshot_at = time.monotonic()
@@ -719,7 +719,6 @@ class FormattingTests(unittest.TestCase):
                 )
                 self.assertEqual(app._ace_activity_markers(), {})
                 self.assertEqual(app._calibration_spool_activity(), "")
-                self.assertFalse(app._activity_animation_required())
 
     def test_activity_dash_pattern_moves_in_opposite_directions_for_feed_and_retract(self):
         app = object.__new__(GtkOSD)

@@ -1754,8 +1754,14 @@ class GtkOSD:
     FEED_ACTIVITY_SECONDS = 10.0
     ACTIVITY_FRAME_MS = 90
     ACTIVITY_DASH_SPEED = 8.0
+    ONE_SHOT_VISUAL_SECONDS = 0.72
     ACTIVE_VISUAL_PHASES = frozenset(
         {
+            "printing",
+            "paused",
+            "finished",
+            "failed",
+            "cancelled",
             "downloading",
             "checking",
             "preheating",
@@ -1774,6 +1780,7 @@ class GtkOSD:
     )
     INDETERMINATE_VISUAL_PHASES = frozenset(
         {
+            "printing",
             "downloading",
             "checking",
             "preheating",
@@ -1786,6 +1793,7 @@ class GtkOSD:
             "calibrating",
         }
     )
+    ONE_SHOT_VISUAL_PHASES = frozenset({"finished", "failed", "cancelled"})
     THERMAL_ACTIVITY_THRESHOLD_C = 4.0
     LIVE_THERMAL_TRACKS = (
         ("live_nozzle", 300.0, ((1, "ACCENT", False), (2, "ACCENT", True))),
@@ -1918,6 +1926,8 @@ class GtkOSD:
         self._drying_reminder_notified: set[str] = set()
         self._last_drying_reminder_check_at: float | None = None
         self._activity_animation_source: int | None = None
+        self._visual_phase_signature: tuple[Any, ...] | None = None
+        self._visual_phase_started_at = 0.0
         self._desktop_notifier = DesktopNotifier()
         self._history_lock = threading.Lock()
         self._service_history_revision: int | None = None
@@ -2205,10 +2215,49 @@ class GtkOSD:
         event_phase = self._fresh_feed_event_phase()
         if event_phase:
             return event_phase
-        if self._activity_snapshot_is_terminal():
-            return ""
+        snapshot = self.snapshot
         phase = str(getattr(self.snapshot, "phase", "") or "")
-        return phase if phase in self.ACTIVE_VISUAL_PHASES else ""
+        status = str(getattr(snapshot, "status", "") or "").strip().lower()
+        has_error = bool(
+            getattr(snapshot, "error_message", "")
+            or getattr(snapshot, "error_code", None) is not None
+            or getattr(snapshot, "error", "")
+            or status in {"ошибка", "ошибка печати", "error", "failed", "failure"}
+        )
+        if has_error:
+            return "failed"
+        if phase in self.ACTIVE_VISUAL_PHASES:
+            return phase
+        return {
+            "печать": "printing",
+            "printing": "printing",
+            "пауза": "paused",
+            "paused": "paused",
+            "завершено": "finished",
+            "finished": "finished",
+            "completed": "finished",
+            "complete": "finished",
+            "отменено": "cancelled",
+            "cancelled": "cancelled",
+            "canceled": "cancelled",
+            "stopped": "cancelled",
+        }.get(status, "")
+
+    def _visual_phase_elapsed(self, phase: str, now: float | None = None) -> float:
+        snapshot = getattr(self, "snapshot", None)
+        signature = (
+            phase,
+            getattr(snapshot, "status", ""),
+            getattr(snapshot, "job", ""),
+            getattr(snapshot, "task_id", ""),
+            getattr(snapshot, "error_code", None),
+            getattr(snapshot, "error_message", ""),
+        )
+        current_time = time.monotonic() if now is None else now
+        if signature != getattr(self, "_visual_phase_signature", None):
+            self._visual_phase_signature = signature
+            self._visual_phase_started_at = current_time
+        return max(0.0, current_time - getattr(self, "_visual_phase_started_at", current_time))
 
     def _thermal_activity_directions(self) -> dict[str, str]:
         if not self._snapshot_is_fresh() or self._activity_snapshot_is_terminal():
@@ -2231,7 +2280,12 @@ class GtkOSD:
     def _activity_animation_required(self) -> bool:
         if not self._animations_enabled():
             return False
-        if self._fresh_visual_phase() or self._thermal_activity_directions():
+        visual_phase = self._fresh_visual_phase()
+        if visual_phase:
+            if visual_phase not in self.ONE_SHOT_VISUAL_PHASES:
+                return True
+            return self._visual_phase_elapsed(visual_phase) < self.ONE_SHOT_VISUAL_SECONDS
+        if self._thermal_activity_directions():
             return True
         if self._ace_activity_markers():
             return True
@@ -2249,33 +2303,200 @@ class GtkOSD:
             self._activity_animation_source = self.GLib.timeout_add(self.ACTIVITY_FRAME_MS, self._animate_activity)
 
     def _animate_activity(self) -> bool:
-        if self._closing or not self._activity_animation_required():
+        if self._closing:
+            self._activity_animation_source = None
+            return False
+        if not self._activity_animation_required():
+            # One-shot terminal icons settle into a complete static symbol.
+            self.area.queue_draw()
             self._activity_animation_source = None
             return False
         self.area.queue_draw()
         return True
 
     def _draw_phase_activity_icon(self, cr: Any, x: float, y: float, phase: str) -> None:
-        """Animate a compact phase cue inside the live status pill."""
+        """Draw one phase-specific animation in the live status pill."""
         center_x, center_y = x, y
-        if phase in {"heating", "preheating"}:
+        enabled = self._animations_enabled()
+        elapsed = self._visual_phase_elapsed(phase)
+        cycle = time.monotonic() if enabled else 0.0
+        color = self.GREEN if phase in {"printing", "finished"} else self.AMBER
+        if phase == "failed":
+            color = self.RED
+        elif phase in {"downloading", "checking", "slicing", "preparing", "heating", "preheating", "drying"}:
+            color = self.ACCENT if phase not in {"heating", "preheating", "drying"} else self.AMBER
+        elif phase in {"bed_leveling", "flow_calibration", "calibrating", "homing"}:
+            color = self.AMBER
+
+        if phase in {"heating", "preheating", "drying"}:
             self._draw_thermal_activity_icon(cr, center_x, center_y, "heating")
             return
+
         cr.save()
-        color = self.AMBER if phase in {"bed_leveling", "flow_calibration", "calibrating", "homing"} else self.ACCENT
         self._set_source(cr, color)
         cr.set_line_width(1.25)
-        angle = (
-            time.monotonic()
-            * math.tau
-            / (2.1 if phase in {"bed_leveling", "flow_calibration", "calibrating", "homing"} else 1.5)
-        )
-        cr.new_path()
-        cr.arc(center_x, center_y, 4.5, angle, angle + math.pi * 1.35)
-        cr.stroke()
-        cr.new_path()
-        cr.arc(center_x, center_y, 1.0, 0, math.tau)
-        cr.fill()
+
+        if phase == "printing":
+            position = (cycle * 7.0) % 10.0 - 5.0
+            cr.new_path()
+            cr.move_to(center_x - 5, center_y + 4)
+            cr.line_to(center_x + 5, center_y + 4)
+            cr.move_to(center_x - 4, center_y - 4)
+            cr.line_to(center_x + 4, center_y - 4)
+            cr.move_to(center_x + position, center_y - 3.5)
+            cr.line_to(center_x + position, center_y + 2.5)
+            cr.stroke()
+            cr.arc(center_x + position, center_y + 3.2, 0.9, 0, math.tau)
+            cr.fill()
+        elif phase == "paused":
+            pulse = 0.3 + 0.7 * (0.5 + 0.5 * math.sin(cycle * math.tau / 1.8)) if enabled else 1.0
+            red, green, blue, _alpha = self._hex_rgba(color)
+            cr.set_source_rgba(red, green, blue, pulse)
+            for offset in (-2.2, 2.2):
+                self._rounded_path(cr, center_x + offset - 1.1, center_y - 4.5, 2.2, 9, 1)
+                cr.fill()
+        elif phase in {"finished", "failed"}:
+            progress = min(1.0, elapsed / self.ONE_SHOT_VISUAL_SECONDS) if enabled else 1.0
+            if phase == "finished":
+                first = min(1.0, progress / 0.38)
+                second = max(0.0, min(1.0, (progress - 0.38) / 0.62))
+                cr.new_path()
+                cr.move_to(center_x - 4.5, center_y)
+                cr.line_to(center_x - 4.5 + first * 3.0, center_y + first * 3.0)
+                if second > 0:
+                    cr.move_to(center_x - 1.5, center_y + 3)
+                    cr.line_to(center_x - 1.5 + second * 6.5, center_y + 3 - second * 7.0)
+                cr.stroke()
+            else:
+                first = min(1.0, progress / 0.5)
+                second = max(0.0, min(1.0, (progress - 0.5) / 0.5))
+                cr.new_path()
+                cr.move_to(center_x - 3.5, center_y - 3.5)
+                cr.line_to(center_x - 3.5 + first * 7.0, center_y - 3.5 + first * 7.0)
+                if second > 0:
+                    cr.move_to(center_x + 3.5, center_y - 3.5)
+                    cr.line_to(center_x + 3.5 - second * 7.0, center_y - 3.5 + second * 7.0)
+                cr.stroke()
+        elif phase == "cancelled":
+            progress = min(1.0, elapsed / self.ONE_SHOT_VISUAL_SECONDS) if enabled else 1.0
+            cr.arc(center_x, center_y, 4.5, 0, math.tau)
+            cr.stroke()
+            cr.new_path()
+            cr.move_to(center_x - 3.5, center_y + 3.5)
+            cr.line_to(center_x - 3.5 + 7.0 * progress, center_y + 3.5 - 7.0 * progress)
+            cr.stroke()
+        elif phase == "downloading":
+            position = (cycle * 8.0) % 8.0 - 4.0
+            cr.new_path()
+            cr.move_to(center_x - 4.5, center_y - 3.5)
+            cr.line_to(center_x + 4.5, center_y - 3.5)
+            cr.move_to(center_x, center_y - 2)
+            cr.line_to(center_x, center_y + 4)
+            cr.move_to(center_x - 2.2, center_y + 1.5)
+            cr.line_to(center_x, center_y + 4)
+            cr.line_to(center_x + 2.2, center_y + 1.5)
+            cr.stroke()
+            cr.arc(center_x + position, center_y - 3.5, 0.8, 0, math.tau)
+            cr.fill()
+        elif phase == "checking":
+            sweep = math.sin(cycle * math.tau / 1.4) * 2.0 if enabled else 0.0
+            cr.arc(center_x - 1, center_y - 1, 3.4, 0, math.tau)
+            cr.move_to(center_x + 1.5, center_y + 1.5)
+            cr.line_to(center_x + 5, center_y + 5)
+            cr.stroke()
+            cr.new_path()
+            cr.move_to(center_x - 3.5, center_y + sweep)
+            cr.line_to(center_x + 2, center_y + sweep)
+            cr.stroke()
+        elif phase == "slicing":
+            scan = math.sin(cycle * math.tau / 1.6) * 3.0 if enabled else 0.0
+            for index in range(3):
+                row_y = center_y - 3 + index * 3
+                cr.move_to(center_x - 4, row_y)
+                cr.line_to(center_x + 4, row_y)
+            cr.stroke()
+            cr.new_path()
+            cr.move_to(center_x + scan, center_y - 4.5)
+            cr.line_to(center_x + scan, center_y + 4.5)
+            cr.stroke()
+        elif phase == "bed_leveling":
+            scan = (cycle * 5.0) % 8.0 - 4.0 if enabled else 0.0
+            cr.rectangle(center_x - 4.5, center_y - 4.5, 9, 9)
+            for offset in (-1.5, 1.5):
+                cr.move_to(center_x + offset, center_y - 4.5)
+                cr.line_to(center_x + offset, center_y + 4.5)
+                cr.move_to(center_x - 4.5, center_y + offset)
+                cr.line_to(center_x + 4.5, center_y + offset)
+            cr.stroke()
+            cr.new_path()
+            cr.move_to(center_x - 4.5, center_y + scan)
+            cr.line_to(center_x + 4.5, center_y + scan)
+            cr.stroke()
+        elif phase == "flow_calibration":
+            position = math.sin(cycle * math.tau / 1.2) * 4.0 if enabled else 0.0
+            cr.move_to(center_x - 5, center_y)
+            cr.line_to(center_x + 5, center_y)
+            cr.move_to(center_x, center_y - 4.5)
+            cr.line_to(center_x, center_y + 4.5)
+            cr.stroke()
+            cr.arc(center_x + position, center_y, 1.5, 0, math.tau)
+            cr.fill()
+        elif phase == "preparing":
+            for index in range(3):
+                pulse = 0.5 + 0.5 * math.sin(cycle * math.tau / 1.2 - index * 0.8) if enabled else 0.5
+                cr.arc(center_x + (index - 1) * 4, center_y, 0.8 + pulse, 0, math.tau)
+                cr.fill()
+        elif phase == "homing":
+            position = (cycle * 5.0) % 4.0 if enabled else 2.0
+            left = center_x - 4.5 + position
+            right = center_x + 4.5 - position
+            cr.move_to(left, center_y)
+            cr.line_to(center_x - 1.5, center_y)
+            cr.line_to(center_x - 3, center_y - 1.5)
+            cr.move_to(center_x - 1.5, center_y)
+            cr.line_to(center_x - 3, center_y + 1.5)
+            cr.move_to(right, center_y)
+            cr.line_to(center_x + 1.5, center_y)
+            cr.line_to(center_x + 3, center_y - 1.5)
+            cr.move_to(center_x + 1.5, center_y)
+            cr.line_to(center_x + 3, center_y + 1.5)
+            cr.stroke()
+        elif phase == "calibrating":
+            angle = cycle * math.tau / 2.4 if enabled else 0.0
+            cr.arc(center_x, center_y, 4, 0, math.tau)
+            cr.stroke()
+            for index in range(4):
+                spoke = angle + index * math.pi / 2
+                cr.move_to(center_x + math.cos(spoke) * 1.5, center_y + math.sin(spoke) * 1.5)
+                cr.line_to(center_x + math.cos(spoke) * 5, center_y + math.sin(spoke) * 5)
+            cr.stroke()
+        elif phase in {"feeding", "unfeeding"}:
+            direction = -1 if phase == "feeding" else 1
+            travel = (cycle * 7.0) % 8.0 if enabled else 4.0
+            cr.move_to(center_x, center_y - direction * 4.5)
+            cr.line_to(center_x, center_y + direction * 4.5)
+            cr.move_to(center_x - 2.2, center_y + direction * 2.2)
+            cr.line_to(center_x, center_y + direction * 4.5)
+            cr.line_to(center_x + 2.2, center_y + direction * 2.2)
+            cr.stroke()
+            cr.arc(center_x, center_y - direction * (4 - travel), 0.8, 0, math.tau)
+            cr.fill()
+        elif phase == "nozzle_purging":
+            pulse = (cycle * 1.4) % 5.0 if enabled else 2.5
+            cr.new_path()
+            cr.move_to(center_x - 4, center_y - 3.5)
+            cr.line_to(center_x + 4, center_y - 3.5)
+            cr.line_to(center_x + 2, center_y + 0.5)
+            cr.line_to(center_x - 2, center_y + 0.5)
+            cr.close_path()
+            cr.stroke()
+            cr.arc(center_x, center_y + 2.5, 0.7 + pulse * 0.24, 0, math.tau)
+            cr.fill()
+        else:
+            angle = cycle * math.tau / 1.6
+            cr.arc(center_x, center_y, 4.5, angle, angle + math.pi * 1.35)
+            cr.stroke()
+
         cr.restore()
 
     def _draw_thermal_activity_icon(self, cr: Any, x: float, y: float, direction: str) -> None:
