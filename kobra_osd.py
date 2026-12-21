@@ -3465,6 +3465,8 @@ class GtkOSD:
 
     def _draw_progress_label(self, cr: Any, text: str, bar: Any, progress_width: float, eta_text: str = "") -> None:
         label_x, label_y = self.G.PROGRESS_LABEL_CENTER
+        progress_center_y = label_y - 10 if eta_text else label_y
+        progress_font_size = 16 if eta_text else 22
         if progress_width > 0:
             cr.save()
             cr.rectangle(bar.x, bar.y, min(progress_width, bar.width), bar.height)
@@ -3473,8 +3475,8 @@ class GtkOSD:
                 cr,
                 text,
                 label_x,
-                label_y - (10 if eta_text else 0),
-                18 if eta_text else 22,
+                progress_center_y,
+                progress_font_size,
                 self.PROGRESS_TEXT,
                 bold=True,
                 anchor="center",
@@ -3491,8 +3493,8 @@ class GtkOSD:
                 cr,
                 text,
                 label_x,
-                label_y - (10 if eta_text else 0),
-                18 if eta_text else 22,
+                progress_center_y,
+                progress_font_size,
                 self.TEXT,
                 bold=True,
                 anchor="center",
@@ -3503,7 +3505,7 @@ class GtkOSD:
                 cr,
                 eta_text,
                 label_x,
-                label_y + 13,
+                label_y + 14,
                 9,
                 self.TEXT,
                 anchor="center",
