@@ -168,13 +168,8 @@ def find_slicer_token() -> str | None:
 
 
 _GTK_CSS_TEMPLATE = """
-#kobra-osd, #kobra-settings, #kobra-notice, #kobra-controls,
+#kobra-osd, #kobra-settings, #kobra-notice,
 .kobra-window {
-    background-color: #111820;
-    color: #f3f5f7;
-}
-#kobra-controls .dialog-vbox,
-#kobra-controls .dialog-action-area {
     background-color: #111820;
     color: #f3f5f7;
 }
@@ -351,6 +346,34 @@ _GTK_CSS_TEMPLATE = """
     font-weight: bold;
     font-size: 11pt;
 }
+.kobra-osd-action {
+    padding: 3px 8px;
+    border-radius: 8px;
+    font-size: 9pt;
+    min-height: 28px;
+}
+.kobra-card-action {
+    background-color: #354454;
+    color: #f3f5f7;
+    border: 1px solid #526578;
+    background-image: none;
+    box-shadow: none;
+    border-radius: 7px;
+    padding: 0;
+    min-width: 22px;
+    min-height: 22px;
+    font-size: 9pt;
+    font-weight: bold;
+}
+.kobra-card-action:disabled {
+    background-color: #1a232e;
+    color: __DISABLED_TEXT__;
+    border-color: #354454;
+}
+.kobra-inline-label {
+    color: #f3f5f7;
+    font-size: 9pt;
+}
 .kobra-primary:disabled,
 .kobra-secondary:disabled,
 .kobra-warning:disabled,
@@ -488,7 +511,10 @@ class GtkSettingsDialog:
             "language": owner.args.language,
             "log_level": owner.args.log_level,
             "fullscreen": bool(owner.args.fullscreen),
-            "camera": bool(owner.args.camera),
+            "camera": bool(getattr(owner.args, "lan_camera", owner.args.camera if owner.args.mode == "lan" else False)),
+            "cloud_camera": bool(
+                getattr(owner.args, "cloud_camera", owner.args.camera if owner.args.mode == "cloud" else False)
+            ),
             "save_window_position": bool(getattr(owner.args, "save_window_position", True)),
             "camera_quality": getattr(owner.args, "camera_quality", "high"),
             "camera_timelapse_interval_seconds": str(getattr(owner.args, "camera_timelapse_interval_seconds", 10)),
@@ -830,6 +856,7 @@ class GtkSettingsDialog:
         fullscreen_check.get_style_context().add_class("kobra-check")
         camera_check = self.Gtk.CheckButton(label=self.text["camera"])
         camera_check.set_active(bool(self.owner.args.camera))
+        camera_check.set_tooltip_text(self.text["cloud_camera_session_hint"])
         camera_check.get_style_context().add_class("kobra-check")
         notifications_check = self.Gtk.CheckButton(label=self.text["notifications"])
         notifications_check.set_active(bool(self.owner.args.notifications))
@@ -1084,6 +1111,10 @@ class GtkSettingsDialog:
         actions.set_margin_end(self.G.SETTINGS_MARGIN)
         actions.set_margin_top(self.G.ACTION_TOP)
         actions.set_margin_bottom(self.G.ACTION_BOTTOM)
+        demo = self.Gtk.Button(label=UI_TEXT[self.owner.language]["demo_open"])
+        demo.get_style_context().add_class("kobra-secondary")
+        demo.connect("clicked", self.owner.open_demo)
+        actions.pack_start(demo, False, False, 0)
         cancel = self.Gtk.Button(label=self.text["cancel"])
         cancel.get_style_context().add_class("kobra-secondary")
         cancel.connect("clicked", lambda *_args: self.close())
@@ -1271,7 +1302,15 @@ class GtkSettingsDialog:
             return
         self._updating_mode = True
         try:
+            previous_mode = self._vars["mode"]
+            if previous_mode == "lan":
+                self._vars["camera"] = self._check_camera.get_active()
+            else:
+                self._vars["cloud_camera"] = self._check_camera.get_active()
             self._vars["mode"] = mode
+            if previous_mode != mode:
+                selected = self._vars["camera"] if mode == "lan" else self._vars["cloud_camera"]
+                self._check_camera.set_active(bool(selected))
             for value, button in self._mode_buttons.items():
                 button.set_active(value == mode)
             self._update_mode_inner()
@@ -1297,9 +1336,8 @@ class GtkSettingsDialog:
             widget.set_visible(lan)
         for widget in self._cloud_visibility:
             widget.set_visible(not lan)
-        self._check_camera.set_sensitive(lan)
-        if not lan:
-            self._check_camera.set_active(False)
+        self._check_camera.set_sensitive(str(getattr(self.owner.args, "backend", "direct")) != "service")
+        self._check_camera.set_tooltip_text(self.text["cloud_camera_session_hint"] if not lan else None)
         if self._body_scroll is not None:
             self._body_scroll.set_policy(
                 self.Gtk.PolicyType.NEVER,
@@ -1537,7 +1575,10 @@ class GtkSettingsDialog:
             poll=poll,
             opacity=opacity,
             geometry=self._entries["geometry"].get_text().strip() or "520x470+20+20",
-            camera=self._check_camera.get_active() if self._vars["mode"] == "lan" else False,
+            camera=self._check_camera.get_active() if self._vars["mode"] == "lan" else bool(self._vars["camera"]),
+            cloud_camera=(
+                self._check_camera.get_active() if self._vars["mode"] == "cloud" else bool(self._vars["cloud_camera"])
+            ),
             camera_quality=self._combos["camera_quality"].get_active_id() or "high",
             fullscreen=self._check_fullscreen.get_active(),
             save_window_position=self._check_save_window_position.get_active(),
@@ -1638,7 +1679,8 @@ class GtkSettingsDialog:
             "opacity": opacity,
             "poll": poll,
             "fullscreen": self._check_fullscreen.get_active(),
-            "camera": self._check_camera.get_active() if mode == "lan" else False,
+            "camera": self._check_camera.get_active() if mode == "lan" else bool(self._vars["camera"]),
+            "cloud_camera": (self._check_camera.get_active() if mode == "cloud" else bool(self._vars["cloud_camera"])),
             "save_window_position": self._check_save_window_position.get_active(),
             "camera_quality": self._combos["camera_quality"].get_active_id() or "high",
             "camera_timelapse_interval_seconds": int(
@@ -1748,7 +1790,7 @@ class GtkOSD:
     """GTK3 frontend for the shared printer telemetry backend."""
 
     WIDTH = 520
-    COMPACT_HEIGHT = 470
+    COMPACT_HEIGHT = OSD.COMPACT_HEIGHT
     CAMERA_HEIGHT = 780
     CAMERA_STALL_SECONDS = 3.0
     FEED_ACTIVITY_SECONDS = 10.0
@@ -1893,6 +1935,7 @@ class GtkOSD:
         self.timelapse_window: Any = None
         self.spools_window: Any = None
         self._closing = False
+        self._command_in_flight = False
         self._window_position_tracking = False
         self._window_position_save_source: int | None = None
         self._pending_window_position: tuple[int, int] | None = None
@@ -2002,6 +2045,12 @@ class GtkOSD:
         self.accessible_layer = self.Gtk.Fixed()
         self.canvas.add_overlay(self.accessible_layer)
         self._accessible_controls: dict[str, Any] = {}
+        self._inline_mode: str | None = None
+        self._inline_confirmation: tuple[str, dict[str, Any]] | None = None
+        self._inline_status_message = ""
+        self._inline_status_color = "MUTED"
+        self._inline_row_signature: tuple[Any, ...] | None = None
+        self._inline_temp_value: Any = None
         self._create_accessible_controls()
         self.content_scroll = self.Gtk.ScrolledWindow()
         self.content_scroll.set_name("kobra-main-scroll")
@@ -2028,7 +2077,7 @@ class GtkOSD:
         self._install_timers()
         self._start_workers()
         self._check_low_spool_notifications(force=True)
-        type(self)._instances += 1
+        GtkOSD._instances += 1
 
     def _install_css(self) -> None:
         provider = self.Gtk.CssProvider()
@@ -2111,6 +2160,10 @@ class GtkOSD:
         self.GLib.timeout_add(1000, self._tick_draw)
         self.GLib.timeout_add(1500, self._keep_on_top)
 
+    def _clock(self) -> float:
+        """Use one clock for freshness and motion; demos override it locally."""
+        return time.monotonic()
+
     def _snapshot_is_fresh(self, now: float | None = None) -> bool:
         received_at = getattr(self, "_last_snapshot_at", None)
         if received_at is None or not getattr(getattr(self, "snapshot", None), "connected", False):
@@ -2120,7 +2173,7 @@ class GtkOSD:
         except (AttributeError, TypeError, ValueError):
             poll_interval = 5.0
         stale_after = max(10.0, poll_interval * 2)
-        current_time = time.monotonic() if now is None else now
+        current_time = self._clock() if now is None else now
         return current_time - received_at <= stale_after
 
     def _activity_snapshot_is_terminal(self) -> bool:
@@ -2172,7 +2225,7 @@ class GtkOSD:
     def _fresh_feed_event_phase(self, now: float | None = None) -> str:
         snapshot = getattr(self, "snapshot", None)
         event = getattr(snapshot, "last_event", None)
-        current_time = time.monotonic() if now is None else now
+        current_time = self._clock() if now is None else now
         if (
             event is None
             or event.received_at <= 0
@@ -2238,7 +2291,7 @@ class GtkOSD:
             getattr(snapshot, "error_code", None),
             getattr(snapshot, "error_message", ""),
         )
-        current_time = time.monotonic() if now is None else now
+        current_time = self._clock() if now is None else now
         if signature != getattr(self, "_visual_phase_signature", None):
             self._visual_phase_signature = signature
             self._visual_phase_started_at = current_time
@@ -2304,7 +2357,7 @@ class GtkOSD:
         center_x, center_y = x, y
         enabled = self._animations_enabled()
         elapsed = self._visual_phase_elapsed(phase)
-        cycle = time.monotonic() if enabled else 0.0
+        cycle = self._clock() if enabled else 0.0
         color = self.GREEN if phase in {"printing", "finished"} else self.AMBER
         if phase == "failed":
             color = self.RED
@@ -2500,7 +2553,7 @@ class GtkOSD:
     def _draw_thermal_activity_icon(self, cr: Any, x: float, y: float, direction: str) -> None:
         """Show moving heat waves while a fresh heater target is changing."""
         active = self._animations_enabled()
-        phase = time.monotonic() * math.tau / 1.8 if active else 0.0
+        phase = self._clock() * math.tau / 1.8 if active else 0.0
         flow = -1 if direction == "heating" else 1
         color = self.AMBER if direction == "heating" else self.ACCENT
         cr.save()
@@ -2560,7 +2613,7 @@ class GtkOSD:
         started_at = event.received_at if event is not None else 0.0
         if phase == "flow_calibration":
             started_at = getattr(self, "_last_snapshot_at", None) or started_at
-        current_time = time.monotonic() if now is None else now
+        current_time = self._clock() if now is None else now
         elapsed = max(0.0, current_time - started_at)
         speed = self.ACTIVITY_DASH_SPEED * (0.4 if phase == "flow_calibration" else 1.0)
         direction = -1 if phase == "unfeeding" else 1
@@ -2571,10 +2624,10 @@ class GtkOSD:
             return False
         if self.timelapse_manager is not None:
             self.timelapse_manager.tick()
-            self._update_accessible_controls()
+        self._update_accessible_controls()
         self._eta_display = self._eta_estimator.estimate(
             self.snapshot,
-            now=time.monotonic(),
+            now=self._clock(),
             fresh=self._snapshot_is_fresh(),
             poll_interval=getattr(self.args, "poll", 15),
         )
@@ -2594,7 +2647,7 @@ class GtkOSD:
         snapshot = self.snapshot
         if snapshot.connected and self._last_snapshot_at is not None:
             stale_after = max(10.0, float(self.args.poll) * 2)
-            if time.monotonic() - self._last_snapshot_at <= stale_after:
+            if self._clock() - self._last_snapshot_at <= stale_after:
                 phase = (snapshot.phase or "").strip().lower().replace("-", "_").replace(" ", "_")
                 if not phase:
                     for raw_phase in (snapshot.raw_phase, snapshot.raw_status):
@@ -2654,7 +2707,6 @@ class GtkOSD:
 
     def _create_accessible_controls(self) -> None:
         controls = (
-            ("controls", self.labels["controls_hint"], self.G.CONTROLS_HIT, self.open_controls),
             ("history", self.labels["history_hint"], self.G.HISTORY_HIT, self.open_history),
             ("settings", self.labels["settings_hint"], self.G.SETTINGS_HIT, self.open_settings),
             ("details", self.labels["details_hint"], self.G.STATUS, self.open_details),
@@ -2662,6 +2714,24 @@ class GtkOSD:
         )
         for key, label, rect, callback in controls:
             self._add_accessible_control(key, label, rect, callback)
+        self._inline_action_box = self.Gtk.Box(orientation=self.Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._inline_action_box.set_size_request(self.G.ACTIONS.width, self.G.ACTIONS.height)
+        self.accessible_layer.put(self._inline_action_box, self.G.ACTIONS.x, self.G.ACTIONS.y)
+        self._inline_card_buttons: dict[str, Any] = {}
+        for key, label_key, rect, symbol, mode in (
+            ("nozzle", "control_edit_nozzle", self.G.NOZZLE_EDIT_HIT, "±", "temperature:nozzle"),
+            ("bed", "control_edit_bed", self.G.BED_EDIT_HIT, "±", "temperature:bed"),
+            ("speed", "control_edit_speed", self.G.SPEED_EDIT_HIT, "▾", "speed"),
+        ):
+            button = self.Gtk.Button(label=symbol)
+            button.set_name(f"kobra-inline-edit-{key}")
+            button.get_style_context().add_class("kobra-card-action")
+            button.set_tooltip_text(self.labels[label_key])
+            button.get_accessible().set_name(self.labels[label_key])
+            button.set_size_request(rect.width, rect.height)
+            button.connect("clicked", self._open_inline_editor, mode)
+            self.accessible_layer.put(button, rect.x, rect.y)
+            self._inline_card_buttons[key] = button
         camera_rect = GridRect(self.G.CONTENT_X, self.G.CAMERA_HINT_Y, 200, 20)
         self._camera_accessible_button = self._add_accessible_control(
             "camera", self.labels["camera_hide"], camera_rect, lambda *_args: self._toggle_camera_visibility()
@@ -2679,18 +2749,12 @@ class GtkOSD:
             lambda *_args: self.open_timelapse_library(),
         )
         self._accessible_focus_order = [
-            self._accessible_controls[key]
-            for key in (
-                "controls",
-                "history",
-                "settings",
-                "details",
-                "close",
-                "camera",
-                "timelapse",
-                "timelapse-files",
-            )
+            self._accessible_controls[key] for key in ("history", "settings", "details", "close")
         ]
+        self._accessible_focus_order.extend(self._inline_card_buttons.values())
+        self._accessible_focus_order.extend(
+            (self._camera_accessible_button, self._timelapse_accessible_button, self._timelapse_files_accessible_button)
+        )
         self._update_accessible_controls()
 
     def _add_accessible_control(self, key: str, label: str, rect: GridRect, callback: Callable[..., Any]) -> Any:
@@ -2707,10 +2771,9 @@ class GtkOSD:
         return button
 
     def _position_accessible_controls(self) -> None:
-        _ace, _panel, _camera, camera_hint_y, _height = self._display_layout()
+        ace, _panel, _camera, camera_hint_y, _height = self._display_layout()
         self.accessible_layer.set_size_request(self.WIDTH, self._area_height)
         for key, rect in (
-            ("controls", self.G.CONTROLS_HIT),
             ("history", self.G.HISTORY_HIT),
             ("settings", self.G.SETTINGS_HIT),
             ("details", self.G.STATUS),
@@ -2722,10 +2785,20 @@ class GtkOSD:
             button = self._accessible_controls[key]
             button.set_size_request(rect.width, rect.height)
             self.accessible_layer.move(button, rect.x, rect.y)
+        actions, _status = self._inline_control_rects(ace)
+        self._inline_action_box.set_size_request(actions.width, actions.height)
+        self.accessible_layer.move(self._inline_action_box, actions.x, actions.y)
+        for key, rect in (
+            ("nozzle", self.G.NOZZLE_EDIT_HIT),
+            ("bed", self.G.BED_EDIT_HIT),
+            ("speed", self.G.SPEED_EDIT_HIT),
+        ):
+            button = self._inline_card_buttons[key]
+            button.set_size_request(rect.width, rect.height)
+            self.accessible_layer.move(button, rect.x, rect.y)
 
     def _update_accessible_controls(self) -> None:
         for key, label_key in (
-            ("controls", "controls_hint"),
             ("history", "history_hint"),
             ("settings", "settings_hint"),
             ("details", "details_hint"),
@@ -2735,6 +2808,25 @@ class GtkOSD:
             label = self.labels["hide_osd_hint"] if key == "close" and self._fleet_managed else self.labels[label_key]
             button.set_tooltip_text(label)
             button.get_accessible().set_name(label)
+        connection_available = self._can_send_printer_command()
+        speed_available = (
+            connection_available and self._control_print_state(self.snapshot) == "printing" and self._task_id_known()
+        )
+        for key, label_key in (
+            ("nozzle", "control_edit_nozzle"),
+            ("bed", "control_edit_bed"),
+            ("speed", "control_edit_speed"),
+        ):
+            button = self._inline_card_buttons[key]
+            label = self.labels[label_key]
+            button.set_tooltip_text(
+                label
+                if (speed_available if key == "speed" else connection_available)
+                else self._control_unavailable_message()
+            )
+            button.get_accessible().set_name(label)
+            button.set_sensitive(speed_available if key == "speed" else connection_available)
+        self._refresh_inline_action_row()
         camera_label = self.labels["camera_hide" if self._camera_visible else "camera_show"]
         self._camera_accessible_button.set_tooltip_text(camera_label)
         self._camera_accessible_button.get_accessible().set_name(camera_label)
@@ -2755,6 +2847,494 @@ class GtkOSD:
             button.get_accessible().set_name(accessible_label)
             button.set_no_show_all(not timelapse_available)
             button.set_visible(timelapse_available)
+        dynamic_buttons = list(self._inline_action_box.get_children())
+        self._accessible_focus_order = [
+            *dynamic_buttons,
+            *self._inline_card_buttons.values(),
+            *[self._accessible_controls[key] for key in ("history", "settings", "details", "close")],
+            *(
+                [
+                    self._camera_accessible_button,
+                    self._timelapse_accessible_button,
+                    self._timelapse_files_accessible_button,
+                ]
+                if timelapse_available or camera_visible
+                else []
+            ),
+        ]
+
+    def _inline_control_rects(self, ace: GridRect | None = None) -> tuple[GridRect, GridRect]:
+        if ace is None:
+            ace = self._display_layout()[0]
+        action_y = max(self.G.ACTIONS.y, ace.bottom + self.G.CARD_GAP)
+        actions = GridRect(self.G.ACTIONS.x, action_y, self.G.ACTIONS.width, self.G.ACTIONS.height)
+        status = GridRect(
+            self.G.ACTION_STATUS.x,
+            action_y + (self.G.ACTION_STATUS.y - self.G.ACTIONS.y),
+            self.G.ACTION_STATUS.width,
+            self.G.ACTION_STATUS.height,
+        )
+        return actions, status
+
+    @staticmethod
+    def _control_print_state(snapshot: Any) -> str:
+        """Return only a printer state that is explicit enough to gate commands."""
+
+        def normalize(value: Any) -> str:
+            return str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+
+        phase_values = tuple(normalize(getattr(snapshot, name, "")) for name in ("phase", "raw_phase", "raw_status"))
+        status_value = normalize(getattr(snapshot, "status", ""))
+        if status_value in {"ошибка", "ошибка_печати", "error", "failed", "failure"} or any(
+            value in {"failed", "failure", "error", "errored"} for value in phase_values
+        ):
+            return "failed"
+        known = {
+            "printing": "printing",
+            "print": "printing",
+            "Печать".lower(): "printing",
+            "paused": "paused",
+            "pause": "paused",
+            "пауза": "paused",
+            "finished": "finished",
+            "completed": "finished",
+            "complete": "finished",
+            "завершено": "finished",
+            "cancelled": "cancelled",
+            "canceled": "cancelled",
+            "отменено": "cancelled",
+        }
+        reported = {known[value] for value in phase_values if value in known}
+        if len(reported) == 1:
+            state = next(iter(reported))
+            if state == "printing" and (
+                getattr(snapshot, "error_message", "") or getattr(snapshot, "error_code", None) is not None
+            ):
+                return "printing_error"
+            return state
+        if len(reported) > 1:
+            return "unknown"
+        # A localized visible status is a sufficient fallback only when the
+        # protocol phase fields are genuinely absent, never when they disagree.
+        if not any(phase_values):
+            state = known.get(status_value, "unknown")
+            if state == "printing" and (
+                getattr(snapshot, "error_message", "") or getattr(snapshot, "error_code", None) is not None
+            ):
+                return "printing_error"
+            if state == "unknown" and (
+                getattr(snapshot, "error_message", "") or getattr(snapshot, "error_code", None) is not None
+            ):
+                return "failed"
+            return state
+        if getattr(snapshot, "error_message", "") or getattr(snapshot, "error_code", None) is not None:
+            return "failed"
+        return "unknown"
+
+    def _task_id_known(self) -> bool:
+        return str(getattr(self.snapshot, "task_id", "") or "").strip() not in {"", "—", "-"}
+
+    def _can_send_printer_command(self) -> bool:
+        if self._command_in_flight or not self._snapshot_is_fresh():
+            return False
+        monitor = self._monitor
+        if monitor is None:
+            return False
+        if getattr(self.args, "mode", "lan") == "cloud":
+            return bool(getattr(monitor, "controls_available", False) and self.snapshot.connected)
+        if str(getattr(self.args, "backend", "direct")) == "service":
+            return bool(getattr(monitor, "controls_available", False) and self.snapshot.connected)
+        client = getattr(monitor, "_client", None)
+        return bool(client is not None and getattr(client, "is_connected", False))
+
+    def _control_unavailable_message(self) -> str:
+        if not self._snapshot_is_fresh():
+            return self.labels["control_unavailable"]
+        monitor = self._monitor
+        if (
+            getattr(self.args, "mode", "lan") == "lan"
+            and str(getattr(self.args, "backend", "direct")) == "service"
+            and not bool(getattr(monitor, "controls_available", False))
+        ):
+            return self.labels["control_service_unavailable"]
+        return self.labels["control_unavailable"]
+
+    def _active_ace_feed_target(self) -> dict[str, int] | None:
+        if not self._snapshot_is_fresh():
+            return None
+        activities = [
+            (box, slot_index)
+            for box, phase, slot_index in self._fresh_ace_box_activities()
+            if phase == "feeding" and getattr(box, "box_id", None) is not None
+        ]
+        if len(activities) == 1:
+            box, slot_index = activities[0]
+        elif activities:
+            return None
+        else:
+            event = getattr(self.snapshot, "last_event", None)
+            if event is None or self._fresh_feed_event_phase() != "feeding":
+                return None
+            source = str(getattr(event, "feed_source", "") or "").strip().lower().replace("-", "_")
+            box = self._feed_event_ace_box(event, source)
+            try:
+                slot_index = int(getattr(event, "feed_slot", None))
+            except (TypeError, ValueError, OverflowError):
+                return None
+            if box is None or not 0 <= slot_index < 4:
+                return None
+        if getattr(box, "box_id", None) is None:
+            return None
+        try:
+            return {"box_id": int(box.box_id), "slot_index": int(slot_index)}
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+    def _light_toggle_action(self) -> str | None:
+        state = str(getattr(self.snapshot, "light", "") or "").strip().lower()
+        if state.startswith("on"):
+            return "light_off"
+        if state.startswith("off"):
+            return "light_on"
+        return None
+
+    def _speed_mode_supported(self, mode: int) -> bool:
+        if getattr(self.args, "mode", "lan") != "cloud":
+            return mode in {1, 2, 3}
+        monitor = self._monitor
+        try:
+            return bool(monitor and monitor.supports_speed_mode(mode))
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            return False
+
+    def _inline_action_specs(self) -> list[dict[str, Any]]:
+        def action(key: str, label_key: str, style: str, enabled: bool = True) -> dict[str, Any]:
+            return {"key": key, "label": self.labels[label_key], "style": style, "enabled": enabled}
+
+        if self._inline_confirmation is not None:
+            command, _options = self._inline_confirmation
+            label_key = {
+                "stop": "control_stop_short",
+                "ace_finish": "control_finish_ace",
+                "set_nozzle_temp": "control_apply",
+                "set_bed_temp": "control_apply",
+            }[command]
+            return [
+                action("cancel", "control_cancel", "kobra-secondary"),
+                action("confirm", label_key, "kobra-danger" if command == "stop" else "kobra-warning"),
+            ]
+
+        if self._inline_mode == "speed":
+            labels = ((1, "silent"), (2, "standard"), (3, "sport"))
+            specs = [
+                action(
+                    f"speed-mode-{mode}",
+                    label_key,
+                    "kobra-primary" if self.snapshot.speed_mode_raw == mode else "kobra-secondary",
+                    self._can_send_printer_command()
+                    and self._control_print_state(self.snapshot) == "printing"
+                    and self._task_id_known()
+                    and self._speed_mode_supported(mode),
+                )
+                for mode, label_key in labels
+            ]
+            specs.append(action("cancel", "control_cancel", "kobra-secondary"))
+            return specs
+
+        if self._inline_mode is not None:
+            return []
+
+        available = self._can_send_printer_command()
+        fresh = self._snapshot_is_fresh()
+        state = self._control_print_state(self.snapshot)
+        specs: list[dict[str, Any]] = []
+        if not fresh:
+            specs.extend(
+                (
+                    action("settings", "action_connection", "kobra-secondary"),
+                    action("details", "action_details", "kobra-secondary"),
+                )
+            )
+        elif state == "failed":
+            specs.append(action("details", "action_details", "kobra-secondary"))
+        elif state in {"printing", "printing_error"}:
+            specs.extend(
+                (
+                    action("pause", "control_pause", "kobra-primary", available),
+                    action("stop", "control_stop_short", "kobra-danger", available),
+                )
+            )
+            if state == "printing_error":
+                specs.append(action("details", "action_details", "kobra-secondary"))
+        elif state == "paused":
+            specs.extend(
+                (
+                    action("resume", "control_resume", "kobra-primary", available),
+                    action("stop", "control_stop_short", "kobra-danger", available),
+                )
+            )
+        elif self._active_ace_feed_target() is not None:
+            specs.append(action("ace_finish", "control_finish_ace", "kobra-warning", available))
+        else:
+            specs.append(action("details", "action_details", "kobra-secondary"))
+
+        light_action = self._light_toggle_action() if fresh and available else None
+        if light_action is not None and len(specs) < 3:
+            label_key = "control_light_off" if light_action == "light_off" else "control_light_on"
+            specs.append(action("light-toggle", label_key, "kobra-secondary", True))
+        if not specs:
+            specs.append(action("none", "control_no_actions", "kobra-secondary", False))
+        return specs
+
+    def _on_inline_action(self, _button: Any, key: str) -> None:
+        if key == "none":
+            return
+        if key == "details":
+            self.open_details()
+            return
+        if key == "settings":
+            self.open_settings()
+            return
+        if key == "cancel":
+            self._inline_confirmation = None
+            self._inline_mode = None
+            self._inline_status_message = ""
+            self._inline_row_signature = None
+            self._update_accessible_controls()
+            self.area.queue_draw()
+            return
+        if key == "confirm":
+            self._confirm_inline_command()
+            return
+        if key.startswith("speed-mode-"):
+            self._send_inline_command("set_speed_mode", {"speed_mode": int(key.rsplit("-", 1)[1])})
+            return
+        if key == "pause" or key == "resume" or key == "light-toggle":
+            action = self._light_toggle_action() if key == "light-toggle" else key
+            if action is not None:
+                self._send_inline_command(action, {})
+            return
+        if key in {"stop", "ace_finish"}:
+            options = self._active_ace_feed_target() or {} if key == "ace_finish" else {}
+            self._request_inline_confirmation(key, options)
+
+    def _open_inline_editor(self, _button: Any, mode: str) -> None:
+        if not self._can_send_printer_command():
+            self._set_inline_status(self.labels["control_unavailable"], "RED")
+            return
+        if mode == "speed" and (self._control_print_state(self.snapshot) != "printing" or not self._task_id_known()):
+            self._set_inline_status(self.labels["control_unavailable"], "RED")
+            return
+        self._inline_mode = mode
+        self._inline_confirmation = None
+        self._inline_status_message = ""
+        self._inline_row_signature = None
+        self._update_accessible_controls()
+        self.area.queue_draw()
+
+    def _build_inline_temperature_editor(self) -> None:
+        mode = self._inline_mode or "temperature:nozzle"
+        heater = mode.split(":", 1)[1]
+        nozzle = heater == "nozzle"
+        title_key = "control_nozzle_short" if nozzle else "control_bed_short"
+        target = self.snapshot.nozzle_target if nozzle else self.snapshot.bed_target
+        match = re.search(r"-?\d+(?:\.\d+)?", str(target or ""))
+        initial = float(match.group()) if match else 0.0
+        upper = 300 if nozzle else 110
+        title = self.Gtk.Label(label=self.labels[title_key])
+        title.get_style_context().add_class("kobra-inline-label")
+        self._inline_action_box.pack_start(title, False, False, 0)
+        value = self.Gtk.SpinButton.new_with_range(0, upper, 1)
+        value.set_numeric(True)
+        value.set_digits(0)
+        value.set_value(min(upper, max(0, initial)))
+        value.set_width_chars(4)
+        value.set_tooltip_text(self.labels["control_confirm_temperature"])
+        value.get_accessible().set_name(self.labels["control_nozzle_target" if nozzle else "control_bed_target"])
+        value.get_style_context().add_class("kobra-entry")
+        self._inline_temp_value = value
+        self._inline_action_box.pack_start(value, False, False, 0)
+        unit = self.Gtk.Label(label="°C")
+        unit.get_style_context().add_class("kobra-inline-label")
+        self._inline_action_box.pack_start(unit, False, False, 0)
+        apply = self.Gtk.Button(label=self.labels["control_apply"])
+        apply.get_style_context().add_class("kobra-osd-action")
+        apply.get_style_context().add_class("kobra-warning")
+        apply.connect("clicked", self._apply_inline_temperature)
+        self._inline_action_box.pack_start(apply, True, True, 0)
+        cancel = self.Gtk.Button(label=self.labels["control_cancel"])
+        cancel.get_style_context().add_class("kobra-osd-action")
+        cancel.get_style_context().add_class("kobra-secondary")
+        cancel.connect("clicked", self._on_inline_action, "cancel")
+        self._inline_action_box.pack_start(cancel, True, True, 0)
+        self._inline_action_box.show_all()
+
+    def _apply_inline_temperature(self, _button: Any) -> None:
+        if self._inline_temp_value is None:
+            return
+        heater = (self._inline_mode or "temperature:nozzle").split(":", 1)[1]
+        action = "set_nozzle_temp" if heater == "nozzle" else "set_bed_temp"
+        self._request_inline_confirmation(action, {"target_temp": self._inline_temp_value.get_value_as_int()})
+
+    def _request_inline_confirmation(self, action: str, options: dict[str, Any]) -> None:
+        if not self._inline_command_allowed(action, options):
+            self._set_inline_status(self.labels["control_unavailable"], "RED")
+            self._inline_mode = None
+            self._inline_confirmation = None
+            self._inline_row_signature = None
+        else:
+            self._inline_confirmation = (action, options)
+            self._inline_mode = "confirm"
+            prompt_key = {
+                "stop": "control_confirm_stop",
+                "ace_finish": "control_confirm_finish",
+                "set_nozzle_temp": "control_confirm_temperature_inline",
+                "set_bed_temp": "control_confirm_temperature_inline",
+            }[action]
+            self._set_inline_status(self.labels[prompt_key], "AMBER")
+            self._inline_row_signature = None
+        self._update_accessible_controls()
+        self.area.queue_draw()
+
+    def _confirm_inline_command(self) -> None:
+        pending = self._inline_confirmation
+        self._inline_confirmation = None
+        self._inline_mode = None
+        self._inline_row_signature = None
+        if pending is None:
+            return
+        action, options = pending
+        self._send_inline_command(action, options)
+
+    def _inline_command_allowed(self, action: str, options: dict[str, Any]) -> bool:
+        if not self._can_send_printer_command():
+            return False
+        state = self._control_print_state(self.snapshot)
+        if action == "pause":
+            return state in {"printing", "printing_error"}
+        if action == "resume":
+            return state == "paused"
+        if action == "stop":
+            return state in {"printing", "printing_error", "paused"}
+        if action == "ace_finish":
+            return options == self._active_ace_feed_target()
+        if action in {"light_on", "light_off"}:
+            return action == self._light_toggle_action()
+        if action in {"set_nozzle_temp", "set_bed_temp"}:
+            try:
+                maximum = 300 if action == "set_nozzle_temp" else 110
+                return 0 <= int(options.get("target_temp", -1)) <= maximum
+            except (TypeError, ValueError, OverflowError):
+                return False
+        if action == "set_speed_mode":
+            try:
+                mode = int(options.get("speed_mode", 0))
+            except (TypeError, ValueError, OverflowError):
+                return False
+            return bool(state == "printing" and self._task_id_known() and self._speed_mode_supported(mode))
+        return False
+
+    def _send_inline_command(self, action: str, options: dict[str, Any]) -> None:
+        if self._command_in_flight:
+            return
+        if not self._inline_command_allowed(action, options):
+            self._set_inline_status(self.labels["control_unavailable"], "RED")
+            self._inline_mode = None
+            self._inline_confirmation = None
+            self._inline_row_signature = None
+            self._update_accessible_controls()
+            self.area.queue_draw()
+            return
+        monitor = self._monitor
+        self._command_in_flight = True
+        try:
+            if monitor is None:
+                raise RuntimeError(self.labels["control_unavailable"])
+            future = monitor.command(action, **options)
+        except Exception as exc:
+            self._command_in_flight = False
+            self._set_inline_status(f"{self.labels['control_error']}: {exc}", "RED")
+            self._inline_mode = None
+            self._inline_row_signature = None
+            self._update_accessible_controls()
+            self.area.queue_draw()
+            return
+        self._set_inline_status(self.labels["control_sending"], "AMBER")
+        self._inline_mode = None
+        self._inline_row_signature = None
+        self._update_accessible_controls()
+        self.area.queue_draw()
+
+        def poll() -> bool:
+            if not future.done():
+                return not self._closing
+            try:
+                future.result()
+                self._set_inline_status(self.labels["control_sent"], "GREEN")
+            except Exception as exc:
+                self._set_inline_status(f"{self.labels['control_error']}: {exc}", "RED")
+            finally:
+                self._command_in_flight = False
+                self._update_accessible_controls()
+            self.area.queue_draw()
+            return False
+
+        self.GLib.timeout_add(100, poll)
+
+    def _set_inline_status(self, message: str, color: str) -> None:
+        self._inline_status_message = str(message or "")
+        self._inline_status_color = color if color in {"GREEN", "AMBER", "RED", "MUTED"} else "MUTED"
+        if hasattr(self, "area"):
+            self._update_accessible_summary()
+
+    def _refresh_inline_action_row(self) -> None:
+        if self._inline_confirmation is not None:
+            action, options = self._inline_confirmation
+            if not self._inline_command_allowed(action, options):
+                self._inline_confirmation = None
+                self._inline_mode = None
+                self._inline_status_message = self.labels["control_unavailable"]
+                self._inline_status_color = "RED"
+                self._inline_row_signature = None
+        if self._inline_confirmation is None and self._inline_mode is not None:
+            if not self._can_send_printer_command() or (
+                self._inline_mode == "speed"
+                and (self._control_print_state(self.snapshot) != "printing" or not self._task_id_known())
+            ):
+                self._inline_mode = None
+                self._inline_temp_value = None
+                self._inline_status_message = self.labels["control_unavailable"]
+                self._inline_status_color = "RED"
+                self._inline_row_signature = None
+        if self._inline_mode and self._inline_mode.startswith("temperature:"):
+            signature = (self._inline_mode, self._snapshot_is_fresh())
+            if signature == self._inline_row_signature:
+                return
+            for child in self._inline_action_box.get_children():
+                self._inline_action_box.remove(child)
+            self._build_inline_temperature_editor()
+            self._inline_row_signature = signature
+            return
+        specs = self._inline_action_specs()
+        signature = tuple((item["key"], item["label"], item["style"], item["enabled"]) for item in specs)
+        if signature == self._inline_row_signature:
+            return
+        for child in self._inline_action_box.get_children():
+            self._inline_action_box.remove(child)
+        for spec in specs:
+            button = self.Gtk.Button(label=spec["label"])
+            button.set_name(f"kobra-inline-action-{spec['key']}")
+            button.get_style_context().add_class("kobra-osd-action")
+            button.get_style_context().add_class(spec["style"])
+            button.set_tooltip_text(spec["label"])
+            button.get_accessible().set_name(spec["label"])
+            button.set_hexpand(True)
+            button.set_size_request(-1, self.G.ACTIONS.height)
+            button.set_sensitive(spec["enabled"])
+            button.connect("clicked", self._on_inline_action, spec["key"])
+            self._inline_action_box.pack_start(button, True, True, 0)
+        self._inline_action_box.show_all()
+        self._inline_row_signature = signature
 
     def _timelapse_label(self, status: Any) -> str:
         state = str(getattr(status, "state", "idle"))
@@ -2804,6 +3384,8 @@ class GtkOSD:
             parts.append(pause_reason)
         if self._critical_telemetry_stale():
             parts.append(self.labels["telemetry_partial_stale"])
+        if self._inline_status_message:
+            parts.append(self._inline_status_message)
         if self._camera_stream_stalled():
             parts.append(self.labels["camera_stalled"])
         ace_activity = self._feed_activity() or self._calibration_spool_activity()
@@ -2920,7 +3502,10 @@ class GtkOSD:
         if (unit_count or path_available) and ace_activity:
             ace_height += 20
         ace = GridRect(self.G.ACE.x, self.G.ACE.y, self.G.ACE.width, ace_height)
-        hint_y = max(self.G.CAMERA_HINT_Y, ace.bottom + self.G.CAMERA_SECTION_GAP)
+        action_y = max(self.G.ACTIONS.y, ace.bottom + self.G.CARD_GAP)
+        action_status_bottom = action_y + (self.G.ACTION_STATUS.y - self.G.ACTIONS.y) + self.G.ACTION_STATUS.height
+        panel_bottom = max(self.G.PANEL.bottom, action_status_bottom + self.G.CARD_GAP // 2)
+        hint_y = max(self.G.CAMERA_HINT_Y, panel_bottom + self.G.CAMERA_SECTION_GAP)
         camera_visible = bool(self.args.camera and self._camera_visible)
         camera = GridRect(
             self.G.CAMERA.x,
@@ -2936,13 +3521,12 @@ class GtkOSD:
         elif self.args.camera:
             height = max(self.COMPACT_HEIGHT, hint_y + 20 + self.G.OUTER * 2)
         else:
-            panel_bottom = max(self.G.PANEL.bottom, ace.bottom + self.G.CARD_GAP)
             height = max(self.COMPACT_HEIGHT, panel_bottom + self.G.OUTER)
         panel = GridRect(
             self.G.PANEL.x,
             self.G.PANEL.y,
             self.G.PANEL.width,
-            height - self.G.OUTER * 2,
+            max(self.G.PANEL.height, height - self.G.OUTER * 2),
         )
         return ace, panel, camera, hint_y, height
 
@@ -3053,9 +3637,20 @@ class GtkOSD:
                 )
             connected = bool(snapshot.connected)
             previous_connection_state = getattr(self, "_notification_connection_state", None)
+            initial_connection = connected and previous_connection_state is not True
             self._notification_connection_state = connected
             notifications_enabled = bool(getattr(self.args, "notifications", False))
             any_notifications_enabled = notifications_enabled or bool(getattr(self.args, "ntfy_enabled", False))
+            notification_phases = {"printing", "paused", "finished", "cancelled", "failed"}
+            snapshot_baseline = False
+            current_phase = ""
+            if initial_connection:
+                current_phase = (snapshot.phase or snapshot.raw_phase or "").strip().lower()
+                current_phase = current_phase.replace("-", "_").replace(" ", "_")
+                if current_phase in notification_phases:
+                    current_job_id = snapshot.task_id if snapshot.task_id != "—" else snapshot.job
+                    self._last_notified_event = (current_job_id, current_phase)
+                    snapshot_baseline = True
             if connected:
                 if previous_connection_state is not None and not previous_connection_state:
                     phase = "connection_restored" if self._notification_ever_connected else "connected"
@@ -3083,13 +3678,12 @@ class GtkOSD:
                     event.phase or event.job_state.lower(),
                 )
                 phase = event.phase or event.job_state.lower()
-                if signature != self._last_notified_event and phase in {
-                    "printing",
-                    "paused",
-                    "finished",
-                    "cancelled",
-                    "failed",
-                }:
+                if initial_connection and phase in notification_phases:
+                    # The first connected snapshot is a baseline. The printer may
+                    # have started this job before the OSD subscribed to reports.
+                    if not snapshot_baseline:
+                        self._last_notified_event = signature
+                elif signature != self._last_notified_event and phase in notification_phases:
                     previous_phase = self._last_notified_event[1] if self._last_notified_event else ""
                     self._last_notified_event = signature
                     notification_phase = "resumed" if phase == "printing" and previous_phase == "paused" else phase
@@ -3229,7 +3823,8 @@ class GtkOSD:
                         LOGGER.warning("Cannot refresh service-owned print history: %s", type(exc).__name__)
             self._set_printer_icon(latest)
             self._sync_display_size()
-            sample_time = time.monotonic()
+            self._update_accessible_controls()
+            sample_time = self._clock()
             if self._last_live_sample_at is None or sample_time - self._last_live_sample_at >= 10:
                 self._live_samples.append(
                     (
@@ -3310,12 +3905,12 @@ class GtkOSD:
                         (self.G.CAMERA.width - display_width) // 2,
                         (self.G.CAMERA.height - display_height) // 2,
                     )
-                    self._camera_frame_times.append(time.monotonic())
+                    self._camera_frame_times.append(self._clock())
             except Exception as exc:
                 if self._session is not None:
                     self._session.record_camera_error()
                 LOGGER.debug("Cannot decode camera frame: %s", exc)
-        badge_refresh_time = time.monotonic()
+        badge_refresh_time = self._clock()
         if (
             self.args.camera
             and self._camera_resolution is not None
@@ -3389,7 +3984,7 @@ class GtkOSD:
         if not getattr(self.args, "notifications", False) and not getattr(self.args, "ntfy_enabled", False):
             engine.clear_conditions()
             return
-        now = time.monotonic()
+        now = self._clock()
         received_at = getattr(self, "_last_snapshot_at", None)
         stale_age = None if received_at is None else max(0.0, now - received_at)
         policy = alert_policy(self.args)
@@ -3425,7 +4020,7 @@ class GtkOSD:
     def _check_low_spool_notifications(self, *, force: bool = False) -> None:
         if self._closing or not getattr(self.args, "notifications", False):
             return
-        checked_at = time.monotonic()
+        checked_at = self._clock()
         if not force and self._last_low_spool_check_at is not None and checked_at - self._last_low_spool_check_at < 30:
             return
         self._last_low_spool_check_at = checked_at
@@ -3476,7 +4071,7 @@ class GtkOSD:
         if self._closing or not getattr(self.args, "notifications", False):
             self._maintenance_notified.clear()
             return
-        checked_at = time.monotonic()
+        checked_at = self._clock()
         if (
             not force
             and self._last_maintenance_check_at is not None
@@ -3512,7 +4107,7 @@ class GtkOSD:
             return
         if not getattr(self.args, "fleet_primary", True):
             return
-        checked_at = time.monotonic()
+        checked_at = self._clock()
         if (
             not force
             and self._last_drying_reminder_check_at is not None
@@ -3552,7 +4147,7 @@ class GtkOSD:
         return float(match.group()) if match else None
 
     def _live_chart_summaries(self) -> tuple[str, str]:
-        window_start = time.monotonic() - 40 * 60
+        window_start = self._clock() - 40 * 60
         samples = tuple(sample for sample in self._live_samples if sample[0] >= window_start)
         missing = self.labels["live_summary_missing"]
         temperature_rows = []
@@ -3608,7 +4203,7 @@ class GtkOSD:
         cr.fill()
         samples = tuple(self._live_samples)
         window_seconds = 40 * 60
-        now = time.monotonic()
+        now = self._clock()
         window_start = now - window_seconds
         samples = tuple(sample for sample in samples if sample[0] >= window_start)
 
@@ -3961,7 +4556,7 @@ class GtkOSD:
 
     def _draw_nozzle_activity(self, cr: Any, x: float, y: float) -> None:
         """Pulse a small nozzle mark while a fresh purge event is active."""
-        pulse = 0.5 + 0.5 * math.sin(time.monotonic() * math.tau / 1.4) if self._animations_enabled() else 0.5
+        pulse = 0.5 + 0.5 * math.sin(self._clock() * math.tau / 1.4) if self._animations_enabled() else 0.5
         cr.save()
         self._set_source(cr, self.AMBER)
         cr.set_line_width(1.3)
@@ -3979,7 +4574,7 @@ class GtkOSD:
 
     def _draw_ace_drying_icon(self, cr: Any, x: float, y: float) -> None:
         """Draw restrained rising heat waves for an ACE drying cycle."""
-        phase = time.monotonic() * math.tau / 2.2 if self._animations_enabled() else 0.0
+        phase = self._clock() * math.tau / 2.2 if self._animations_enabled() else 0.0
         cr.save()
         self._set_source(cr, self.AMBER)
         cr.set_line_width(1.1)
@@ -4349,7 +4944,7 @@ class GtkOSD:
         if self._last_snapshot_at is None:
             suffix = f" · {reason}" if reason else ""
             return f"{self.labels['freshness']}: —{suffix}", self.MUTED
-        now = time.monotonic()
+        now = self._clock()
         age = max(0, int(now - self._last_snapshot_at))
         suffix = "с" if self.language == "ru" else "s"
         fresh_limit = max(5, self.args.poll)
@@ -4370,11 +4965,11 @@ class GtkOSD:
         if self.snapshot.ace_details or self.snapshot.ace_boxes:
             critical_kinds.add("multiColorBox")
         stale_limit = max(10.0, float(self.args.poll) * 2)
-        current_time = time.monotonic() if now is None else now
+        current_time = self._clock() if now is None else now
         return any(kind in received and current_time - received[kind] > stale_limit for kind in critical_kinds)
 
     def _fresh_ace_box_activities(self) -> tuple[tuple[Any, str, int], ...]:
-        current_time = time.monotonic()
+        current_time = self._clock()
         activities = []
         for box in tuple(getattr(self.snapshot, "ace_details", ()) or ())[: self.G.ACE_MAX_UNITS]:
             phase = str(getattr(box, "feed_phase", "") or "")
@@ -4448,7 +5043,7 @@ class GtkOSD:
                 return " / ".join(lines)
 
         event = self.snapshot.last_event
-        if event is None or event.received_at <= 0 or time.monotonic() - event.received_at > self.FEED_ACTIVITY_SECONDS:
+        if event is None or event.received_at <= 0 or self._clock() - event.received_at > self.FEED_ACTIVITY_SECONDS:
             return ""
         phases = {"feeding", "unfeeding", "nozzle_purging"}
         source = event.feed_source.strip().lower().replace("-", "_")
@@ -4706,7 +5301,7 @@ class GtkOSD:
     def _camera_stream_stalled(self, now: float | None = None) -> bool:
         if not self.args.camera or not self._camera_frame_times:
             return False
-        current_time = time.monotonic() if now is None else now
+        current_time = self._clock() if now is None else now
         return current_time - self._camera_frame_times[-1] > self.CAMERA_STALL_SECONDS
 
     def _filament_surface(self, color: tuple[int, int, int] | None) -> str:
@@ -4742,7 +5337,6 @@ class GtkOSD:
             width=205,
         )
         self._draw_history_icon(cr, 306, self.G.HEADER_CENTER_Y)
-        self._draw_controls_icon(cr, 262, self.G.HEADER_CENTER_Y)
         self._draw_settings_icon(cr, 350, self.G.HEADER_CENTER_Y)
         self._text(cr, "×", 490, self.G.HEADER_CENTER_Y, 14, self.MUTED, anchor="center")
 
@@ -4854,16 +5448,16 @@ class GtkOSD:
                 width=rect.width - self.G.CARD_TEXT_INSET_X * 2,
             )
             if card_index == 2 and nozzle_activity_phase == "nozzle_purging":
-                self._draw_nozzle_activity(cr, rect.right - 18, rect.y + 14)
+                self._draw_nozzle_activity(cr, rect.right - 42, rect.y + 14)
             self._text(
                 cr,
                 value,
                 rect.x + self.G.CARD_TEXT_INSET_X,
                 rect.y + self.G.CARD_VALUE_TOP,
-                14,
+                12,
                 self.TEXT,
                 bold=True,
-                width=rect.width - self.G.CARD_TEXT_INSET_X * 2,
+                width=rect.width - self.G.CARD_TEXT_INSET_X * 2 - (30 if card_index in {2, 3} else 0),
             )
             if self._snapshot_is_fresh() and card_index in {2, 3}:
                 heater = "nozzle" if card_index == 2 else "bed"
@@ -4893,13 +5487,15 @@ class GtkOSD:
                 value,
                 rect.x + self.G.CARD_TEXT_INSET_X,
                 rect.y + self.G.CARD_VALUE_TOP,
-                14,
+                12,
                 self.TEXT,
                 bold=True,
-                width=rect.width - self.G.CARD_TEXT_INSET_X * 2,
+                width=(
+                    self.G.speed_value_width()
+                    if rect is self.G.BOTTOM_CARDS[2]
+                    else rect.width - self.G.CARD_TEXT_INSET_X * 2
+                ),
             )
-        speed_card = self.G.BOTTOM_CARDS[2]
-        self._draw_speed_icon(cr, speed_card.right - 15, speed_card.y + 27)
         path = snapshot.filament_path
         path_available = bool(getattr(path, "available", False))
         ace_units: list[
@@ -5164,6 +5760,27 @@ class GtkOSD:
                 bold=True,
                 width=ace.width - self.G.CARD_TEXT_INSET_X * 2,
             )
+        actions, action_status = self._inline_control_rects(ace)
+        self._rounded_box(
+            cr,
+            actions.x,
+            actions.y,
+            actions.width,
+            actions.height,
+            self.CARD,
+            radius=self.CARD_RADIUS,
+        )
+        if self._inline_status_message:
+            self._text(
+                cr,
+                self._inline_status_message,
+                action_status.x,
+                action_status.y,
+                9,
+                getattr(self, self._inline_status_color, self.MUTED),
+                width=action_status.width,
+                ellipsize_mode=self.Pango.EllipsizeMode.END,
+            )
         if self.args.camera:
             camera_error = bool(self.camera is not None and self.camera.last_error is not None)
             hint = (
@@ -5273,7 +5890,7 @@ class GtkOSD:
         return False
 
     def _camera_display_fps(self) -> int | None:
-        now = time.monotonic()
+        now = self._clock()
         recent = [sample for sample in self._camera_frame_times if now - sample <= 1.5]
         if len(recent) < 2 or recent[-1] <= recent[0]:
             return None
@@ -5294,7 +5911,7 @@ class GtkOSD:
         if not self._camera_frame_times:
             frame_state = self.labels["camera_no_frame"]
         else:
-            age = max(0, int(time.monotonic() - self._camera_frame_times[-1]))
+            age = max(0, int(self._clock() - self._camera_frame_times[-1]))
             key = "camera_frame_stale" if age > 3 else "camera_frame_recent"
             frame_state = self.labels[key].format(age=age, seconds=seconds)
         resolution = "—"
@@ -5322,9 +5939,6 @@ class GtkOSD:
         if self.G.HISTORY_HIT.contains(event.x, event.y):
             self.open_history()
             return True
-        if self.G.CONTROLS_HIT.contains(event.x, event.y):
-            self.open_controls()
-            return True
         if self.G.CLOSE_HIT.contains(event.x, event.y):
             self.close()
             return True
@@ -5346,7 +5960,6 @@ class GtkOSD:
         hand = (
             self.G.SETTINGS_HIT.contains(event.x, event.y)
             or self.G.HISTORY_HIT.contains(event.x, event.y)
-            or self.G.CONTROLS_HIT.contains(event.x, event.y)
             or self.G.CLOSE_HIT.contains(event.x, event.y)
             or self.G.STATUS.contains(event.x, event.y)
         )
@@ -5358,8 +5971,6 @@ class GtkOSD:
             if self.G.SETTINGS_HIT.contains(event.x, event.y)
             else "history_hint"
             if self.G.HISTORY_HIT.contains(event.x, event.y)
-            else "controls_hint"
-            if self.G.CONTROLS_HIT.contains(event.x, event.y)
             else "close_hint"
             if self.G.CLOSE_HIT.contains(event.x, event.y)
             else "details_hint"
@@ -5423,6 +6034,20 @@ class GtkOSD:
             return
         GtkSettingsDialog(self)
 
+    def open_demo(self, *_args: Any) -> None:
+        from gtk_demo import DemoOSD
+
+        demo = getattr(self, "_demo_window", None)
+        if demo is not None and not demo._closing:
+            demo.window.present()
+            return
+        x, y = self.window.get_position()
+        self._demo_window = DemoOSD(
+            language=self.language,
+            geometry=f"520x{self.COMPACT_HEIGHT}{x:+d}{y:+d}",
+            fleet_managed=self._fleet_managed,
+        )
+
     def open_details(self, *_args: Any) -> None:
         if self.details_window is not None:
             self.details_window.present()
@@ -5436,206 +6061,12 @@ class GtkOSD:
         GtkPrintHistory(self)
 
     def open_controls(self, *_args: Any) -> None:
-        Gtk = self.Gtk
-        dialog = Gtk.Dialog(title=self.labels["controls_title"], transient_for=self.window, flags=0)
-        dialog.set_name("kobra-controls")
-        dialog.get_style_context().add_class("kobra-window")
-        dialog.set_default_size(540, -1)
-        close_button = dialog.add_button(self.labels["control_close"], Gtk.ResponseType.CLOSE)
-        close_button.get_style_context().add_class("kobra-secondary")
-        body = dialog.get_content_area()
-        body.set_border_width(20)
-        body.set_spacing(10)
-        title = Gtk.Label(label=self.labels["controls_title"], xalign=0)
-        title.get_style_context().add_class("kobra-title")
-        body.pack_start(title, False, False, 2)
-        status = Gtk.Label(label=self.labels["controls_ready"], xalign=0)
-        status.get_style_context().add_class("kobra-muted")
-        body.pack_start(status, False, False, 8)
-
-        client = getattr(self._monitor, "_client", None) if self._monitor else None
-        if self.args.mode == "cloud":
-            connected = bool(
-                self._monitor is not None
-                and getattr(self._monitor, "controls_available", False)
-                and self.snapshot.connected
-            )
-        else:
-            connected = bool(client is not None and client.is_connected)
-        status.set_text(self.labels["controls_ready"] if connected else self.labels["control_unavailable"])
-        printing = self.snapshot.status in ("Печать", "Занят")
-        paused = self.snapshot.status == "Пауза"
-        controls: list[tuple[str, str, bool, bool]] = [
-            ("control_pause", "pause", connected and printing, False),
-            ("control_resume", "resume", connected and paused, False),
-            ("control_stop", "stop", connected and (printing or paused or self.snapshot.status == "Занят"), True),
-        ]
-        ace_target = next(
-            (
-                (box.box_id, box.loaded_slot)
-                for box in self.snapshot.ace_details
-                if box.box_id is not None and box.loaded_slot is not None
-            ),
-            None,
-        )
-        controls.append(("control_finish_ace", "ace_finish", connected and ace_target is not None, True))
-        controls.extend(
-            (("control_light_on", "light_on", connected, False), ("control_light_off", "light_off", connected, False))
-        )
-        for label_key, command, enabled, confirm in controls:
-            button = Gtk.Button(label=self.labels[label_key])
-            button.get_style_context().add_class(
-                "kobra-danger" if command == "stop" else "kobra-warning" if confirm else "kobra-secondary"
-            )
-            button.set_sensitive(enabled)
-            button.set_hexpand(True)
-            options = (
-                {"box_id": ace_target[0], "slot_index": ace_target[1]} if command == "ace_finish" and ace_target else {}
-            )
-            button.connect("clicked", self._dispatch_printer_command, command, dialog, status, confirm, options)
-            body.pack_start(button, False, False, 0)
-
-        control_grid = Gtk.Grid()
-        control_grid.set_column_spacing(0)
-        control_grid.set_row_spacing(self.G.FORM_ROW_GAP)
-        body.pack_start(control_grid, False, False, 0)
-
-        def target_value(value: str) -> float:
-            try:
-                return float(value.removesuffix("°C").strip())
-            except ValueError:
-                return 0
-
-        for row_index, (action, label_key, current, upper) in enumerate(
-            (
-                ("set_nozzle_temp", "control_nozzle_target", self.snapshot.nozzle_target, 300),
-                ("set_bed_temp", "control_bed_target", self.snapshot.bed_target, 110),
-            )
-        ):
-            target_label = Gtk.Label(label=self.labels[label_key], xalign=0)
-            target_label.get_style_context().add_class("kobra-form-label")
-            target_label.set_halign(Gtk.Align.START)
-            target_label.set_margin_end(self.G.FORM_COLUMN_GAP)
-            control_grid.attach(target_label, 0, row_index, 1, 1)
-            value = Gtk.SpinButton.new_with_range(0, upper, 1)
-            value.set_numeric(True)
-            value.get_style_context().add_class("kobra-entry")
-            value.set_value(min(upper, max(0, target_value(current))))
-            value.set_digits(0)
-            value.set_margin_end(self.G.FORM_COLUMN_GAP)
-            control_grid.attach(value, 1, row_index, 1, 1)
-            unit = Gtk.Label(label="°C")
-            unit.get_style_context().add_class("kobra-muted")
-            unit.set_margin_end(self.G.FORM_COLUMN_GAP)
-            control_grid.attach(unit, 2, row_index, 1, 1)
-            apply = Gtk.Button(label=self.labels["control_apply"])
-            apply.get_style_context().add_class("kobra-warning")
-            apply.set_sensitive(connected)
-            apply.connect("clicked", self._dispatch_printer_command, action, dialog, status, True, value)
-            control_grid.attach(apply, 3, row_index, 1, 1)
-
-        speed_row_index = 2
-        speed_label = Gtk.Label(label=self.labels["control_speed_mode"], xalign=0)
-        speed_label.get_style_context().add_class("kobra-form-label")
-        speed_label.set_halign(Gtk.Align.START)
-        speed_label.set_margin_end(self.G.FORM_COLUMN_GAP)
-        control_grid.attach(speed_label, 0, speed_row_index, 1, 1)
-        speed = Gtk.ComboBoxText()
-        speed.get_style_context().add_class("kobra-combo")
-        for mode, key in ((1, "silent"), (2, "standard"), (3, "sport")):
-            speed.append(str(mode), self.labels[key])
-        speed.set_active_id(str(self.snapshot.speed_mode_raw or 2))
-        speed.set_margin_end(self.G.FORM_COLUMN_GAP)
-        control_grid.attach(speed, 1, speed_row_index, 2, 1)
-        apply_speed = Gtk.Button(label=self.labels["control_apply"])
-        apply_speed.get_style_context().add_class("kobra-primary")
-
-        def speed_available() -> bool:
-            if self.args.mode != "cloud":
-                return True
-            selected = int(speed.get_active_id() or 0)
-            return bool(self._monitor and self._monitor.supports_speed_mode(selected))
-
-        apply_speed.set_sensitive(
-            connected and printing and self.snapshot.task_id not in {"", "—"} and speed_available()
-        )
-        speed.connect(
-            "changed",
-            lambda combo: apply_speed.set_sensitive(
-                connected and printing and self.snapshot.task_id not in {"", "—"} and speed_available()
-            ),
-        )
-        apply_speed.connect("clicked", self._dispatch_printer_command, "set_speed_mode", dialog, status, False, speed)
-        control_grid.attach(apply_speed, 3, speed_row_index, 1, 1)
-        dialog.connect("response", lambda *_args: dialog.destroy())
-        dialog.show_all()
-
-    def _dispatch_printer_command(
-        self, _button: Any, action: str, dialog: Any, status: Any, confirm: bool, value: Any
-    ) -> None:
-        if confirm:
-            label = {
-                "stop": "control_confirm_stop",
-                "ace_finish": "control_confirm_finish",
-                "set_nozzle_temp": "control_confirm_temperature",
-                "set_bed_temp": "control_confirm_temperature",
-            }[action]
-            question = self.Gtk.MessageDialog(
-                transient_for=dialog,
-                modal=True,
-                message_type=self.Gtk.MessageType.WARNING,
-                buttons=self.Gtk.ButtonsType.CANCEL,
-                text=self.labels[label],
-            )
-            button_label = {
-                "stop": "control_stop",
-                "ace_finish": "control_finish_ace",
-                "set_nozzle_temp": "control_apply",
-                "set_bed_temp": "control_apply",
-            }[action]
-            question.add_button(self.labels[button_label], self.Gtk.ResponseType.ACCEPT)
-            accepted = question.run() == self.Gtk.ResponseType.ACCEPT
-            question.destroy()
-            if not accepted:
+        """Focus the contextual actions already shown in the main OSD."""
+        for button in self._inline_action_box.get_children():
+            if button.get_visible() and button.get_sensitive():
+                button.grab_focus()
                 return
-        try:
-            if self._monitor is None:
-                raise RuntimeError(self.labels["control_unavailable"])
-            if action == "ace_finish":
-                options = value or {}
-            elif action in {"set_nozzle_temp", "set_bed_temp"}:
-                options = {"target_temp": value.get_value_as_int()}
-            elif action == "set_speed_mode":
-                options = {"speed_mode": int(value.get_active_id())}
-            else:
-                options = {}
-            future = self._monitor.command(action, **options)
-        except Exception as exc:
-            status.set_text(f"{self.labels['control_error']}: {exc}")
-            return
-
-        def poll() -> bool:
-            if not future.done():
-                return True
-            try:
-                future.result()
-                status.set_text(self.labels["control_sent"])
-            except Exception as exc:
-                status.set_text(f"{self.labels['control_error']}: {exc}")
-            return False
-
-        self.GLib.timeout_add(100, poll)
-
-    def _show_control_notice(self, message: str) -> None:
-        dialog = self.Gtk.MessageDialog(
-            transient_for=self.window,
-            modal=True,
-            message_type=self.Gtk.MessageType.INFO,
-            buttons=self.Gtk.ButtonsType.OK,
-            text=message,
-        )
-        dialog.run()
-        dialog.destroy()
+        self.area.grab_focus()
 
     def open_spools(self, *_args: Any) -> None:
         if self.spools_window is not None:
@@ -5696,10 +6127,16 @@ class GtkOSD:
                 self._ha_energy_monitor.cancel(session_id)
             self._energy_capture_sessions.clear()
         self._stop_workers()
+        self.args.lan_camera = bool(values.get("camera", getattr(self.args, "lan_camera", False)))
+        self.args.cloud_camera = bool(values.get("cloud_camera", getattr(self.args, "cloud_camera", False)))
+        self.args.camera = (
+            self.args.cloud_camera if values.get("mode", self.args.mode) == "cloud" else self.args.lan_camera
+        )
         old_ha_mqtt_publisher = self._ha_mqtt_publisher
         old_ha_mqtt_device_id = getattr(old_ha_mqtt_publisher, "device_id", None)
         for key, value in values.items():
-            setattr(self.args, key, value)
+            if key not in {"camera", "cloud_camera"}:
+                setattr(self.args, key, value)
         new_ha_mqtt_device_id = self._home_assistant_device_id()
         if old_ha_mqtt_publisher is not None:
             remove_old_device = (
@@ -5813,9 +6250,9 @@ class GtkOSD:
             self._ha_mqtt_publisher.close()
         self._desktop_theme.close()
         self.window.destroy()
-        type(self)._instances = max(0, type(self)._instances - 1)
+        GtkOSD._instances = max(0, GtkOSD._instances - 1)
         main_level = getattr(self.Gtk, "main_level", lambda: 0)
-        if main_level() > 0 and type(self)._instances == 0 and not self._fleet_managed:
+        if main_level() > 0 and GtkOSD._instances == 0 and not self._fleet_managed:
             self.Gtk.main_quit()
 
 

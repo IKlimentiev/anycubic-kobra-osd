@@ -143,19 +143,18 @@ OSD не вызывает ACEPRO-команды и не меняет состо�
 
 Если нужен только runtime без инструментов разработки, используйте
 `.venv/bin/pip install -r requirements.txt`.
-Для Cloud установите дополнительный пакет `.venv/bin/pip install '.[cloud]'`
-или `pip install -r requirements-cloud.txt`. Extra включает
-`anycubic-cloud-api` под GPL-3.0-or-later; он не устанавливается базовой
-командой.
-
-Дополнительный extra `.[cloud-camera]` устанавливает aiortc/PyAV для разработки
-медиамоста WebRTC. `cloud_camera.py` принимает SDP offer, возвращает SDP answer
-вызывающему signalling адаптеру и передаёт полученные кадры в общий GTK preview.
-Установленный Anycubic Cloud SDK не предоставляет camera signalling. Отдельная
-community-интеграция реверс-инжинирила Agora по трафику Slicer и сообщает, что
-последняя сессия забирает camera credentials. Это приложение не вызывает этот
-недокументированный API; её GPL-3 реализацию нельзя включить в проект под MIT.
-Локальный WebRTC мост остаётся изолированным прототипом.
+Для Cloud установите `.venv/bin/pip install '.[cloud]'` или
+`pip install -r requirements-cloud.txt`. Extra включает `anycubic-cloud-api`
+под GPL-3.0-or-later; он не устанавливается базовой командой. Для Cloud-видео
+добавьте WebRTC зависимости: `.venv/bin/pip install '.[cloud,cloud-camera]'`.
+Опциональный extra использует aiortc/PyAV и MIT-пакет
+[`anycubic-cloud-client`](https://github.com/Nino6689/anycubic-cloud-client)
+для Agora/Kinesis signalling. Короткоживущие camera credentials выдаёт уже
+подключённая Cloud API сессия; секреты не сохраняются. Настройка камеры по
+умолчанию выключена и хранится отдельно от LAN-настройки. При её включении
+Cloud-принтер может передать активную видеосессию от слайсера или приложения
+этому OSD. Реальное Cloud-видео пока не проверено на целевом аккаунте и
+принтере.
 
 Для запуска из меню приложений после установки выполните
 `bash scripts/install-desktop-entry.sh`. Установщик добавляет отдельные ярлыки
@@ -527,14 +526,19 @@ Cloud-файлы выводятся отдельно от памяти прин�
 
 Lib3MF не требуется для обычного запуска или чтения превью и статистики.
 
-Кнопка управления в заголовке (или клавиша `C`) отправляет Pause,
-Resume, Stop, Finish подачи из ACE Pro, подсветку, целевую температуру сопла и
-стола и режим скорости печати через текущее LAN MQTT или Cloud API-соединение.
-В Cloud-режиме панель доступна только при свежем статусе. Stop, Finish
-и изменение температуры требуют подтверждения. Температура ограничена 0–300°C
-для сопла и 0–110°C для стола. Скорость доступна только во время печати.
-Команды ACE Finish и смены режима скорости описаны сообществом; их поведение
-зависит от прошивки. OSD не запускает печать и не отправляет G-code.
+Контекстные действия находятся в нижней строке основного OSD; клавиша `C`
+переводит фокус на доступное действие. При свежей подтверждённой фазе печати
+показываются пауза и остановка, при паузе — продолжение и остановка. Для ошибки
+в активной печати остаются пауза, остановка и подробности; при неизвестной фазе,
+устаревшей телеметрии или отключении команды принтера недоступны. Завершение
+подачи ACE появляется только для свежей операции с однозначным блоком и слотом.
+Температура сопла/стола и режим скорости редактируются прямо из соответствующих
+карточек, подсветка — по известному состоянию. Остановка, завершение подачи и
+смена температуры подтверждаются в той же строке, без отдельного окна управления.
+Температура ограничена 0–300°C для сопла и 0–110°C для стола; режим скорости
+доступен только во время печати. Команды ACE Finish и смены режима скорости
+описаны сообществом; их поведение зависит от прошивки. OSD не запускает печать
+и не отправляет G-code.
 
 Один кадр локальной камеры можно сохранить отдельно (используется настроенный
 URL камеры; нужен `ffmpeg`):
@@ -735,7 +739,7 @@ self-hosted сервера допускаются HTTP или HTTPS.
 Поддерживаются переменные окружения `KOBRA_MODE`, `KOBRA_IP`,
 `KOBRA_GEOMETRY`, `KOBRA_OPACITY`, `KOBRA_POLL`, `KOBRA_SAVE_WINDOW_POSITION`,
 `KOBRA_FULLSCREEN`,
-`KOBRA_CAMERA`, `KOBRA_CAMERA_URL`, `KOBRA_TIMELAPSE_INTERVAL_SECONDS`,
+`KOBRA_CAMERA`, `KOBRA_CLOUD_CAMERA`, `KOBRA_CAMERA_URL`, `KOBRA_TIMELAPSE_INTERVAL_SECONDS`,
 `KOBRA_TIMELAPSE_MAX_MB`, `KOBRA_LANGUAGE`, `KOBRA_LOG_LEVEL` и
 `KOBRA_SPOOL_LOW_THRESHOLD_GRAMS`. Для Cloud используются
 `ANYCUBIC_CLOUD_TOKEN`, `ANYCUBIC_CLOUD_AUTH_MODE`, `ANYCUBIC_CLOUD_REGION`,
@@ -800,7 +804,10 @@ Cloud-режим получает телеметрию через MQTT с пер
 температуры требуют подтверждения. Поддержка этих Cloud-команд зависит от
 аккаунта, модели и прошивки; проверьте её на своём принтере. OSD не запускает
 печать и не отправляет G-code. Локальная камера остаётся LAN-функцией:
-`--camera` вместе с `--mode cloud` отклоняется.
+LAN-превью использует `ffmpeg`. В Cloud `--camera` явно включает просмотр через
+Agora/Kinesis WebRTC, требует `.[cloud,cloud-camera]` и прямой backend; при
+активном collector используйте `--backend direct`. Запуск камеры может
+переключить видеосессию принтера со слайсера или приложения на OSD.
 
 Для этого принтера:
 
@@ -843,7 +850,7 @@ IP можно задать через `KOBRA_IP`. URL камеры можно п
 ```
 
 ```bash
-.venv/bin/python kobra_osd.py --ip 192.168.1.50 --geometry 520x470+2560+40
+.venv/bin/python kobra_osd.py --ip 192.168.1.50 --geometry 520x568+2560+40
 ```
 
 Английская версия интерфейса:
@@ -868,7 +875,8 @@ IP можно задать через `KOBRA_IP`. URL камеры можно п
 - `--log-level INFO` — уровень диагностического лога (`DEBUG`, `INFO`, `WARNING`, `ERROR`);
 - `--language ru` — язык интерфейса: `ru` или `en`;
 - `--version` — показать версию установленного приложения;
-- `--camera` — показать превью локальной камеры (нужен `ffmpeg`); `V` скрывает/показывает его;
+- `--camera` — показать камеру (для LAN нужен `ffmpeg`, для Cloud — extra
+  `cloud-camera`); `V` скрывает/показывает превью;
 - `H` — открыть историю печати;
 - `Esc` — закрыть OSD.
 
@@ -882,11 +890,11 @@ OSD ничего не записывает в принтер. Для Cloud-ре�
 уменьшения используется фильтр Lanczos. Фактическое разрешение и частота кадров
 ограничены исходным потоком камеры.
 
-С камерой используется вертикальный макет 520×780, чтобы превью и ACE-блок
-размещались под телеметрией:
+С камерой используется вертикальный макет от 520×887 при одной ACE PRO, чтобы
+контекстные действия, превью и ACE-блоки размещались под телеметрией:
 
 ```bash
-.venv/bin/python kobra_osd.py --ip 192.168.50.114 --camera --geometry 520x780+2560+40
+.venv/bin/python kobra_osd.py --ip 192.168.50.114 --camera --geometry 520x887+2560+40
 ```
 
 Для локальной проверки без подключения к принтеру:
@@ -1054,7 +1062,8 @@ history entries are demonstration data.
 - Cloud account file listing and guarded Cloud printer controls;
 - a physical spool catalogue with unique IDs, ACE/external-feed assignments,
   printable QR labels, and read-only Spoolman snapshots;
-- LAN camera preview through `ffmpeg`;
+- LAN camera preview through `ffmpeg` and optional Cloud camera playback through
+  Agora/Kinesis WebRTC;
 - Russian and English UI with a transparent window; placement and stacking
   depend on the display protocol and compositor;
 - local settings and token storage with restrictive file permissions;
@@ -1063,7 +1072,11 @@ history entries are demonstration data.
 - optional Lib3MF validation for local 3MF files.
 
 Click the status or press `D` to inspect detailed telemetry, printer errors,
-ACE data, and recent protocol events. The camera is available in LAN mode only.
+ACE data, and recent protocol events. Cloud camera playback is opt-in and uses
+the Cloud session's short-lived credentials. Opening it may hand the printer's
+active camera session from Slicer Next or the mobile app to the OSD. It requires
+the `cloud-camera` extra and the direct backend; account/printer playback has
+not yet been verified.
 Cloud mode uses MQTT updates when the selected token type supports MQTT login;
 otherwise it keeps API polling. A periodic API refresh remains active as a
 fallback while MQTT is connected.
@@ -1083,7 +1096,8 @@ call ACEPRO commands or change printer state.
 - a LAN printer using a compatible Anycubic protocol, or an Anycubic Cloud
   token from a signed-in Slicer Next, web, or mobile session; model coverage is
   documented in the [compatibility matrix](PRINTER_COMPATIBILITY.md);
-- `ffmpeg` for the camera preview.
+- `ffmpeg` for the LAN camera preview; the optional Cloud camera extra provides
+  aiortc/PyAV for Agora/Kinesis WebRTC playback.
 
 Linux desktop is the currently supported platform. Windows and macOS are not
 supported targets yet.
@@ -1643,7 +1657,8 @@ If the spool is assigned to a LAN printer, pass the same printer IP with
 `--ip`. The GTK window uses the printer selected in that OSD instance.
 
 Cloud tokens are kept in Secret Service when available, otherwise in the
-protected settings file. Camera streaming is local to the printer LAN.
+protected settings file. Cloud camera credentials are requested only when the
+user enables the preview, held in memory for that session, and not stored.
 The UI follows XDG Desktop Portal appearance settings and active GTK3 theme
 colors. When available, Cinnamon, GNOME, and KDE portal backends expose the
 desktop color scheme, accent, and contrast preference. Qt palettes are not

@@ -172,3 +172,24 @@ def test_saved_lan_and_cloud_profiles_start_as_isolated_hidden_frontends(monkeyp
     assert all(profile.args.cloud_token == "private-token" for profile in profiles)
     assert options["language"] == "ru"
     assert apps[0].Gtk.called
+
+
+def test_demo_uses_isolated_defaults_without_loading_saved_printer_settings(monkeypatch):
+    import gtk_demo
+
+    monkeypatch.setattr(sys, "argv", ["kobra-osd", "--demo"])
+    monkeypatch.setattr(cli, "load_settings", lambda: (_ for _ in ()).throw(AssertionError("settings loaded")))
+    monkeypatch.setattr(
+        cli,
+        "load_saved_printer_profiles",
+        lambda: (_ for _ in ()).throw(AssertionError("printer profiles loaded")),
+    )
+    captured = []
+    monkeypatch.setattr(gtk_demo, "run_demo", captured.append)
+
+    cli.main()
+
+    assert len(captured) == 1
+    assert captured[0].demo is True
+    assert captured[0].mode == "lan"
+    assert captured[0].ip == ""

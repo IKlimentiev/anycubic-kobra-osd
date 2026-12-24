@@ -58,6 +58,25 @@ from ui_tokens import ThemePalette
 
 
 class FormattingTests(unittest.TestCase):
+    def test_inline_command_ignores_duplicate_click_while_one_is_pending(self):
+        frontend = SimpleNamespace(_command_in_flight=True)
+
+        GtkOSD._send_inline_command(frontend, "pause", {})
+
+    def test_inline_action_state_requires_an_explicit_unambiguous_phase(self):
+        cases = (
+            (Snapshot(status="Печать", phase="printing"), "printing"),
+            (Snapshot(status="Пауза", phase="paused"), "paused"),
+            (Snapshot(status="PRINTING"), "printing"),
+            (Snapshot(status="Занят", phase="unknown"), "unknown"),
+            (Snapshot(status="Печать", phase="printing", error_message="printer fault"), "printing_error"),
+            (Snapshot(status="Ошибка", phase="failed"), "failed"),
+            (Snapshot(status="Завершено", phase="finished"), "finished"),
+        )
+        for snapshot, expected in cases:
+            with self.subTest(snapshot=snapshot):
+                self.assertEqual(GtkOSD._control_print_state(snapshot), expected)
+
     def test_live_chart_text_alternative_reports_ranges_and_targets(self):
         app = object.__new__(GtkOSD)
         app.labels = UI_TEXT["en"]

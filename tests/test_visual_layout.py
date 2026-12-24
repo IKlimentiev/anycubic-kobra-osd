@@ -4,6 +4,7 @@ import unittest
 from types import SimpleNamespace
 
 from kobra_osd import GtkOSD
+from demo_scenarios import demo_snapshot
 from ui_tokens import LayoutGrid
 
 
@@ -40,6 +41,36 @@ class VisualLayoutTests(unittest.TestCase):
                 activity_top = ace.bottom - 17
 
                 self.assertGreaterEqual(activity_top - unit_bottom, 12)
+
+    def test_inline_card_actions_leave_clearance_from_icons_and_speed_text(self):
+        self.assertEqual(LayoutGrid.audit(), ())
+        for button, card in (
+            (LayoutGrid.NOZZLE_EDIT_HIT, LayoutGrid.METRIC_CARDS[2]),
+            (LayoutGrid.BED_EDIT_HIT, LayoutGrid.METRIC_CARDS[3]),
+        ):
+            thermometer_top = card.y + LayoutGrid.CARD_VALUE_TOP + 8 - 10
+            self.assertGreaterEqual(
+                thermometer_top - button.bottom,
+                LayoutGrid.CARD_ACTION_GAP,
+            )
+
+        speed_card = LayoutGrid.BOTTOM_CARDS[2]
+        self.assertEqual(
+            LayoutGrid.speed_value_width(),
+            speed_card.width - LayoutGrid.CARD_TEXT_INSET_X * 2,
+        )
+        speed_value_top = speed_card.y + LayoutGrid.CARD_VALUE_TOP
+        self.assertGreaterEqual(
+            speed_value_top - LayoutGrid.SPEED_EDIT_HIT.bottom,
+            LayoutGrid.CARD_ACTION_GAP,
+        )
+
+    def test_demo_uses_print_mode_label_and_suppresses_stale_speed(self):
+        printing = demo_snapshot("printing", now=1000.0, started_at=1000.0)
+        stale = demo_snapshot("stale", now=1000.0, started_at=1000.0)
+        self.assertEqual(printing.speed, "STANDARD")
+        self.assertEqual(printing.speed_percent, "100%")
+        self.assertEqual(stale.speed, "")
 
 
 if __name__ == "__main__":

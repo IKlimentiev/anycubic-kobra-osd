@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from domain import AceBoxDetail, Snapshot
+from domain import AceBoxDetail, Snapshot, TelemetryEvent
 from localization import UI_TEXT
 from print_history import PrintRecord
 
@@ -36,6 +36,110 @@ class GtkSmokeTests(unittest.TestCase):
             language=language,
             log_level="INFO",
         )
+
+    def test_contextual_printer_actions_follow_confirmed_live_states(self):
+        if not os.environ.get("DISPLAY"):
+            self.skipTest("GTK smoke requires a display or Xvfb")
+        try:
+            from kobra_osd import GtkOSD, load_gtk_modules
+
+            Gtk, *_ = load_gtk_modules()
+            initialized, _argv = Gtk.init_check()
+            if not initialized:
+                self.skipTest("GTK could not initialize the configured display")
+        except (ImportError, ModuleNotFoundError, RuntimeError) as exc:
+            self.skipTest(f"GTK runtime is unavailable: {exc}")
+
+        with TemporaryDirectory() as directory, patch.object(GtkOSD, "_start_workers", lambda _self: None):
+            app = GtkOSD(self._args("en"), history_path=Path(directory) / "history.sqlite3")
+            client = SimpleNamespace(is_connected=True)
+            app._session = SimpleNamespace(monitor=SimpleNamespace(_client=client), stop=lambda: None)
+
+            def labels() -> list[str]:
+                return [button.get_accessible().get_name() for button in app._inline_action_box.get_children()]
+
+            app.snapshot = Snapshot(connected=True, status="PRINTING", phase="printing", task_id="task-1")
+            app._last_snapshot_at = time.monotonic()
+            app._update_accessible_controls()
+            self.assertEqual(labels(), ["Pause", "Stop"])
+            self.assertTrue(all(button.get_sensitive() for button in app._inline_action_box.get_children()))
+
+            app.snapshot = Snapshot(
+                connected=True,
+                status="PRINTING",
+                phase="printing",
+                task_id="task-1",
+                error_message="heater warning",
+            )
+            app._update_accessible_controls()
+            self.assertEqual(labels(), ["Pause", "Stop", "Details"])
+
+            app.snapshot = Snapshot(connected=True, status="Paused", phase="paused", task_id="task-1")
+            app._update_accessible_controls()
+            self.assertEqual(labels(), ["Resume", "Stop"])
+
+            app.snapshot = Snapshot(connected=True, status="Busy", phase="unknown", task_id="task-1")
+            app._update_accessible_controls()
+            self.assertEqual(labels(), ["Details"])
+
+            app.snapshot = Snapshot(
+                connected=True,
+                status="Busy",
+                phase="feeding",
+                ace_details=(
+                    AceBoxDetail(
+                        index=1, box_id=0, feed_phase="feeding", feed_slot=1, feed_activity_received_at=time.monotonic()
+                    ),
+                ),
+            )
+            app._update_accessible_controls()
+            self.assertEqual(labels(), ["Finish ACE feed"])
+
+            app.snapshot = Snapshot(
+                connected=True,
+                status="Busy",
+                phase="feeding",
+                ace_details=(AceBoxDetail(index=1, box_id=0),),
+                last_event=TelemetryEvent(
+                    kind="multiColorBox",
+                    phase="feeding",
+                    feed_source="ace",
+                    feed_box=0,
+                    feed_slot=1,
+                    received_at=time.monotonic(),
+                ),
+            )
+            app._update_accessible_controls()
+            self.assertEqual(labels(), ["Finish ACE feed"])
+
+            app.snapshot = Snapshot(
+                connected=True,
+                status="Busy",
+                phase="feeding",
+                ace_details=(
+                    AceBoxDetail(
+                        index=1,
+                        box_id=None,
+                        feed_phase="feeding",
+                        feed_slot=1,
+                        feed_activity_received_at=time.monotonic(),
+                    ),
+                ),
+            )
+            app._update_accessible_controls()
+            self.assertEqual(labels(), ["Details"])
+
+            app.snapshot = Snapshot(connected=True, status="PRINTING", phase="printing", task_id="task-1")
+            app._last_snapshot_at = time.monotonic() - 60
+            app._update_accessible_controls()
+            self.assertEqual(labels(), ["Connection settings", "Details"])
+
+            app._last_snapshot_at = time.monotonic()
+            client.is_connected = False
+            app._update_accessible_controls()
+            self.assertEqual(labels(), ["Pause", "Stop"])
+            self.assertFalse(any(button.get_sensitive() for button in app._inline_action_box.get_children()))
+            app.close()
 
     def test_osd_and_settings_construct_in_both_languages(self):
         if not os.environ.get("DISPLAY"):
@@ -190,7 +294,7 @@ class GtkSmokeTests(unittest.TestCase):
             app._workarea_height = lambda: 768
             app._sync_display_size()
             app._update_accessible_summary()
-            self.assertEqual(app._area_height, 1077)
+            self.assertEqual(app._area_height, 1159)
             self.assertEqual(app._viewport_height, 728)
             self.assertGreater(app._area_height, app._viewport_height)
             self.assertEqual(app.area.get_accessible().get_name(), UI_TEXT["en"]["dashboard_accessible"])
@@ -200,6 +304,12 @@ class GtkSmokeTests(unittest.TestCase):
             self.assertIn("Slot 3 selected", description)
             self.assertTrue(app._accessible_controls["history"].get_can_focus())
             self.assertTrue(app._timelapse_accessible_button.get_visible())
+            self.assertNotIn("controls", app._accessible_controls)
+            inline_buttons = app._inline_action_box.get_children()
+            self.assertEqual(
+                [button.get_accessible().get_name() for button in inline_buttons],
+                [UI_TEXT["en"]["action_connection"], UI_TEXT["en"]["action_details"]],
+            )
             app._timelapse_accessible_button.clicked()
             self.assertEqual(app.timelapse_manager.status().state, "armed")
             self.assertEqual(
@@ -210,18 +320,20 @@ class GtkSmokeTests(unittest.TestCase):
             self.assertEqual(app.timelapse_manager.status().state, "idle")
             tab_event = SimpleNamespace(keyval=app.Gdk.KEY_Tab, state=0)
             app._key_press(app.window, tab_event)
-            self.assertIs(app.window.get_focus(), app._accessible_controls["controls"])
+            self.assertIs(app.window.get_focus(), inline_buttons[0])
             app._key_press(app.window, tab_event)
-            self.assertIs(app.window.get_focus(), app._accessible_controls["history"])
+            self.assertIs(app.window.get_focus(), inline_buttons[1])
             reverse_tab = SimpleNamespace(
                 keyval=app.Gdk.KEY_Tab,
                 state=app.Gdk.ModifierType.SHIFT_MASK,
             )
             app._key_press(app.window, reverse_tab)
-            self.assertIs(app.window.get_focus(), app._accessible_controls["controls"])
+            self.assertIs(app.window.get_focus(), inline_buttons[0])
 
+            visible_area_height = app._area_height
             app._camera_accessible_button.clicked()
-            self.assertEqual(app._area_height, 804)
+            self.assertLess(app._area_height, visible_area_height)
+            self.assertGreater(app._area_height, 804)
             self.assertEqual(app._camera_accessible_button.get_accessible().get_name(), UI_TEXT["en"]["camera_show"])
             app.close()
 

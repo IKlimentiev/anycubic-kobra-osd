@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 from datetime import UTC, datetime
+import importlib.util
 import json
 import logging
 import sys
@@ -16,7 +17,7 @@ from typing import Any, Callable
 from camera import capture_camera_snapshot
 from collector_ipc import collector_socket_path
 from cloud_history import MAX_CLOUD_HISTORY_PAGES, fetch_cloud_files, fetch_completed_cloud_records
-from config import CONFIG_KEYS, coerce_setting, config_from_mapping, load_settings, setting_default
+from config import CONFIG_DEFAULTS, CONFIG_KEYS, coerce_setting, config_from_mapping, load_settings, setting_default
 from data_archive import ArchiveError, create_archive, inspect_archive, restore_archive
 from domain import pick
 from eta_estimator import replay_completed_timelines
@@ -87,12 +88,16 @@ except PackageNotFoundError:
 LOGGER = logging.getLogger(__name__)
 
 
-def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParser:
+def build_parser(stored: dict[str, Any] | None = None, *, isolated: bool = False) -> argparse.ArgumentParser:
     """Build the CLI parser with environment and saved-profile defaults."""
-    if stored is None:
+    if isolated:
+        stored = {}
+    elif stored is None:
         stored = load_settings()
 
     def default(key: str, fallback: Any) -> Any:
+        if isolated:
+            return getattr(CONFIG_DEFAULTS, key, fallback)
         return setting_default(key, stored) if key in CONFIG_KEYS else fallback
 
     def low_spool_threshold(value: str) -> float:
@@ -104,6 +109,7 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"%(prog)s {APP_VERSION}")
     history_actions = parser.add_mutually_exclusive_group()
+    history_actions.add_argument("--demo", action="store_true", help="демонстрация состояний OSD без принтера")
     history_actions.add_argument(
         "--export-history",
         nargs="?",
@@ -390,10 +396,17 @@ def build_parser(stored: dict[str, Any] | None = None) -> argparse.ArgumentParse
     parser.set_defaults(fullscreen=bool(default("fullscreen", False)))
     camera = parser.add_mutually_exclusive_group()
     camera.add_argument(
-        "--camera", dest="camera", action="store_true", help="показать локальное превью камеры; нужен ffmpeg"
+        "--camera",
+        dest="camera",
+        action="store_true",
+        help="показать камеру: LAN требует ffmpeg, Cloud требует cloud-camera extra",
     )
     camera.add_argument("--no-camera", dest="camera", action="store_false")
     parser.set_defaults(camera=bool(default("camera", False)))
+    parser.set_defaults(
+        lan_camera=bool(default("camera", False)),
+        cloud_camera=bool(default("cloud_camera", False)),
+    )
     position_saving = parser.add_mutually_exclusive_group()
     position_saving.add_argument("--save-window-position", dest="save_window_position", action="store_true")
     position_saving.add_argument("--no-save-window-position", dest="save_window_position", action="store_false")
@@ -551,8 +564,17 @@ def main(
         )
         for argument in sys.argv[1:]
     )
-    parser = build_parser(stored={} if local_history_requested else None)
+    demo_requested = "--demo" in sys.argv[1:]
+    parser = build_parser(stored={} if local_history_requested else None, isolated=demo_requested)
     args = parser.parse_args()
+    camera_was_explicit = "--camera" in sys.argv[1:] or "--no-camera" in sys.argv[1:]
+    if not camera_was_explicit:
+        args.camera = args.cloud_camera if args.mode == "cloud" else args.lan_camera
+    if args.demo:
+        from gtk_demo import run_demo
+
+        run_demo(args)
+        return
     if (args.files_search or args.files_sort or args.files_descending) and not args.list_files:
         parser.error("--files-* используются вместе с --list-files")
     if args.preview_output and not args.extract_preview:
@@ -1213,8 +1235,6 @@ def main(
         parser.error("--opacity должен быть от 0.25 до 1.0")
     if args.poll < 1:
         parser.error("--poll должен быть не меньше 1 секунды")
-    if args.mode == "cloud" and args.camera:
-        parser.error("--camera сейчас доступна только в LAN-режиме")
     additional_ips = list(dict.fromkeys(ip.strip() for ip in args.additional_ip if ip.strip()))
     if additional_ips and args.mode != "lan":
         parser.error("--additional-ip доступен только в LAN-режиме")
@@ -1240,6 +1260,12 @@ def main(
             profile.args.backend = "service" if collector_socket_path(profile.profile_id).exists() else "direct"
         else:
             profile.args.backend = args.backend
+    if args.mode == "cloud" and args.camera:
+        required_camera_modules = ("anycubic_cloud_api", "anycubic_cloud_client", "aiortc")
+        if any(importlib.util.find_spec(module) is None for module in required_camera_modules):
+            parser.error("Cloud-видео требует установку extra: pip install 'kobra-s1-osd[cloud,cloud-camera]'")
+    if args.mode == "cloud" and args.camera and any(profile.args.backend == "service" for profile in profiles):
+        parser.error("Cloud-камера требует --backend direct; collector пока не передаёт Cloud-видеопоток в OSD")
     _, gdk, _, glib, _, _ = gtk_loader()
     app_profile = icon_profile(args.icon_model)
     setup_desktop_identity(glib, args.icon_model, gdk)

@@ -47,6 +47,7 @@ class LayoutGrid:
     FORM_ROW_GAP = 8
     FORM_LABEL_WIDTH = 180
     CONTROL_GAP = 8
+    CARD_ACTION_GAP = 2
     SETTINGS_WIDTH = 640
     SETTINGS_HEIGHTS = (480, 600, 760)
     SETTINGS_MARGIN = 20
@@ -56,11 +57,13 @@ class LayoutGrid:
     NOTICE_PADDING = 16
     NOTICE_SIZE = (460, 210)
 
-    PANEL = GridRect(10, 10, 500, 474)
+    PANEL = GridRect(10, 10, 500, 548)
     SETTINGS_HIT = GridRect(334, 14, 32, 32)
     HISTORY_HIT = GridRect(290, 14, 32, 32)
-    CONTROLS_HIT = GridRect(246, 14, 32, 32)
     CLOSE_HIT = GridRect(474, 14, 32, 32)
+    NOZZLE_EDIT_HIT = GridRect(226, 238, 24, 24)
+    BED_EDIT_HIT = GridRect(462, 238, 24, 24)
+    SPEED_EDIT_HIT = GridRect(462, 306, 24, 24)
     STATUS = GridRect(374, 20, 96, 24)
     METRIC_CARDS = (
         GridRect(30, 168, 224, 56),
@@ -74,7 +77,10 @@ class LayoutGrid:
         GridRect(346, 304, 144, 56),
     )
     ACE = GridRect(30, 372, 460, 100)
-    CAMERA = GridRect(30, 512, 460, 259)
+    ACTIONS = GridRect(30, 484, 460, 40)
+    ACTION_STATUS = GridRect(30, 532, 460, 16)
+    ACTION_STATUS_GAP = 8
+    CAMERA = GridRect(30, 598, 460, 259)
 
     HEADER_CENTER_Y = 30
     HEADER_DRAG_HEIGHT = 56
@@ -114,7 +120,7 @@ class LayoutGrid:
     ACE_SLOT_MATERIAL_OFFSET = 26
     ACE_SLOT_MATERIAL_SIZE = 7
     ERROR = (CONTENT_X, 448)
-    CAMERA_HINT_Y = 480
+    CAMERA_HINT_Y = 574
     CAMERA_SECTION_GAP = 16
     CAMERA_HINT_TO_IMAGE = 24
     CAMERA_BOTTOM_INSET = 20
@@ -138,13 +144,20 @@ class LayoutGrid:
         return min(desired, available)
 
     @classmethod
+    def speed_value_width(cls) -> int:
+        card = cls.BOTTOM_CARDS[2]
+        return card.width - cls.CARD_TEXT_INSET_X * 2
+
+    @classmethod
     def aligned_rects(cls) -> tuple[GridRect, ...]:
         return (
             cls.PANEL,
             cls.SETTINGS_HIT,
             cls.HISTORY_HIT,
-            cls.CONTROLS_HIT,
             cls.CLOSE_HIT,
+            cls.NOZZLE_EDIT_HIT,
+            cls.BED_EDIT_HIT,
+            cls.SPEED_EDIT_HIT,
             cls.STATUS,
             cls.PROGRESS_BAR,
             *cls.METRIC_CARDS,
@@ -158,13 +171,14 @@ class LayoutGrid:
         return (
             ("settings_hit", cls.SETTINGS_HIT),
             ("history_hit", cls.HISTORY_HIT),
-            ("controls_hit", cls.CONTROLS_HIT),
             ("close_hit", cls.CLOSE_HIT),
             ("status", cls.STATUS),
             ("progress_bar", cls.PROGRESS_BAR),
             *tuple((f"metric_{index}", rect) for index, rect in enumerate(cls.METRIC_CARDS, 1)),
             *tuple((f"bottom_{index}", rect) for index, rect in enumerate(cls.BOTTOM_CARDS, 1)),
             ("ace", cls.ACE),
+            ("actions", cls.ACTIONS),
+            ("action_status", cls.ACTION_STATUS),
             ("camera", cls.CAMERA),
         )
 
@@ -214,6 +228,7 @@ class LayoutGrid:
             "camera_section_gap": cls.CAMERA_SECTION_GAP,
             "camera_hint_to_image": cls.CAMERA_HINT_TO_IMAGE,
             "camera_bottom_inset": cls.CAMERA_BOTTOM_INSET,
+            "action_status_gap": cls.ACTION_STATUS_GAP,
             "status_center_x": cls.STATUS_CENTER[0],
             "status_center_y": cls.STATUS_CENTER[1],
             "card_text_inset_x": cls.CARD_TEXT_INSET_X,
@@ -272,6 +287,30 @@ class LayoutGrid:
             errors.append("bottom_cards.gap_y")
         if cls.BOTTOM_CARDS[-1].right != cls.CONTENT_RIGHT:
             errors.append("bottom_cards.right")
+        for name, button, card in (
+            ("nozzle_edit", cls.NOZZLE_EDIT_HIT, cls.METRIC_CARDS[2]),
+            ("bed_edit", cls.BED_EDIT_HIT, cls.METRIC_CARDS[3]),
+            ("speed_edit", cls.SPEED_EDIT_HIT, cls.BOTTOM_CARDS[2]),
+        ):
+            if not (
+                card.x <= button.x
+                and button.right <= card.right
+                and card.y <= button.y
+                and button.bottom <= card.bottom
+            ):
+                errors.append(f"{name}.inside_card")
+        for name, button, card in (
+            ("nozzle_edit", cls.NOZZLE_EDIT_HIT, cls.METRIC_CARDS[2]),
+            ("bed_edit", cls.BED_EDIT_HIT, cls.METRIC_CARDS[3]),
+        ):
+            thermometer_top = card.y + cls.CARD_VALUE_TOP + 8 - 10
+            if button.bottom + cls.CARD_ACTION_GAP > thermometer_top:
+                errors.append(f"{name}.thermometer_gap")
+        if cls.speed_value_width() <= 0:
+            errors.append("speed_edit.value_width")
+        speed_value_top = cls.BOTTOM_CARDS[2].y + cls.CARD_VALUE_TOP
+        if cls.SPEED_EDIT_HIT.bottom + cls.CARD_ACTION_GAP > speed_value_top:
+            errors.append("speed_edit.value_gap")
         if any(rect.y != cls.BOTTOM_CARDS[0].y for rect in cls.BOTTOM_CARDS[1:]):
             errors.append("bottom_cards.row_alignment")
         if cls.ACE.y - cls.BOTTOM_CARDS[-1].bottom != cls.ROW_GAP:
@@ -280,6 +319,12 @@ class LayoutGrid:
             errors.append("ace.right")
         if cls.ACE.bottom > cls.PANEL.bottom:
             errors.append("ace.bottom")
+        if cls.ACTIONS.y - cls.ACE.bottom != cls.CARD_GAP:
+            errors.append("actions.ace_gap")
+        if cls.ACTION_STATUS.y - cls.ACTIONS.bottom != cls.ACTION_STATUS_GAP:
+            errors.append("actions.status_gap")
+        if cls.ACTION_STATUS.bottom + cls.CARD_GAP // 2 > cls.PANEL.bottom:
+            errors.append("actions.status_bottom_padding")
         if cls.ace_height(1) != cls.ACE.height:
             errors.append("ace.single_unit_height")
         expected_path_height = cls.ACE_UNIT_WITH_PATH_OFFSET + cls.ACE_UNIT_CARD_HEIGHT + cls.ACE_UNIT_INSET_BOTTOM
@@ -317,7 +362,7 @@ class OSD:
     """Palette and geometry helpers for the GTK frontend."""
 
     WIDTH = 520
-    COMPACT_HEIGHT = 470
+    COMPACT_HEIGHT = 568
     CAMERA_HEIGHT = 780
     BG = "#111820"
     PANEL = "#1a232e"
