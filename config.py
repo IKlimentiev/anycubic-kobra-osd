@@ -43,6 +43,7 @@ class AppConfig:
     save_window_position: bool = True
     fullscreen: bool = False
     camera: bool = False
+    cloud_camera: bool = False
     notifications: bool = True
     ntfy_enabled: bool = False
     ntfy_server_url: str = "https://ntfy.sh"
@@ -103,6 +104,7 @@ ENVIRONMENT_KEYS = {
     "save_window_position": "KOBRA_SAVE_WINDOW_POSITION",
     "fullscreen": "KOBRA_FULLSCREEN",
     "camera": "KOBRA_CAMERA",
+    "cloud_camera": "KOBRA_CLOUD_CAMERA",
     "notifications": "KOBRA_NOTIFICATIONS",
     "notify_job_events": "KOBRA_NOTIFY_JOB_EVENTS",
     "notify_long_pause": "KOBRA_NOTIFY_LONG_PAUSE",
@@ -358,6 +360,7 @@ def coerce_setting(key: str, value: Any) -> Any:
     if key in {
         "fullscreen",
         "camera",
+        "cloud_camera",
         "notifications",
         "ntfy_enabled",
         "ntfy_include_job_name",

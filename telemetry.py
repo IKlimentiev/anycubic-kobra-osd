@@ -258,8 +258,10 @@ def _ace_feed_status_updates(report: Any) -> dict[int, tuple[str, int] | None]:
                     slot is not None
                     and 0 <= slot < 4
                     and feed_type in {1, 2}
-                    and current_status is not None
-                    and current_status not in {-1, 10, 11}
+                    # Some firmware reports carry only the requested slot and
+                    # feed type. That is still explicit activity; reject only
+                    # reports with a known terminal/error status.
+                    and (current_status is None or current_status not in {-1, 10, 11})
                 ):
                     phase = "feeding" if feed_type == 1 else "unfeeding"
         updates[box_id] = (phase, slot) if phase and slot is not None else None
@@ -757,6 +759,49 @@ class CloudMonitor:
         if not isinstance(modes, (tuple, list)):
             return False
         return any(_int_or_none(_pick(mode, "mode", default=mode)) == speed_mode for mode in modes)
+
+    def request_camera_credentials(
+        self,
+        stop_event: threading.Event,
+        *,
+        timeout: float = 60.0,
+    ) -> Any | None:
+        """Open the Cloud camera on the monitor's existing authenticated session.
+
+        The user opted into camera preview before this method is called. Keeping
+        the order on the monitor loop avoids a second Cloud login and its
+        session displacement/rate-limit side effects.
+        """
+        deadline = time.monotonic() + max(0.1, timeout)
+        while not stop_event.is_set() and not self.stop_event.is_set():
+            loop = self._loop
+            if loop is not None and loop.is_running() and self.controls_available:
+                future = asyncio.run_coroutine_threadsafe(self._open_camera_credentials(), loop)
+                while not stop_event.is_set() and not self.stop_event.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        future.cancel()
+                        raise TimeoutError("Cloud camera credentials request timed out")
+                    try:
+                        return future.result(timeout=min(0.2, remaining))
+                    except concurrent.futures.TimeoutError:
+                        continue
+                future.cancel()
+                return None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("Cloud monitor did not become ready for the camera")
+            stop_event.wait(min(0.2, remaining))
+        return None
+
+    async def _open_camera_credentials(self) -> Any | None:
+        """Issue one explicitly requested camera-open order on the Cloud loop."""
+        if not self.controls_available:
+            raise RuntimeError("Cloud status is disconnected or stale")
+        api, printer = self._api, self._printer
+        if api is None or printer is None:
+            return None
+        return await api.send_anycubic_camera_open_order(printer)
 
     async def _send_command(
         self,

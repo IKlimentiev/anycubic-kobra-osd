@@ -7,6 +7,7 @@ from argparse import Namespace
 from typing import Any, Callable
 
 from camera import CameraStream
+from cloud_camera import CloudCameraWorker
 from collector_ipc import CollectorSnapshotMonitor, collector_socket_path
 from collector_lock import CollectorLock
 from domain import Snapshot
@@ -39,21 +40,24 @@ class PrinterSession:
             if self._backend == "direct" and acquire_collector_lock
             else None
         )
+        created_monitor: dict[str, Any] = {}
 
         def make_monitor(stop_event: threading.Event, callback: Callable[[Snapshot], None]) -> Any:
             if monitor_factory is not None:
-                return monitor_factory(stop_event, callback)
+                monitor = monitor_factory(stop_event, callback)
+                created_monitor["monitor"] = monitor
+                return monitor
             if self._backend == "service":
                 profile_id = str(getattr(args, "profile_id", "") or self._default_profile_id(args))
-                return CollectorSnapshotMonitor(
+                monitor = CollectorSnapshotMonitor(
                     collector_socket_path(profile_id),
                     callback,
                     stop_event,
                     camera_enabled=bool(getattr(args, "camera", False)) and args.mode == "lan",
                     camera_ready=self._camera_ready,
                 )
-            if args.mode == "cloud":
-                return CloudMonitor(
+            elif args.mode == "cloud":
+                monitor = CloudMonitor(
                     token=args.cloud_token,
                     auth_mode=args.cloud_auth_mode,
                     region=args.cloud_region,
@@ -63,18 +67,26 @@ class PrinterSession:
                     publish=callback,
                     stop_event=stop_event,
                 )
-            return Monitor(
-                args.ip,
-                args.poll,
-                callback,
-                stop_event,
-                start_camera=bool(args.camera),
-                camera_ready=self._camera_ready,
-            )
+            else:
+                monitor = Monitor(
+                    args.ip,
+                    args.poll,
+                    callback,
+                    stop_event,
+                    start_camera=bool(args.camera),
+                    camera_ready=self._camera_ready,
+                )
+            created_monitor["monitor"] = monitor
+            return monitor
 
         def make_camera(stop_event: threading.Event, callback: Callable[[bytes], None]) -> Any:
             if camera_factory is not None:
                 return camera_factory(stop_event, callback)
+            if args.mode == "cloud":
+                monitor = created_monitor.get("monitor")
+                if not isinstance(monitor, CloudMonitor):
+                    raise RuntimeError("Cloud camera requires the direct Cloud monitor")
+                return CloudCameraWorker(monitor.request_camera_credentials, callback, stop_event)
             url = getattr(args, "camera_url", "") or f"http://{args.ip}:18088/flv"
             return CameraStream(
                 url,

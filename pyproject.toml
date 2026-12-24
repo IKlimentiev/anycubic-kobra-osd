@@ -42,6 +42,7 @@ cloud = [
 ]
 cloud-camera = [
     "aiortc>=1.17,<2",
+    "anycubic-cloud-client>=0.1.6,<0.2",
     "av>=19,<20",
 ]
 reports = [
@@ -138,6 +139,8 @@ py-modules = [
     "gtk_record_views",
     "gtk_timelapse",
     "gtk_fleet_overview",
+    "demo_scenarios",
+    "gtk_demo",
     "home_assistant_mqtt",
     "home_assistant_energy",
     "history_pdf",
