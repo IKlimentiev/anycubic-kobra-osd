@@ -127,7 +127,13 @@ class WorkerController:
             self.monitor = self.monitor_factory(self.stop_event, publish)
             if hasattr(self.monitor, "metrics"):
                 self.monitor.metrics = self.metrics
-            if self.args.camera and self.args.mode == "lan":
+            # The collector IPC carries telemetry and a camera-start request,
+            # but it does not relay camera frames. Read the LAN FLV stream in
+            # the GUI even when telemetry comes from the collector. Cloud
+            # video still needs the direct authenticated Cloud monitor.
+            if self.args.camera and (
+                self.args.mode == "lan" or (self.args.mode == "cloud" and not service_backend)
+            ):
                 self.camera = self.camera_factory(self.stop_event, publish_camera)
                 if hasattr(self.camera, "metrics"):
                     self.camera.metrics = self.metrics
