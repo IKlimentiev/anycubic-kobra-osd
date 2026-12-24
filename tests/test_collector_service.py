@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import Future
 import subprocess
 import sys
 import threading
 import time
 from argparse import Namespace
 from pathlib import Path
+from types import SimpleNamespace
 
 from domain_models import Snapshot
 from printer_profiles import RuntimePrinterProfile
@@ -88,3 +90,124 @@ def test_headless_service_import_does_not_load_gtk_frontend() -> None:
         text=True,
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_profile_collector_delegates_control_to_existing_monitor() -> None:
+    calls: list[tuple[str, dict[str, int]]] = []
+
+    class _CommandMonitor:
+        def command(self, action: str, **options: int) -> Future[str]:
+            calls.append((action, options))
+            future: Future[str] = Future()
+            future.set_result("accepted")
+            return future
+
+    collector = object.__new__(ProfileCollector)
+    collector.args = Namespace(mode="lan")
+    collector.session = SimpleNamespace(monitor=_CommandMonitor())
+    collector._write_lock = threading.RLock()
+    collector._latest = Snapshot(connected=True, phase="printing")
+    collector._latest_received_monotonic = time.monotonic()
+    collector._latest_generation = 1
+    collector._last_command_generation = None
+    collector._printer_command_lock = threading.Lock()
+
+    assert collector._handle_printer_command("pause", {}) == "accepted"
+    assert calls == [("pause", {})]
+
+
+def _command_collector(monitor) -> ProfileCollector:
+    collector = object.__new__(ProfileCollector)
+    collector.args = Namespace(mode="lan", poll=1)
+    collector.session = SimpleNamespace(monitor=monitor)
+    collector._write_lock = threading.RLock()
+    collector._latest = Snapshot(connected=True, phase="printing")
+    collector._latest_received_monotonic = time.monotonic()
+    collector._latest_generation = 1
+    collector._last_command_generation = None
+    collector._printer_command_lock = threading.Lock()
+    return collector
+
+
+def test_profile_collector_refuses_commands_without_connected_fresh_snapshot() -> None:
+    calls: list[tuple[str, dict[str, int]]] = []
+
+    class _CommandMonitor:
+        def command(self, action: str, **options: int) -> Future[str]:
+            calls.append((action, options))
+            future: Future[str] = Future()
+            future.set_result("accepted")
+            return future
+
+    collector = _command_collector(_CommandMonitor())
+    collector._latest_received_monotonic = time.monotonic() - 11
+    try:
+        collector._handle_printer_command("pause", {})
+    except RuntimeError as exc:
+        assert "stale" in str(exc)
+    else:
+        raise AssertionError("collector accepted a command from a stale snapshot")
+    assert calls == []
+
+    collector._latest_received_monotonic = time.monotonic()
+    collector._latest = Snapshot(connected=False, phase="printing")
+    try:
+        collector._handle_printer_command("pause", {})
+    except RuntimeError as exc:
+        assert "unavailable" in str(exc)
+    else:
+        raise AssertionError("collector accepted a command while disconnected")
+    assert calls == []
+
+
+def test_profile_collector_requires_new_snapshot_before_followup_command() -> None:
+    calls: list[str] = []
+
+    class _CommandMonitor:
+        def command(self, action: str, **_options: int) -> Future[str]:
+            calls.append(action)
+            future: Future[str] = Future()
+            future.set_result("accepted")
+            return future
+
+    collector = _command_collector(_CommandMonitor())
+    assert collector._handle_printer_command("pause", {}) == "accepted"
+    try:
+        collector._handle_printer_command("pause", {})
+    except RuntimeError as exc:
+        assert "new printer status" in str(exc)
+    else:
+        raise AssertionError("collector accepted a second command without newer telemetry")
+    assert calls == ["pause"]
+
+    with collector._write_lock:
+        collector._latest_generation += 1
+        collector._latest_received_monotonic = time.monotonic()
+    assert collector._handle_printer_command("pause", {}) == "accepted"
+    assert calls == ["pause", "pause"]
+
+
+def test_profile_collector_serializes_concurrent_printer_commands() -> None:
+    requested = threading.Event()
+    pending: Future[str] = Future()
+
+    class _CommandMonitor:
+        def command(self, _action: str, **_options: int) -> Future[str]:
+            requested.set()
+            return pending
+
+    collector = _command_collector(_CommandMonitor())
+    result: list[str] = []
+    worker = threading.Thread(target=lambda: result.append(collector._handle_printer_command("pause", {})))
+    worker.start()
+    assert requested.wait(timeout=1)
+    try:
+        collector._handle_printer_command("pause", {})
+    except RuntimeError as exc:
+        assert "Another printer command is pending" in str(exc)
+    else:
+        raise AssertionError("collector allowed concurrent printer commands")
+    pending.set_result("accepted")
+    worker.join(timeout=1)
+    assert not worker.is_alive()
+    assert result == ["accepted"]

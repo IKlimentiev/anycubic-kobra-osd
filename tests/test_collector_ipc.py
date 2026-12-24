@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import threading
 from pathlib import Path
@@ -10,6 +11,7 @@ from collector_ipc import (
     CollectorSnapshotMonitor,
     CollectorSnapshotServer,
     decode_snapshot_message,
+    encode_printer_command_request,
     encode_snapshot,
 )
 from domain_models import AceBoxDetail, AceSlotDetail, AceStatus, Snapshot, TelemetryEvent
@@ -82,6 +84,102 @@ def test_snapshot_server_broadcasts_snapshot_and_accepts_camera_start_request(tm
         stop.set()
         server.close()
     assert not path.exists()
+
+
+def test_snapshot_monitor_routes_whitelisted_command_through_server(tmp_path: Path) -> None:
+    path = tmp_path / "collector.sock"
+    calls: list[tuple[str, dict[str, int]]] = []
+    server = CollectorSnapshotServer(
+        path, command_handler=lambda action, options: calls.append((action, options)) or "queued"
+    )
+    received: list[Snapshot] = []
+    stop = threading.Event()
+    server.start()
+    server.publish(_snapshot())
+    monitor = CollectorSnapshotMonitor(path, received.append, stop)
+
+    async def consume_and_command() -> None:
+        task = asyncio.create_task(monitor.run())
+        try:
+            for _ in range(40):
+                if monitor.controls_available:
+                    break
+                await asyncio.sleep(0.025)
+            else:
+                raise AssertionError("collector did not advertise printer command support")
+            result = await asyncio.to_thread(
+                lambda: monitor.command("set_nozzle_temp", target_temp=215).result(timeout=2)
+            )
+            assert result == "queued"
+        finally:
+            stop.set()
+            await asyncio.wait_for(task, timeout=1)
+
+    try:
+        asyncio.run(consume_and_command())
+        assert received == [_snapshot()]
+        assert calls == [("set_nozzle_temp", {"target_temp": 215})]
+    finally:
+        stop.set()
+        server.close()
+
+
+def test_printer_command_request_rejects_missing_or_unsafe_options() -> None:
+    for action, options in (
+        ("set_nozzle_temp", {}),
+        ("pause", {"target_temp": 0}),
+        ("stop", {"unsafe": 1}),
+        ("set_bed_temp", {"target_temp": True}),
+    ):
+        try:
+            encode_printer_command_request("0" * 32, action, options)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError(f"unsafe {action} options were accepted")
+
+
+def test_collector_command_request_id_executes_once_and_rejects_reuse() -> None:
+    calls: list[tuple[str, dict[str, int]]] = []
+
+    handler_started = threading.Event()
+    release_handler = threading.Event()
+
+    def command_handler(action: str, options: dict[str, int]) -> str:
+        calls.append((action, options))
+        handler_started.set()
+        release_handler.wait(timeout=1)
+        return "queued"
+
+    server = CollectorSnapshotServer(
+        Path("unused.sock"),
+        command_handler=command_handler,
+    )
+    request_id = "a" * 32
+    responses: list[bytes] = []
+    first = threading.Thread(
+        target=lambda: responses.append(
+            server._command_request_response(request_id, "set_nozzle_temp", {"target_temp": 215})
+        )
+    )
+    repeated = threading.Thread(
+        target=lambda: responses.append(
+            server._command_request_response(request_id, "set_nozzle_temp", {"target_temp": 215})
+        )
+    )
+    first.start()
+    assert handler_started.wait(timeout=1)
+    repeated.start()
+    release_handler.set()
+    first.join(timeout=1)
+    repeated.join(timeout=1)
+    assert not first.is_alive() and not repeated.is_alive()
+    reused = server._command_request_response(request_id, "set_nozzle_temp", {"target_temp": 220})
+
+    assert len(responses) == 2 and responses[0] == responses[1]
+    assert json.loads(responses[0])["accepted"] is True
+    assert json.loads(reused)["error"] == "request_id_reused"
+    assert calls == [("set_nozzle_temp", {"target_temp": 215})]
 
 
 def test_decoder_rejects_unknown_protocol_version() -> None:

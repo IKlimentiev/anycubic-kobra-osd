@@ -9,6 +9,7 @@ from queue import Empty, SimpleQueue
 import sqlite3
 import signal
 import threading
+import time
 from typing import Any, Callable
 
 from collector_ipc import CollectorSnapshotServer, collector_socket_path
@@ -77,7 +78,11 @@ class ProfileCollector:
             checkpoint=self.history_store.active_session_checkpoint(),
         )
         self.recorder = PrintSessionRecorder(tracker)
-        self.server = CollectorSnapshotServer(collector_socket_path(self.profile_id), self._handle_client_request)
+        self.server = CollectorSnapshotServer(
+            collector_socket_path(self.profile_id),
+            self._handle_client_request,
+            self._handle_printer_command if str(getattr(self.args, "mode", "lan")) == "lan" else None,
+        )
         self._stop = threading.Event()
         self._write_lock = threading.RLock()
         self._history_revision = 0
@@ -86,6 +91,10 @@ class ProfileCollector:
         self._energy_monitor = HomeAssistantEnergyMonitor(self._energy_updates) if self._energy_config else None
         self._energy_capture_sessions: set[str] = set()
         self._latest: Snapshot | None = None
+        self._latest_received_monotonic = 0.0
+        self._latest_generation = 0
+        self._last_command_generation: int | None = None
+        self._printer_command_lock = threading.Lock()
         self._server_started = False
         self._retry_thread: threading.Thread | None = None
         kwargs: dict[str, Any] = {}
@@ -108,6 +117,40 @@ class ProfileCollector:
         if not callable(request_camera_start):
             return False
         return bool(request_camera_start())
+
+    def _handle_printer_command(self, action: str, options: dict[str, int]) -> str:
+        """Use the collector's existing LAN monitor for a confirmed GUI action."""
+        if str(getattr(self.args, "mode", "lan")) != "lan":
+            raise RuntimeError("LAN printer controls are unavailable")
+        if not self._printer_command_lock.acquire(blocking=False):
+            raise RuntimeError("Another printer command is pending")
+        try:
+            with self._write_lock:
+                snapshot = self._latest
+                received_at = self._latest_received_monotonic
+                generation = self._latest_generation
+                last_command_generation = self._last_command_generation
+            if snapshot is None or not snapshot.connected:
+                raise RuntimeError("Printer status is unavailable")
+            try:
+                poll = float(getattr(self.args, "poll", 5))
+            except (TypeError, ValueError, OverflowError):
+                poll = 5.0
+            stale_after = max(10.0, poll * 2) if poll > 0 else 10.0
+            if received_at <= 0 or time.monotonic() - received_at > stale_after:
+                raise RuntimeError("Printer status is stale")
+            if last_command_generation is not None and generation <= last_command_generation:
+                raise RuntimeError("Waiting for a new printer status before another command")
+            monitor = self.session.monitor
+            command = getattr(monitor, "command", None)
+            if not callable(command):
+                raise RuntimeError("LAN printer connection is unavailable")
+            future = command(action, **options)
+            with self._write_lock:
+                self._last_command_generation = generation
+            return str(future.result(timeout=10) or "")
+        finally:
+            self._printer_command_lock.release()
 
     @property
     def latest_snapshot(self) -> Snapshot | None:
@@ -158,6 +201,7 @@ class ProfileCollector:
         return True
 
     def _observe(self, snapshot: Snapshot) -> None:
+        received_at = time.monotonic()
         with self._write_lock:
             scope = printer_storage_scope(self.args)
             timeline_scope = timeline_printer_scope(self.args, snapshot)
@@ -200,6 +244,8 @@ class ProfileCollector:
                         LOGGER.warning("Cannot update maintenance counters (%s)", type(exc).__name__)
             published = replace(snapshot, collector_history_revision=self._history_revision)
             self._latest = published
+            self._latest_received_monotonic = received_at
+            self._latest_generation += 1
         if self._server_started:
             try:
                 self.server.publish(published)

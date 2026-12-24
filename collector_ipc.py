@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
+from collections import OrderedDict
 from dataclasses import fields, is_dataclass
 import errno
 import json
@@ -14,6 +16,7 @@ import select
 import socket
 import threading
 from typing import Any, Callable
+from uuid import uuid4
 
 from acepro import FilamentPath
 from domain_models import (
@@ -30,6 +33,28 @@ LOGGER = logging.getLogger(__name__)
 IPC_VERSION = 1
 MAX_MESSAGE_BYTES = 1024 * 1024
 MAX_CLIENTS = 8
+MAX_CONTROL_LINE_BYTES = 1024
+CONTROL_COMMAND_OPTIONS = {
+    "pause": frozenset(),
+    "resume": frozenset(),
+    "stop": frozenset(),
+    "ace_finish": frozenset({"box_id", "slot_index"}),
+    "set_nozzle_temp": frozenset({"target_temp"}),
+    "set_bed_temp": frozenset({"target_temp"}),
+    "set_speed_mode": frozenset({"speed_mode"}),
+    "light_on": frozenset(),
+    "light_off": frozenset(),
+}
+
+
+def _valid_control_request(command: Any, options: Any) -> bool:
+    allowed = CONTROL_COMMAND_OPTIONS.get(command) if isinstance(command, str) else None
+    return bool(
+        allowed is not None
+        and isinstance(options, dict)
+        and set(options) == allowed
+        and all(isinstance(value, int) and not isinstance(value, bool) for value in options.values())
+    )
 
 
 def collector_socket_path(profile_id: str) -> Path:
@@ -66,9 +91,14 @@ def _wire(value: Any, *, depth: int = 0) -> Any:
     return None
 
 
-def encode_snapshot(snapshot: Snapshot) -> bytes:
+def encode_snapshot(snapshot: Snapshot, *, printer_commands: bool = False) -> bytes:
     """Encode a normalized snapshot as a bounded versioned JSON line."""
-    message = {"version": IPC_VERSION, "type": "snapshot", "snapshot": _wire(snapshot)}
+    message = {
+        "version": IPC_VERSION,
+        "type": "snapshot",
+        "snapshot": _wire(snapshot),
+        "capabilities": {"printer_commands": bool(printer_commands)},
+    }
     encoded = json.dumps(message, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
     if len(encoded) > MAX_MESSAGE_BYTES:
         raise ValueError("collector snapshot exceeds the local IPC limit")
@@ -88,6 +118,48 @@ def _encode_camera_start_ack(accepted: bool) -> bytes:
         ).encode("utf-8")
         + b"\n"
     )
+
+
+def _encode_printer_command_ack(request_id: str, accepted: bool, result: str = "", error: str = "") -> bytes:
+    return (
+        json.dumps(
+            {
+                "version": IPC_VERSION,
+                "type": "control_ack",
+                "action": "printer_command",
+                "request_id": request_id,
+                "accepted": accepted,
+                "result": str(result or "")[:256],
+                "error": str(error or "")[:80],
+            },
+            separators=(",", ":"),
+        ).encode("utf-8")
+        + b"\n"
+    )
+
+
+def encode_printer_command_request(request_id: str, command: str, options: dict[str, int]) -> bytes:
+    """Encode one whitelisted control for the collector's existing LAN client."""
+    if (
+        len(request_id) != 32
+        or any(char not in "0123456789abcdef" for char in request_id)
+        or not _valid_control_request(command, options)
+    ):
+        raise ValueError("invalid printer command request")
+    encoded = json.dumps(
+        {
+            "version": IPC_VERSION,
+            "type": "request",
+            "action": "printer_command",
+            "request_id": request_id,
+            "command": command,
+            "options": options,
+        },
+        separators=(",", ":"),
+    ).encode("utf-8")
+    if len(encoded) > MAX_CONTROL_LINE_BYTES:
+        raise ValueError("printer command request exceeds the IPC limit")
+    return encoded + b"\n"
 
 
 def _tuple(value: Any) -> tuple[Any, ...]:
@@ -204,13 +276,23 @@ def _decode_event(value: dict[str, Any]) -> TelemetryEvent:
 class CollectorSnapshotServer:
     """Broadcast latest snapshots over a private Unix-domain socket."""
 
-    def __init__(self, path: Path, request_handler: Callable[[str], bool] | None = None):
+    def __init__(
+        self,
+        path: Path,
+        request_handler: Callable[[str], bool] | None = None,
+        command_handler: Callable[[str, dict[str, int]], str | None] | None = None,
+    ):
         self.path = path
         self.request_handler = request_handler
+        self.command_handler = command_handler
         self._listener: socket.socket | None = None
         self._thread: threading.Thread | None = None
         self._stopping = threading.Event()
         self._lock = threading.Lock()
+        self._command_lock = threading.Lock()
+        self._command_responses: OrderedDict[
+            str, tuple[tuple[str, tuple[tuple[str, int], ...]], concurrent.futures.Future[bytes]]
+        ] = OrderedDict()
         self._clients: dict[socket.socket, queue.Queue[bytes]] = {}
         self._latest: bytes | None = None
 
@@ -244,7 +326,7 @@ class CollectorSnapshotServer:
         self._thread.start()
 
     def publish(self, snapshot: Snapshot) -> None:
-        encoded = encode_snapshot(snapshot)
+        encoded = encode_snapshot(snapshot, printer_commands=self.command_handler is not None)
         with self._lock:
             self._latest = encoded
             clients = tuple(self._clients.values())
@@ -331,7 +413,7 @@ class CollectorSnapshotServer:
                 while b"\n" in request_buffer:
                     line, _, remaining = request_buffer.partition(b"\n")
                     request_buffer = bytearray(remaining)
-                    if len(line) > 1024:
+                    if len(line) > MAX_CONTROL_LINE_BYTES:
                         break
                     try:
                         request = json.loads(line)
@@ -341,16 +423,30 @@ class CollectorSnapshotServer:
                         not isinstance(request, dict)
                         or request.get("version") != IPC_VERSION
                         or request.get("type") != "request"
-                        or request.get("action") != "camera_start"
                     ):
                         continue
-                    accepted = False
-                    if self.request_handler is not None:
-                        try:
-                            accepted = bool(self.request_handler("camera_start"))
-                        except Exception:
-                            LOGGER.warning("Cannot handle local camera request", exc_info=True)
-                    connection.sendall(_encode_camera_start_ack(accepted))
+                    if request.get("action") == "camera_start":
+                        accepted = False
+                        if self.request_handler is not None:
+                            try:
+                                accepted = bool(self.request_handler("camera_start"))
+                            except Exception:
+                                LOGGER.warning("Cannot handle local camera request", exc_info=True)
+                        connection.sendall(_encode_camera_start_ack(accepted))
+                        continue
+                    if request.get("action") != "printer_command":
+                        continue
+                    request_id = request.get("request_id")
+                    command = request.get("command")
+                    options = request.get("options")
+                    if (
+                        not isinstance(request_id, str)
+                        or len(request_id) != 32
+                        or any(char not in "0123456789abcdef" for char in request_id)
+                        or not _valid_control_request(command, options)
+                    ):
+                        continue
+                    connection.sendall(self._command_request_response(request_id, command, options))
         except (OSError, ValueError):
             pass
         finally:
@@ -360,6 +456,49 @@ class CollectorSnapshotServer:
                 connection.close()
             except OSError:
                 pass
+
+    def _command_request_response(self, request_id: str, command: str, options: dict[str, int]) -> bytes:
+        """Return one cached acknowledgement per request ID, executing it once."""
+        signature = (command, tuple(sorted(options.items())))
+        with self._command_lock:
+            entry = self._command_responses.get(request_id)
+            if entry is None:
+                response_future: concurrent.futures.Future[bytes] = concurrent.futures.Future()
+                self._command_responses[request_id] = (signature, response_future)
+                owner = True
+            else:
+                existing_signature, response_future = entry
+                self._command_responses.move_to_end(request_id)
+                owner = False
+                if existing_signature != signature:
+                    return _encode_printer_command_ack(request_id, False, error="request_id_reused")
+        if owner:
+            accepted = False
+            result = ""
+            error = ""
+            if self.command_handler is None:
+                error = "controls_unavailable"
+            else:
+                try:
+                    result = str(self.command_handler(command, options) or "")
+                    accepted = True
+                except Exception as exc:
+                    error = type(exc).__name__
+                    LOGGER.warning("Cannot handle local printer command (%s)", error)
+            response = _encode_printer_command_ack(request_id, accepted, result, error)
+            response_future.set_result(response)
+            with self._command_lock:
+                if len(self._command_responses) > 256:
+                    for old_id, (_old_signature, old_future) in tuple(self._command_responses.items()):
+                        if old_future.done():
+                            self._command_responses.pop(old_id, None)
+                            if len(self._command_responses) <= 256:
+                                break
+            return response
+        try:
+            return response_future.result(timeout=12.0)
+        except concurrent.futures.TimeoutError:
+            return _encode_printer_command_ack(request_id, False, error="request_pending")
 
 
 class CollectorSnapshotMonitor:
@@ -380,6 +519,68 @@ class CollectorSnapshotMonitor:
         self.camera_enabled = camera_enabled
         self.camera_ready = camera_ready
         self.last_error: str | None = None
+        self._connected = False
+        self._printer_commands_supported = False
+
+    @property
+    def controls_available(self) -> bool:
+        return self._connected and self._printer_commands_supported and not self.stop_event.is_set()
+
+    def command(self, action: str, **options: int) -> concurrent.futures.Future[str]:
+        """Route one control through the collector's existing monitor connection."""
+        future: concurrent.futures.Future[str] = concurrent.futures.Future()
+        if not self.controls_available:
+            future.set_exception(RuntimeError("Printer controls are unavailable"))
+            return future
+        request_id = uuid4().hex
+        try:
+            request = encode_printer_command_request(request_id, action, options)
+        except (TypeError, ValueError) as exc:
+            future.set_exception(exc)
+            return future
+        threading.Thread(
+            target=self._send_command_request,
+            args=(future, request, request_id),
+            name="kobra-collector-command",
+            daemon=True,
+        ).start()
+        return future
+
+    def _send_command_request(
+        self,
+        future: concurrent.futures.Future[str],
+        request: bytes,
+        request_id: str,
+    ) -> None:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+                connection.settimeout(10.0)
+                connection.connect(str(self.path))
+                connection.sendall(request)
+                with connection.makefile("rb") as stream:
+                    while not self.stop_event.is_set():
+                        line = stream.readline(MAX_MESSAGE_BYTES + 1)
+                        if not line or len(line) > MAX_MESSAGE_BYTES:
+                            raise RuntimeError("collector closed the command connection")
+                        response = json.loads(line)
+                        if (
+                            isinstance(response, dict)
+                            and response.get("version") == IPC_VERSION
+                            and response.get("type") == "control_ack"
+                            and response.get("action") == "printer_command"
+                            and response.get("request_id") == request_id
+                        ):
+                            if response.get("accepted") is True:
+                                future.set_result(str(response.get("result") or ""))
+                            else:
+                                error = str(response.get("error") or "Printer rejected the command")[:80]
+                                future.set_exception(RuntimeError(error))
+                            return
+            if not future.done():
+                future.set_exception(RuntimeError("Printer command was cancelled"))
+        except Exception as exc:
+            if not future.done():
+                future.set_exception(exc)
 
     async def run(self) -> None:
         while not self.stop_event.is_set():
@@ -390,6 +591,8 @@ class CollectorSnapshotMonitor:
                     timeout=1.0,
                 )
                 self.last_error = None
+                self._connected = True
+                self._printer_commands_supported = False
                 camera_start_requested = False
                 while not self.stop_event.is_set():
                     try:
@@ -411,6 +614,9 @@ class CollectorSnapshotMonitor:
                                 self.camera_ready.set()
                             camera_start_requested = accepted
                             continue
+                        capabilities = message.get("capabilities") if isinstance(message, dict) else None
+                        if isinstance(capabilities, dict):
+                            self._printer_commands_supported = capabilities.get("printer_commands") is True
                         snapshot = decode_snapshot_message(line)
                         self.publish(snapshot)
                         if self.camera_enabled and snapshot.connected and not camera_start_requested:
@@ -424,6 +630,8 @@ class CollectorSnapshotMonitor:
                 self.last_error = type(exc).__name__
                 await asyncio.sleep(0.5)
             finally:
+                self._connected = False
+                self._printer_commands_supported = False
                 if writer is not None:
                     writer.close()
                     try:
