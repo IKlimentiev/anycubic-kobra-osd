@@ -2916,7 +2916,8 @@ class GtkOSD:
         unit_count = min(self.G.ACE_MAX_UNITS, len(details) if details else len(boxes))
         path_available = bool(getattr(getattr(self.snapshot, "filament_path", None), "available", False))
         ace_height = max(self.G.ACE.height, self.G.ace_height(unit_count, path_available))
-        if (unit_count or path_available) and self._feed_activity():
+        ace_activity = self._feed_activity() or self._calibration_spool_activity()
+        if (unit_count or path_available) and ace_activity:
             ace_height += 20
         ace = GridRect(self.G.ACE.x, self.G.ACE.y, self.G.ACE.width, ace_height)
         hint_y = max(self.G.CAMERA_HINT_Y, ace.bottom + self.G.CAMERA_SECTION_GAP)
