@@ -143,11 +143,22 @@ async def create_cloud_camera_session(offer_sdp: str) -> CloudCameraSession:
 
 
 class CloudCameraStream:
-    """Convert an injected WebRTC video track to the GTK preview's PPM frames."""
+    """Convert an injected WebRTC video track to GTK PPM frames.
 
-    def __init__(self, track: VideoTrack, publish: Callable[[bytes], None]) -> None:
+    ``max_output_size=None`` keeps the decoded source dimensions so GTK can
+    apply its higher-quality preview scaling instead of shrinking in PyAV.
+    """
+
+    def __init__(
+        self,
+        track: VideoTrack,
+        publish: Callable[[bytes], None],
+        *,
+        max_output_size: tuple[int, int] | None = (PREVIEW_WIDTH, PREVIEW_HEIGHT),
+    ) -> None:
         self.track = track
         self.publish = publish
+        self.max_output_size = max_output_size
 
     async def run(self, stop_event: asyncio.Event) -> None:
         """Forward frames until stopped; cancellation also releases the track."""
@@ -182,15 +193,23 @@ class CloudCameraStream:
         width, height = getattr(frame, "width", 0), getattr(frame, "height", 0)
         if width <= 0 or height <= 0 or width * height > MAX_MEDIA_PIXELS:
             raise ValueError("Cloud camera frame exceeds the media size limit")
-        resized = frame.reformat(width=PREVIEW_WIDTH, height=PREVIEW_HEIGHT, format="rgb24")
+        output_width, output_height = width, height
+        if self.max_output_size is not None:
+            max_width, max_height = self.max_output_size
+            if max_width <= 0 or max_height <= 0:
+                raise ValueError("Cloud camera output size must be positive")
+            scale = min(1.0, max_width / width, max_height / height)
+            output_width = max(1, round(width * scale))
+            output_height = max(1, round(height * scale))
+        resized = frame.reformat(width=output_width, height=output_height, format="rgb24")
         payload = resized.to_ndarray(format="rgb24")
-        expected = PREVIEW_WIDTH * PREVIEW_HEIGHT * 3
-        if getattr(payload, "shape", None) != (PREVIEW_HEIGHT, PREVIEW_WIDTH, 3):
+        expected = output_width * output_height * 3
+        if getattr(payload, "shape", None) != (output_height, output_width, 3):
             raise ValueError("Cloud camera returned an unexpected RGB frame shape")
         data = payload.tobytes()
         if len(data) != expected:
             raise ValueError("Cloud camera returned an incomplete RGB frame")
-        self.publish(f"P6\n{PREVIEW_WIDTH} {PREVIEW_HEIGHT}\n255\n".encode() + data)
+        self.publish(f"P6\n{output_width} {output_height}\n255\n".encode() + data)
 
 
 def _as_agora_credentials(credentials: Any, model: Any) -> Any | None:
@@ -306,7 +325,7 @@ async def _run_agora_viewer(
             await peer.setRemoteDescription(RTCSessionDescription(sdp=answer_sdp, type="answer"))
             track = await _wait_for_video_track(track_future, camera_stop)
             if track is not None:
-                await CloudCameraStream(track, publish).run(camera_stop)
+                await CloudCameraStream(track, publish, max_output_size=None).run(camera_stop)
     finally:
         camera_stop.set()
         try:
@@ -439,7 +458,7 @@ async def _run_kinesis_viewer(
                 await add_candidate(candidate)
             track = await _wait_for_video_track(track_future, camera_stop)
             if track is not None:
-                await CloudCameraStream(track, publish).run(camera_stop)
+                await CloudCameraStream(track, publish, max_output_size=None).run(camera_stop)
     finally:
         camera_stop.set()
         try:

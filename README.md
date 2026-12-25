@@ -808,6 +808,10 @@ LAN-превью использует `ffmpeg`. В Cloud `--camera` явно в�
 Agora/Kinesis WebRTC, требует `.[cloud,cloud-camera]` и прямой backend; при
 активном collector используйте `--backend direct`. Запуск камеры может
 переключить видеосессию принтера со слайсера или приложения на OSD.
+Cloud-превью сохраняет разрешение полученных WebRTC-кадров (до лимита 1080p),
+а затем GTK масштабирует их под окно с качественным фильтром. `--camera-quality`
+управляет только LAN-превью и не может повысить разрешение или FPS потока,
+который отдаёт принтер.
 
 Для этого принтера:
 
@@ -1077,6 +1081,10 @@ the Cloud session's short-lived credentials. Opening it may hand the printer's
 active camera session from Slicer Next or the mobile app to the OSD. It requires
 the `cloud-camera` extra and the direct backend; account/printer playback has
 not yet been verified.
+The preview preserves the received WebRTC frame resolution up to the 1080p
+media limit, then GTK scales it to the window with a high-quality filter. The
+`--camera-quality` setting only controls LAN preview and cannot increase the
+resolution or frame rate sent by the printer.
 Cloud mode uses MQTT updates when the selected token type supports MQTT login;
 otherwise it keeps API polling. A periodic API refresh remains active as a
 fallback while MQTT is connected.
