@@ -61,6 +61,8 @@ class LayoutGrid:
     SETTINGS_HIT = GridRect(334, 14, 32, 32)
     HISTORY_HIT = GridRect(290, 14, 32, 32)
     CLOSE_HIT = GridRect(474, 14, 32, 32)
+    MODE_BADGE = GridRect(234, 22, 48, 16)
+    MODE_BADGE_GAP = 8
     NOZZLE_EDIT_HIT = GridRect(226, 238, 24, 24)
     BED_EDIT_HIT = GridRect(462, 238, 24, 24)
     SPEED_EDIT_HIT = GridRect(462, 306, 24, 24)
@@ -155,6 +157,7 @@ class LayoutGrid:
             cls.SETTINGS_HIT,
             cls.HISTORY_HIT,
             cls.CLOSE_HIT,
+            cls.MODE_BADGE,
             cls.NOZZLE_EDIT_HIT,
             cls.BED_EDIT_HIT,
             cls.SPEED_EDIT_HIT,
@@ -172,6 +175,7 @@ class LayoutGrid:
             ("settings_hit", cls.SETTINGS_HIT),
             ("history_hit", cls.HISTORY_HIT),
             ("close_hit", cls.CLOSE_HIT),
+            ("mode_badge", cls.MODE_BADGE),
             ("status", cls.STATUS),
             ("progress_bar", cls.PROGRESS_BAR),
             *tuple((f"metric_{index}", rect) for index, rect in enumerate(cls.METRIC_CARDS, 1)),
@@ -232,6 +236,7 @@ class LayoutGrid:
             "status_center_x": cls.STATUS_CENTER[0],
             "status_center_y": cls.STATUS_CENTER[1],
             "card_text_inset_x": cls.CARD_TEXT_INSET_X,
+            "mode_badge_gap": cls.MODE_BADGE_GAP,
             "card_label_top": cls.CARD_LABEL_TOP,
             "card_value_top": cls.CARD_VALUE_TOP,
             "ace_path_label_offset": cls.ACE_PATH_LABEL_OFFSET,

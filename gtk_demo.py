@@ -54,6 +54,7 @@ class DemoOSD(GtkOSD):
         self,
         *,
         language: str = "ru",
+        mode: str = "lan",
         geometry: str = "520x470+20+20",
         camera: bool = False,
         fleet_managed: bool = False,
@@ -65,7 +66,7 @@ class DemoOSD(GtkOSD):
         root = Path(self._demo_storage.name)
         self.demo_text = TEXT[language]
         args = Namespace(**asdict(AppConfig()))
-        args.language, args.geometry, args.opacity = language, geometry, 1.0
+        args.language, args.mode, args.geometry, args.opacity = language, mode, geometry, 1.0
         args.save_window_position = False
         args.notifications = False
         args.low_spool_alerts = False
@@ -336,7 +337,7 @@ class DemoOSD(GtkOSD):
 
 
 def run_demo(args: Namespace) -> None:
-    app = DemoOSD(language=args.language, geometry=args.geometry, camera=args.camera)
+    app = DemoOSD(language=args.language, mode=args.mode, geometry=args.geometry, camera=args.camera)
     try:
         app.Gtk.main()
     except KeyboardInterrupt:

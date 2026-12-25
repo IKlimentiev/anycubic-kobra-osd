@@ -5326,15 +5326,54 @@ class GtkOSD:
         cr.restore()
         self._rounded_box(cr, panel.x, panel.y, panel.width, panel.height, self.PANEL, self.BORDER, self.PANEL_RADIUS)
         self._draw_printer_icon(cr, 30, self.G.HEADER_CENTER_Y)
+        printer_name = printer_display_name(self.snapshot, "Kobra S1")
+        name_width_limit = self.G.MODE_BADGE.x - self.G.HEADER_BRAND_X - self.G.MODE_BADGE_GAP
+        name_layout = self.area.create_pango_layout(printer_name)
+        name_font = name_layout.get_font_description()
+        if name_font is None:
+            name_font = self.Pango.FontDescription()
+        else:
+            name_font = name_font.copy()
+        name_font.set_size(12 * self.Pango.SCALE)
+        name_font.set_weight(self.Pango.Weight.BOLD)
+        name_layout.set_font_description(name_font)
+        measured_name_width = name_layout.get_pixel_size()[0]
+        visible_name_width = min(measured_name_width, name_width_limit)
         self._text(
             cr,
-            printer_display_name(self.snapshot, "Kobra S1"),
+            printer_name,
             self.G.HEADER_BRAND_X,
             23,
             12,
             self.TEXT,
             bold=True,
-            width=205,
+            width=name_width_limit,
+        )
+        mode = "cloud" if self.args.mode == "cloud" else "lan"
+        mode_badge = self.G.MODE_BADGE
+        mode_badge_x = min(
+            mode_badge.x,
+            math.ceil((self.G.HEADER_BRAND_X + visible_name_width + self.G.MODE_BADGE_GAP) / self.G.UNIT) * self.G.UNIT,
+        )
+        self._rounded_box(
+            cr,
+            mode_badge_x,
+            mode_badge.y,
+            mode_badge.width,
+            mode_badge.height,
+            self.palette.SURFACE_ACCENT,
+            self.BORDER,
+            self.PILL_RADIUS,
+        )
+        self._text(
+            cr,
+            self.labels[f"mode_indicator_{mode}"],
+            mode_badge_x + mode_badge.width / 2,
+            mode_badge.y + mode_badge.height / 2,
+            8,
+            self.ACCENT_LABEL,
+            bold=True,
+            anchor="center",
         )
         self._draw_history_icon(cr, 306, self.G.HEADER_CENTER_Y)
         self._draw_settings_icon(cr, 350, self.G.HEADER_CENTER_Y)

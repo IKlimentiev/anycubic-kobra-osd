@@ -6,6 +6,8 @@ from __future__ import annotations
 UI_TEXT = {
     "ru": {
         "demo_open": "Демонстрация",
+        "mode_indicator_lan": "LAN",
+        "mode_indicator_cloud": "Cloud",
         "dashboard_accessible": "Состояние принтера и показатели печати",
         "controls": "Управление",
         "controls_hint": "Действия в OSD · C",
@@ -523,6 +525,8 @@ UI_TEXT = {
     },
     "en": {
         "demo_open": "Demonstration",
+        "mode_indicator_lan": "LAN",
+        "mode_indicator_cloud": "Cloud",
         "dashboard_accessible": "Printer status and print metrics",
         "controls": "Controls",
         "controls_hint": "OSD actions · C",
