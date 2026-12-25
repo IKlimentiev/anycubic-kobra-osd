@@ -289,6 +289,11 @@ Cloud `print_supplies_usage` is retained in the normalized snapshot and print
 history. Its unit remains unknown unless the API provides one; the UI does
 not invent a live usage unit.
 
+When Cloud firmware metadata reports more ACE units than detailed telemetry,
+the monitor sends one `MULTI_COLOR_BOX_GET_INFO` request after MQTT subscription
+is ready. The printer reports ACE slots over MQTT; this request does not alter
+print state. Missing details remain unknown if the report does not arrive.
+
 ## Known limits
 
 - The library does not expose a public report-listener API, so the application

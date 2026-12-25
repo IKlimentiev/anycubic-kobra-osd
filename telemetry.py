@@ -983,6 +983,7 @@ class CloudMonitor:
                     mqtt_supported = bool(getattr(getattr(api, "anycubic_auth", None), "supports_mqtt_login", False))
                     mqtt_task: asyncio.Task[None] | None = None
                     mqtt_retry_at = 0.0
+                    ace_info_requested = False
                     refresh_due = loop.time()
                     try:
                         await printer.update_info_from_api(with_project=True)
@@ -1014,6 +1015,30 @@ class CloudMonitor:
                                 mqtt_retry_at = now + max(15.0, float(self.poll))
 
                             realtime = mqtt_task is not None and mqtt_subscribed.is_set()
+                            if realtime and not ace_info_requested:
+                                raw_boxes = _pick(printer, "multi_color_box", default=()) or ()
+                                box_count = (
+                                    len(raw_boxes)
+                                    if isinstance(raw_boxes, (list, tuple))
+                                    else int(isinstance(raw_boxes, Mapping))
+                                )
+                                firmware = _pick(printer, "multi_color_box_fw_version", default=()) or ()
+                                firmware_count = len(firmware) if isinstance(firmware, (list, tuple)) else 0
+                                if firmware_count > box_count:
+                                    ace_info_requested = True
+                                    try:
+                                        await printer.multi_color_box_get_info()
+                                        LOGGER.info(
+                                            "Requested read-only ACE slot details over Cloud MQTT "
+                                            "(SDK units=%d, firmware entries=%d)",
+                                            box_count,
+                                            firmware_count,
+                                        )
+                                    except Exception as ace_exc:
+                                        ace_error = _safe_adapter_error(ace_exc, self.token, cloud=True)
+                                        LOGGER.info("Cloud ACE detail request failed: %s", ace_error)
+                                        if self.metrics is not None:
+                                            self.metrics.record_error(ace_error)
                             if not realtime or now >= refresh_due:
                                 await printer.update_info_from_api(with_project=True)
                                 publish_current_printer()
