@@ -962,6 +962,20 @@ class CloudMonitor:
                             _cloud_snapshot(printer),
                             report_received_at=(("cloud", time.monotonic()),),
                         )
+                        raw_boxes = _pick(printer, "multi_color_box", default=()) or ()
+                        raw_box_count = (
+                            len(raw_boxes)
+                            if isinstance(raw_boxes, (list, tuple))
+                            else int(isinstance(raw_boxes, Mapping))
+                        )
+                        firmware = _pick(printer, "multi_color_box_fw_version", default=()) or ()
+                        firmware_count = len(firmware) if isinstance(firmware, (list, tuple)) else 0
+                        LOGGER.debug(
+                            "Cloud ACE state: SDK units=%d, firmware entries=%d, snapshot units=%d",
+                            raw_box_count,
+                            firmware_count,
+                            len(snapshot.ace_details or ()),
+                        )
                         self._latest_snapshot = snapshot
                         self._last_status_received_at = time.monotonic()
                         self.publish(snapshot)

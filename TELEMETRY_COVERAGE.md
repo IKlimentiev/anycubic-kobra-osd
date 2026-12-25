@@ -70,6 +70,9 @@ The compact GTK HUD can draw up to four ACE units and four slots per unit.
 The text detail view retains every normalized unit and slot but lists filament
 metadata rather than swatch colors. When the legacy fallback summary is used
 without `ace_details`, only its single RGB color is available to draw.
+In Cloud mode, firmware metadata can report more ACE units than the detailed
+telemetry list. The OSD keeps those additional units visible with unknown slot
+data and without assigning a physical ID or inventing filament state.
 
 The video badge reports the dimensions of frames received and decoded by the
 OSD, before they are scaled to fit the preview. Its FPS is calculated from

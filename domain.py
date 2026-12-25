@@ -410,9 +410,10 @@ def ace_data(boxes: Any) -> tuple[tuple[str, str, tuple[tuple[int, int, int] | N
 
 
 def cloud_ace_boxes(printer: Any) -> tuple[dict[str, Any], ...]:
-    """Convert anycubic-cloud-api ACE objects to the LAN-shaped view model."""
+    """Convert Cloud ACE objects, retaining units known only by firmware metadata."""
     result = []
-    for box in list(pick(printer, "multi_color_box", default=()) or ()):
+    reported_boxes = list(pick(printer, "multi_color_box", default=()) or ())
+    for box in reported_boxes:
         slots = []
         for slot_index, slot in enumerate(list(pick(box, "slots", default=()) or ())):
             slots.append(
@@ -446,6 +447,13 @@ def cloud_ace_boxes(printer: Any) -> tuple[dict[str, Any], ...]:
                 "slots": slots,
             }
         )
+    # Cloud can include one firmware record per attached ACE while its detail
+    # list omits a unit. Keep that unit visible as unknown, without inventing
+    # its identity, slot contents, temperatures, or loaded filament.
+    firmware = pick(printer, "multi_color_box_fw_version", default=())
+    firmware_count = len(firmware) if isinstance(firmware, (tuple, list)) else 0
+    for _ in range(max(0, firmware_count - len(result))):
+        result.append({"id": None, "slots": []})
     return tuple(result)
 
 
